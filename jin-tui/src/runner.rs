@@ -102,7 +102,7 @@ impl AskHandler for TuiAskHandler {
 }
 
 /// Extra launch options passed from `jin-cli` into the TUI runner.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct TuiLaunchOptions {
     /// Loaded `JinConfig` used for API key checks & preference persistence.
     pub config: Option<JinConfig>,
@@ -1694,16 +1694,29 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             state.push_toast(format!("Compacted {before} -> {after} tokens"), false);
         }
         "/undo" => {
-            let removed = {
+            let (removed, restored_count) = {
                 let mut guard = ctx.agent.lock().await;
                 let r = guard.session_mut().pop_last_turn();
+                let files = guard
+                    .rollback_last_checkpoint()
+                    .ok()
+                    .flatten()
+                    .map(|(_, paths)| paths.len())
+                    .unwrap_or(0);
                 guard.save_now();
                 state.session = guard.session().clone();
-                r
+                (r, files)
             };
             state.refresh_metrics();
             if removed.is_some() {
-                state.push_toast("Removed last turn", false);
+                if restored_count > 0 {
+                    state.push_toast(
+                        format!("Removed last turn & restored {restored_count} file(s)"),
+                        false,
+                    );
+                } else {
+                    state.push_toast("Removed last turn", false);
+                }
             } else {
                 state.push_toast("Nothing to undo", true);
             }

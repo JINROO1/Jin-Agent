@@ -1,0 +1,576 @@
+//! Resilience, routing, repair, hooks, usage stats, session pruning, HTTP client
+//! tuning, dynamic model discovery, and Termux/Android native helpers.
+
+use crate::session::Session;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Current configuration schema version for versioned migrations.
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+
+/// Sliding-window RPM rate limiter per provider.
+#[derive(Debug, Clone)]
+pub struct ProviderRateLimiter {
+    max_rpm: usize,
+    hits: VecDeque<Instant>,
+}
+
+impl ProviderRateLimiter {
+    /// Creates a rate limiter permitting up to `max_rpm` calls per 60s (`0` = unlimited).
+    pub fn new(max_rpm: usize) -> Self {
+        Self {
+            max_rpm,
+            hits: VecDeque::new(),
+        }
+    }
+
+    /// Returns `Ok(())` and records a hit when allowed, or the wait duration before retry.
+    pub fn check_and_record(&mut self) -> Result<(), Duration> {
+        if self.max_rpm == 0 {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let window = Duration::from_secs(60);
+        while let Some(&front) = self.hits.front() {
+            if now.saturating_duration_since(front) >= window {
+                self.hits.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.hits.len() < self.max_rpm {
+            self.hits.push_back(now);
+            Ok(())
+        } else if let Some(&oldest) = self.hits.front() {
+            Err(window.saturating_sub(now.saturating_duration_since(oldest)))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Exponential backoff retry policy for transient provider errors (`429`, timeouts, `5xx`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    /// Maximum retry attempts after the initial call.
+    pub max_retries: usize,
+    /// Base delay in milliseconds.
+    pub base_delay_ms: u64,
+    /// Upper cap on delay in milliseconds.
+    pub max_delay_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            base_delay_ms: 400,
+            max_delay_ms: 8_000,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// Computes the backoff delay for 0-based `attempt`.
+    pub fn delay_for(&self, attempt: usize) -> Duration {
+        let factor = 1u64.checked_shl(attempt.min(16) as u32).unwrap_or(u64::MAX);
+        let ms = self.base_delay_ms.saturating_mul(factor).min(self.max_delay_ms);
+        Duration::from_millis(ms)
+    }
+
+    /// Returns `true` when `error_msg` indicates a retryable transient failure.
+    pub fn is_retryable(error_msg: &str) -> bool {
+        let lower = error_msg.to_ascii_lowercase();
+        lower.contains("429")
+            || lower.contains("rate limit")
+            || lower.contains("timeout")
+            || lower.contains("timed out")
+            || lower.contains("502")
+            || lower.contains("503")
+            || lower.contains("504")
+            || lower.contains("connection reset")
+    }
+}
+
+/// Routes a prompt to `fast_model` for quick read/search queries or `strong_model`
+/// for complex refactoring/architecture tasks.
+pub fn route_model<'a>(
+    prompt: &str,
+    default_model: &'a str,
+    fast_model: Option<&'a str>,
+    strong_model: Option<&'a str>,
+) -> &'a str {
+    let lower = prompt.to_ascii_lowercase();
+    let word_count = prompt.split_whitespace().count();
+    let complex_markers = [
+        "refactor", "architect", "migrate", "redesign", "security", "audit",
+        "deadlock", "race condition", "concurrency", "implement", "optimize",
+    ];
+    let simple_markers = [
+        "list", "find", "grep", "search", "explain", "summarize", "resume",
+        "what is", "where is", "show", "status", "diff",
+    ];
+    if let Some(strong) = strong_model.filter(|s| !s.trim().is_empty()) {
+        if word_count >= 25 || complex_markers.iter().any(|m| lower.contains(m)) {
+            return strong;
+        }
+    }
+    if let Some(fast) = fast_model.filter(|s| !s.trim().is_empty()) {
+        if word_count <= 14 && simple_markers.iter().any(|m| lower.contains(m)) {
+            return fast;
+        }
+    }
+    default_model
+}
+
+/// Repairs common malformed tool-call JSON emitted by smaller local models
+/// (markdown fences, trailing commas, unclosed braces/brackets, single quotes).
+pub fn repair_tool_call_json(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return "{}".to_string();
+    }
+    if s.starts_with("```") {
+        s = s
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("```"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
+    }
+    if serde_json::from_str::<Value>(&s).is_ok() {
+        return s;
+    }
+    // Replace single-quoted strings when no double quotes are present.
+    if !s.contains('"') && s.contains('\'') {
+        s = s.replace('\'', "\"");
+    }
+    // Strip trailing commas before `}` or `]`.
+    let mut cleaned = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == ',' {
+            let next_non_ws = chars[i + 1..].iter().find(|c| !c.is_whitespace()).copied();
+            if matches!(next_non_ws, Some('}') | Some(']')) {
+                continue;
+            }
+        }
+        cleaned.push(ch);
+    }
+    s = cleaned;
+
+    // Close unbalanced braces/brackets if truncated.
+    let mut braces = 0i32;
+    let mut brackets = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_str {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_str = !in_str;
+            continue;
+        }
+        if !in_str {
+            match ch {
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                '[' => brackets += 1,
+                ']' => brackets -= 1,
+                _ => {}
+            }
+        }
+    }
+    if in_str {
+        s.push('"');
+    }
+    for _ in 0..brackets.max(0) {
+        s.push(']');
+    }
+    for _ in 0..braces.max(0) {
+        s.push('}');
+    }
+    if serde_json::from_str::<Value>(&s).is_ok() {
+        s
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Finds the closest valid tool name using case-insensitive normalization and Levenshtein distance <= 2.
+pub fn fuzzy_tool_name<'a>(requested: &str, available: &'a [String]) -> Option<&'a str> {
+    let norm = requested.trim().to_ascii_lowercase().replace('-', "_");
+    if let Some(exact) = available.iter().find(|n| n.to_ascii_lowercase() == norm) {
+        return Some(exact.as_str());
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for name in available {
+        let d = levenshtein(&norm, &name.to_ascii_lowercase());
+        if d <= 2 && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, name.as_str()));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let ab: Vec<char> = a.chars().collect();
+    let bb: Vec<char> = b.chars().collect();
+    if ab.is_empty() {
+        return bb.len();
+    }
+    if bb.is_empty() {
+        return ab.len();
+    }
+    let mut prev: Vec<usize> = (0..=bb.len()).collect();
+    let mut curr = vec![0usize; bb.len() + 1];
+    for (i, &ac) in ab.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in bb.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bb.len()]
+}
+
+/// Detects repetitive identical `(tool, args)` calls to break infinite loops.
+#[derive(Debug, Clone)]
+pub struct LoopDetector {
+    threshold: usize,
+    last_sig: Option<String>,
+    streak: usize,
+}
+
+impl Default for LoopDetector {
+    fn default() -> Self {
+        Self::new(3)
+    }
+}
+
+impl LoopDetector {
+    /// Creates a detector tripping after `threshold` consecutive identical calls.
+    pub fn new(threshold: usize) -> Self {
+        Self {
+            threshold: threshold.max(2),
+            last_sig: None,
+            streak: 0,
+        }
+    }
+
+    /// Records a tool call and returns `true` if a loop is detected.
+    pub fn observe(&mut self, tool: &str, args: &str) -> bool {
+        let sig = format!("{tool}::{}", args.trim());
+        if self.last_sig.as_deref() == Some(sig.as_str()) {
+            self.streak += 1;
+        } else {
+            self.last_sig = Some(sig);
+            self.streak = 1;
+        }
+        self.streak >= self.threshold
+    }
+
+    /// Resets the loop streak.
+    pub fn reset(&mut self) {
+        self.last_sig = None;
+        self.streak = 0;
+    }
+}
+
+/// Returns `true` when `tool_name` is purely read-only and safe to execute in parallel.
+pub fn is_read_only_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "read" | "grep" | "ast_grep" | "find" | "ls" | "current_time" | "web_search" | "recall" | "reflect"
+    )
+}
+
+/// Validates a JSON value against a lightweight JSON Schema subset (`type`, `required`, `properties`).
+pub fn validate_json_schema_subset(value: &Value, schema: &Value) -> Result<(), String> {
+    if let Some(expected_type) = schema.get("type").and_then(Value::as_str) {
+        let ok = match expected_type {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "number" => value.is_number(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "boolean" => value.is_boolean(),
+            "null" => value.is_null(),
+            _ => true,
+        };
+        if !ok {
+            return Err(format!("expected JSON type '{expected_type}'"));
+        }
+    }
+    if let (Some(req), Some(obj)) = (schema.get("required").and_then(Value::as_array), value.as_object()) {
+        for key_v in req {
+            if let Some(key) = key_v.as_str() {
+                if !obj.contains_key(key) {
+                    return Err(format!("missing required property '{key}'"));
+                }
+            }
+        }
+    }
+    if let (Some(props), Some(obj)) = (schema.get("properties").and_then(Value::as_object), value.as_object()) {
+        for (k, sub_schema) in props {
+            if let Some(field_val) = obj.get(k) {
+                validate_json_schema_subset(field_val, sub_schema)
+                    .map_err(|e| format!("field '{k}': {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Lifecycle hook event name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    /// Before editing a file.
+    PreEdit,
+    /// After editing a file.
+    PostEdit,
+    /// After a prompt turn finishes.
+    PostTurn,
+    /// Before running a shell command.
+    PreCommand,
+}
+
+/// Shell hook configured in `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookConfig {
+    /// Lifecycle trigger.
+    pub event: HookEvent,
+    /// Command executed via `sh -c` (or `cmd /C` on Windows).
+    pub command: String,
+}
+
+/// Runs all hooks matching `event`, returning `(command, exit_ok, output_preview)`.
+pub fn run_hooks(hooks: &[HookConfig], event: HookEvent, workdir: &Path) -> Vec<(String, bool, String)> {
+    let mut results = Vec::new();
+    for h in hooks.iter().filter(|h| h.event == event) {
+        let out = if cfg!(windows) {
+            Command::new("cmd")
+                .args(["/C", &h.command])
+                .current_dir(workdir)
+                .output()
+        } else {
+            Command::new("sh")
+                .args(["-c", &h.command])
+                .current_dir(workdir)
+                .output()
+        };
+        match out {
+            Ok(o) => {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                let snippet: String = text.trim().chars().take(240).collect();
+                results.push((h.command.clone(), o.status.success(), snippet));
+            }
+            Err(e) => results.push((h.command.clone(), false, e.to_string())),
+        }
+    }
+    results
+}
+
+/// Aggregated local usage statistics computed from saved sessions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageStats {
+    /// Total saved sessions inspected.
+    pub sessions: usize,
+    /// Total messages across sessions.
+    pub messages: usize,
+    /// Total estimated tokens across sessions.
+    pub estimated_tokens: usize,
+    /// Total tool calls recorded.
+    pub tool_calls: usize,
+    /// Tool call failures recorded.
+    pub tool_errors: usize,
+    /// Per-tool invocation counts.
+    pub tool_breakdown: BTreeMap<String, usize>,
+}
+
+impl UsageStats {
+    /// Aggregates statistics from a slice of [`Session`]s.
+    pub fn from_sessions(sessions: &[Session]) -> Self {
+        let mut stats = Self {
+            sessions: sessions.len(),
+            ..Default::default()
+        };
+        for s in sessions {
+            stats.estimated_tokens += s.token_count();
+            for m in s.messages() {
+                stats.messages += 1;
+                if let Some(ref tool) = m.tool_name {
+                    stats.tool_calls += 1;
+                    *stats.tool_breakdown.entry(tool.clone()).or_insert(0) += 1;
+                    if m.tool_success == Some(false) {
+                        stats.tool_errors += 1;
+                    }
+                }
+            }
+        }
+        stats
+    }
+
+    /// Rough estimated USD cost assuming a blended $3/1M token rate.
+    pub fn estimated_usd(&self) -> f64 {
+        (self.estimated_tokens as f64 / 1_000_000.0) * 3.0
+    }
+}
+
+/// Prunes old session JSON files under `sessions_dir` by age (`max_days`) and/or total count (`max_keep`).
+/// Returns the number of deleted files.
+pub fn prune_sessions(sessions_dir: &Path, max_days: Option<u64>, max_keep: Option<usize>) -> std::io::Result<usize> {
+    if !sessions_dir.exists() {
+        return Ok(0);
+    }
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    collect_json_files(sessions_dir, &mut files)?;
+    files.sort_by(|a, b| b.1.cmp(&a.1)); // newest first
+
+    let now = std::time::SystemTime::now();
+    let max_age = max_days.map(|d| Duration::from_secs(d.saturating_mul(86_400)));
+    let mut removed = 0usize;
+
+    for (idx, (path, mtime)) in files.into_iter().enumerate() {
+        let over_count = max_keep.is_some_and(|k| idx >= k);
+        let too_old = max_age.is_some_and(|age| now.duration_since(mtime).unwrap_or_default() > age);
+        if over_count || too_old {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+fn collect_json_files(
+    dir: &Path,
+    out: &mut Vec<(std::path::PathBuf, std::time::SystemTime)>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_dir() {
+            collect_json_files(&p, out)?;
+        } else if p.extension().and_then(|e| e.to_str()) == Some("json") {
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            out.push((p, mtime));
+        }
+    }
+    Ok(())
+}
+
+/// Builds a `reqwest::Client` honoring an optional HTTP/SOCKS proxy URL and timeout.
+pub fn build_http_client(proxy_url: Option<&str>, timeout_secs: u64) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs.max(5)));
+    if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
+        let proxy = reqwest::Proxy::all(url).map_err(|e| format!("invalid proxy URL: {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Queries an OpenAI-compatible `/models` endpoint to discover available model IDs dynamically.
+pub async fn fetch_provider_models(
+    base_url: &str,
+    api_key: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let client = build_http_client(proxy_url, 12)?;
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let mut req = client.get(&url);
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} from {url}", resp.status()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    if let Some(arr) = body.get("data").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// Returns `true` when running inside Termux on Android.
+pub fn is_termux() -> bool {
+    std::env::var("TERMUX_VERSION").is_ok()
+        || std::env::var("PREFIX").is_ok_and(|p| p.contains("com.termux"))
+}
+
+/// Copies `text` to the Android clipboard via `termux-clipboard-set` if available.
+pub fn termux_clipboard_set(text: &str) -> Result<(), String> {
+    let mut child = Command::new("termux-clipboard-set")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("termux-clipboard-set unavailable: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("termux-clipboard-set exited with error".into())
+    }
+}
+
+/// Displays a native Android notification via `termux-notification`.
+pub fn termux_notify(title: &str, body: &str) -> Result<(), String> {
+    let status = Command::new("termux-notification")
+        .args(["--title", title, "--content", body])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("termux-notification unavailable: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("termux-notification exited with error".into())
+    }
+}
+
+/// Acquires or releases `termux-wake-lock` / `termux-wake-unlock`.
+pub fn termux_wake_lock(enable: bool) -> Result<(), String> {
+    let bin = if enable { "termux-wake-lock" } else { "termux-wake-unlock" };
+    let status = Command::new(bin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("{bin} unavailable: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{bin} exited with error"))
+    }
+}

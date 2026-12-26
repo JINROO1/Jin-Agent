@@ -7,6 +7,7 @@ pub mod error;
 pub mod js_engine;
 pub mod manager;
 pub mod mcp;
+pub mod mcp_server;
 pub mod skills;
 
 pub use bridge::{
@@ -22,6 +23,9 @@ pub use manager::{
 pub use mcp::{
     filter_tools_for_codemode, filter_tools_for_model, McpClient, McpExposureMode, McpServerConfig,
     McpToolSpec,
+};
+pub use mcp_server::{
+    install_extension_source, serve_mcp_stdio, validate_wasm_module_bytes, WasmPluginManifest,
 };
 pub use skills::{parse_skill_file, SkillLoader, SkillPackage};
 
@@ -181,5 +185,20 @@ mod tests {
         assert!(model_reg.get_tool("mcp_demo_ping").is_none());
         assert!(code_reg.get_tool("mcp_demo_ping").is_some());
         let _ = srv.await;
+    }
+
+    #[test]
+    fn wasm_header_validation_and_local_extension_installer() {
+        let valid = b"\0asm\x01\x00\x00\x00\x01\x04";
+        assert!(validate_wasm_module_bytes(valid).is_ok());
+        assert!(validate_wasm_module_bytes(b"not-wasm").is_err());
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src = tmp.path().join("my-ext");
+        let dest_root = tmp.path().join("installed");
+        std::fs::create_dir_all(&src).expect("mkdir src");
+        std::fs::write(src.join("extension.toml"), "name = \"my-ext\"\nversion = \"0.1.0\"\n").expect("write");
+        let installed = install_extension_source(&src.to_string_lossy(), &dest_root).expect("install");
+        assert!(installed.join("extension.toml").is_file());
     }
 }

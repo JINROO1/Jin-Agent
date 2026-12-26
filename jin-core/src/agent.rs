@@ -1,15 +1,19 @@
 //! Main async agent loop with token streaming, thinking blocks, dynamic tool
 //! schema injection, security mediation, automatic compaction, and cancellation.
 
+use crate::checkpoint::CheckpointManager;
 use crate::compaction::ContextCompactor;
 use crate::config::{ModelCompatFlags, ThinkingLevel};
 use crate::error::CoreError;
 use crate::providers::{ChatRequest, ProviderRegistry, StreamChunk};
+use crate::resilience::{fuzzy_tool_name, is_read_only_tool, repair_tool_call_json, LoopDetector};
 use crate::session::{Session, SessionManager, ToolCallRecord};
 use crate::tools::{AskHandler, ToolContext, ToolRegistry};
-use jin_security::CapabilityGate;
+use futures_util::future::join_all;
+use jin_security::{CapabilityGate, SecretRedactor};
 use jin_subagent::SubagentEvent;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 
@@ -134,6 +138,8 @@ pub struct Agent {
     capability_gate: Arc<CapabilityGate>,
     compactor: ContextCompactor,
     ask_handler: Option<Arc<dyn AskHandler>>,
+    checkpoints: CheckpointManager,
+    redactor: SecretRedactor,
 }
 
 impl Agent {
@@ -146,7 +152,18 @@ impl Agent {
         capability_gate: Arc<CapabilityGate>,
     ) -> Self {
         let compactor = ContextCompactor::new(config.compaction_threshold, config.compaction_keep_recent);
-        Self { config, session, session_manager: None, tool_registry, provider_registry, capability_gate, compactor, ask_handler: None }
+        Self {
+            config,
+            session,
+            session_manager: None,
+            tool_registry,
+            provider_registry,
+            capability_gate,
+            compactor,
+            ask_handler: None,
+            checkpoints: CheckpointManager::default(),
+            redactor: SecretRedactor::new(),
+        }
     }
     /// Attaches a [`SessionManager`] for auto-save.
     pub fn with_session_manager(mut self, manager: SessionManager) -> Self { self.session_manager = Some(manager); self }
@@ -160,7 +177,10 @@ impl Agent {
         tx: mpsc::Sender<AgentEvent>,
         cancel_rx: Option<watch::Receiver<bool>>,
     ) -> Result<String, CoreError> {
-        self.session.add_user_message(prompt);
+        let sanitized_prompt = self.redactor.redact(prompt);
+        self.session.add_user_message(&sanitized_prompt);
+        self.checkpoints.begin_turn(sanitized_prompt.chars().take(40).collect::<String>());
+        let mut loop_detector = LoopDetector::default();
         self.auto_save();
 
         let mut iteration = 0usize;
@@ -214,32 +234,96 @@ impl Agent {
                 break;
             }
             let tool_ctx = ToolContext { workdir: self.session.workdir().to_path_buf(), session_id: Some(self.session.id), ask_handler: self.ask_handler.clone() };
-            for tc in tool_calls {
-                let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
-                if let Err(sec_err) = self.capability_gate.check(&tc.name, &tc.arguments) {
-                    let msg = format!("Security policy blocked '{}': {sec_err}", tc.name);
-                    self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
-                    let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
-                    continue;
-                }
-                match self.tool_registry.execute(&tc.name, &tc.arguments, &tool_ctx).await {
-                    Ok(res) => {
-                        self.session.add_tool_result(&tc.id, &tc.name, &res.output, true);
-                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: res.output, success: true }).await;
+            let available_names = self.tool_registry.active_tool_names();
+            let normalized_calls: Vec<ToolCallRecord> = tool_calls
+                .into_iter()
+                .map(|mut tc| {
+                    if let Some(fixed) = fuzzy_tool_name(&tc.name, &available_names) {
+                        tc.name = fixed.to_string();
                     }
-                    Err(err) => {
-                        let msg = err.to_string();
+                    tc.arguments = repair_tool_call_json(&tc.arguments);
+                    tc
+                })
+                .collect();
+
+            let all_read_only = normalized_calls.len() > 1
+                && normalized_calls.iter().all(|tc| is_read_only_tool(&tc.name));
+
+            if all_read_only {
+                let mut futs = Vec::with_capacity(normalized_calls.len());
+                for tc in normalized_calls {
+                    let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
+                    let gate = Arc::clone(&self.capability_gate);
+                    let reg = Arc::clone(&self.tool_registry);
+                    let ctx_clone = tool_ctx.clone();
+                    let redactor = self.redactor.clone();
+                    futs.push(async move {
+                        if let Err(sec_err) = gate.check(&tc.name, &tc.arguments) {
+                            let msg = format!("Security policy blocked '{}': {sec_err}", tc.name);
+                            return (tc.id, tc.name, msg, false);
+                        }
+                        match reg.execute(&tc.name, &tc.arguments, &ctx_clone).await {
+                            Ok(res) => (tc.id, tc.name, redactor.redact(&res.output), true),
+                            Err(err) => (tc.id, tc.name, redactor.redact(&err.to_string()), false),
+                        }
+                    });
+                }
+                for (call_id, tool, result, success) in join_all(futs).await {
+                    self.session.add_tool_result(&call_id, &tool, &result, success);
+                    let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id, tool, result, success }).await;
+                }
+            } else {
+                for tc in normalized_calls {
+                    let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
+                    if loop_detector.observe(&tc.name, &tc.arguments) {
+                        let msg = format!("Loop detector stopped repeated identical call to '{}'", tc.name);
                         self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
                         let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                        loop_detector.reset();
+                        continue;
+                    }
+                    if let Err(sec_err) = self.capability_gate.check(&tc.name, &tc.arguments) {
+                        let msg = format!("Security policy blocked '{}': {sec_err}", tc.name);
+                        self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                        continue;
+                    }
+                    if matches!(tc.name.as_str(), "write" | "edit" | "hashline_edit") {
+                        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&tc.arguments) {
+                            if let Some(rel) = parsed.get("path").and_then(serde_json::Value::as_str) {
+                                let p = PathBuf::from(rel);
+                                let full = if p.is_absolute() { p } else { tool_ctx.workdir.join(p) };
+                                self.checkpoints.snapshot_file(&full);
+                            }
+                        }
+                    }
+                    match self.tool_registry.execute(&tc.name, &tc.arguments, &tool_ctx).await {
+                        Ok(res) => {
+                            let safe = self.redactor.redact(&res.output);
+                            self.session.add_tool_result(&tc.id, &tc.name, &safe, true);
+                            let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: safe, success: true }).await;
+                        }
+                        Err(err) => {
+                            let msg = self.redactor.redact(&err.to_string());
+                            self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                            let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                        }
                     }
                 }
             }
             self.auto_save();
             let _ = tx.send(AgentEvent::IterationFinished { iteration }).await;
         }
+        self.checkpoints.commit_turn();
         Ok(final_response)
     }
 
+    /// Restores files modified during the most recent committed turn checkpoint.
+    pub fn rollback_last_checkpoint(&mut self) -> Result<Option<(String, Vec<PathBuf>)>, CoreError> {
+        self.checkpoints
+            .rollback_last()
+            .map_err(CoreError::Io)
+    }
     /// Triggers manual context compaction.
     pub fn compact_now(&mut self) -> (usize, usize) { let r = self.compactor.compact(&mut self.session); self.auto_save(); (r.original_tokens, r.compacted_tokens) }
     /// Session ref.

@@ -1,0 +1,33 @@
+name: Jin PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  review:
+    name: Automated Diff Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build jin-cli
+        run: cargo build --locked -p jin-cli
+
+      - name: Run jin review on PR diff
+        run: |
+          ./target/debug/jin review || true
+          ./target/debug/jin repo-map --max 60

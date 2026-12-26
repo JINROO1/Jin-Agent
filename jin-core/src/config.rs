@@ -119,9 +119,32 @@ pub struct CustomModelConfig {
     pub compat: ModelCompatFlags,
 }
 
+/// Named configuration profile activated via `jin --profile <name>`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct JinProfile {
+    /// Optional provider override.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Optional model override.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Optional thinking level override.
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Optional temperature override.
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    /// Optional system prompt suffix for this profile.
+    #[serde(default)]
+    pub system_prompt_suffix: Option<String>,
+}
+
 /// Top-level Jin Agent configuration persisted in `~/.jin/agent/config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JinConfig {
+    /// Configuration schema version for safe migrations.
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     /// Active provider ID.
     pub default_provider: String,
     /// Active model ID.
@@ -174,13 +197,54 @@ pub struct JinConfig {
     /// Force clean ASCII borders and icons.
     #[serde(default)]
     pub ascii_mode: bool,
+    /// Ordered fallback provider IDs tried when the primary provider hits `429`/timeout.
+    #[serde(default)]
+    pub fallback_providers: Vec<String>,
+    /// Optional fast/cheap model for quick read-only prompts (`route_model`).
+    #[serde(default)]
+    pub fast_model: Option<String>,
+    /// Optional strong model for complex refactors/architecture (`route_model`).
+    #[serde(default)]
+    pub strong_model: Option<String>,
+    /// Run detected project verifier (`cargo check`, `npm run build`, etc.) after edits.
+    #[serde(default)]
+    pub auto_verify: bool,
+    /// Daily USD budget cap (`0.0` = unlimited).
+    #[serde(default)]
+    pub daily_budget_usd: f64,
+    /// Monthly USD budget cap (`0.0` = unlimited).
+    #[serde(default)]
+    pub monthly_budget_usd: f64,
+    /// Optional HTTP/SOCKS proxy URL for outbound LLM calls.
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    /// Shell hooks executed on lifecycle events.
+    #[serde(default)]
+    pub hooks: Vec<crate::resilience::HookConfig>,
+    /// Named profiles selectable via `--profile <name>`.
+    #[serde(default)]
+    pub profiles: HashMap<String, JinProfile>,
+    /// Extra allowed shell command prefixes.
+    #[serde(default)]
+    pub permission_allow: Vec<String>,
+    /// Extra denied shell command substrings or path patterns.
+    #[serde(default)]
+    pub permission_deny: Vec<String>,
+    /// Session auto-pruning age in days (`0` = keep indefinitely).
+    #[serde(default)]
+    pub session_retention_days: u64,
+    /// Optional per-provider requests-per-minute throttle (`0` = unlimited).
+    #[serde(default)]
+    pub max_rpm: usize,
 }
 
 fn default_lang() -> String { "en".to_string() }
+fn default_schema_version() -> u32 { crate::resilience::CONFIG_SCHEMA_VERSION }
 
 impl Default for JinConfig {
     fn default() -> Self {
         Self {
+            schema_version: default_schema_version(),
             default_provider: "anthropic".to_string(),
             default_model: "claude-sonnet-4-20250514".to_string(),
             max_tool_iterations: 50,
@@ -202,6 +266,19 @@ impl Default for JinConfig {
             sidebar_width: 28,
             transparent_bg: false,
             ascii_mode: false,
+            fallback_providers: Vec::new(),
+            fast_model: None,
+            strong_model: None,
+            auto_verify: false,
+            daily_budget_usd: 0.0,
+            monthly_budget_usd: 0.0,
+            proxy_url: None,
+            hooks: Vec::new(),
+            profiles: HashMap::new(),
+            permission_allow: Vec::new(),
+            permission_deny: Vec::new(),
+            session_retention_days: 0,
+            max_rpm: 0,
         }
     }
 }

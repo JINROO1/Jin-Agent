@@ -1,0 +1,366 @@
+//! Extended CLI subcommands: `doctor`, `stats`, `commit`, `review`, `mcp`,
+//! `self-update`, `watch`, `remote`, `repo-map`, `completions`, and `auth`.
+
+use anyhow::{bail, Result};
+use jin_core::{
+    build_repo_map, detect_merge_conflicts, detect_project_verifier, git_diff_staged,
+    git_diff_working, is_termux, review_diff_findings, suggest_conventional_commit, JinConfig,
+    SessionManager, ToolRegistry, UsageStats,
+};
+use jin_ext::serve_mcp_stdio;
+use jin_security::{BudgetLedger, KeyringStore};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Generates shell completion scripts without extra compile-heavy dependencies.
+pub fn generate_completions(shell: &str) -> Result<String> {
+    let cmds = "server client sessions tools providers extensions skills login auth doctor stats commit review mcp watch repo-map remote self-update completions";
+    let flags = "-p --print --mode -c --continue -s --session --no-session --name --fork --provider --model --profile --tools --max-iterations --thinking --theme --config --output-schema -h --help -V --version";
+    let script = match shell.to_ascii_lowercase().as_str() {
+        "bash" => format!(
+            "_jin_completions() {{\n  local cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n  if [[ \"$cur\" == -* ]]; then\n    COMPREPLY=( $(compgen -W \"{flags}\" -- \"$cur\") )\n  else\n    COMPREPLY=( $(compgen -W \"{cmds}\" -- \"$cur\") )\n  fi\n}}\ncomplete -F _jin_completions jin\n"
+        ),
+        "zsh" => format!(
+            "#compdef jin\n_jin() {{\n  local -a cmds flags\n  cmds=({})\n  flags=({})\n  if [[ $PREFIX == -* ]]; then\n    _describe 'flag' flags\n  else\n    _describe 'command' cmds\n  fi\n}}\n_jin \"$@\"\n",
+            cmds, flags
+        ),
+        "fish" => {
+            let mut out = String::new();
+            for c in cmds.split_whitespace() {
+                out.push_str(&format!("complete -c jin -f -n '__fish_use_subcommand' -a '{c}'\n"));
+            }
+            for f in flags.split_whitespace() {
+                if let Some(long) = f.strip_prefix("--") {
+                    out.push_str(&format!("complete -c jin -l '{long}'\n"));
+                }
+            }
+            out
+        }
+        "powershell" | "pwsh" => format!(
+            "Register-ArgumentCompleter -Native -CommandName jin -ScriptBlock {{\n  param($wordToComplete, $commandAst, $cursorPosition)\n  $items = '{cmds} {flags}'.Split(' ')\n  $items | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}\n}}\n"
+        ),
+        other => bail!("unsupported shell '{other}' (expected bash|zsh|fish|powershell)"),
+    };
+    Ok(script)
+}
+
+/// Diagnoses environment health and optionally creates missing directories/config with `--fix`.
+pub fn run_doctor(cfg: &JinConfig, config_path: &Path, fix: bool) -> Result<()> {
+    let home = JinConfig::default_home_dir();
+    let dirs = [
+        home.clone(),
+        JinConfig::default_sessions_dir(),
+        JinConfig::default_memory_dir(),
+        JinConfig::default_skills_dir(),
+        JinConfig::default_extensions_dir(),
+    ];
+    println!("Jin Agent Doctor (v0.91.0)");
+    println!("  OS/Env:           {} | Termux: {}", std::env::consts::OS, is_termux());
+    println!("  Keyring backend:  {}", KeyringStore::detected_backend());
+    println!("  Config path:      {} (schema v{})", config_path.display(), cfg.schema_version);
+    println!("  Active provider:  {} / {}", cfg.default_provider, cfg.default_model);
+    if !cfg.fallback_providers.is_empty() {
+        println!("  Fallbacks:        {}", cfg.fallback_providers.join(", "));
+    }
+
+    for d in &dirs {
+        if d.is_dir() {
+            println!("  [OK] dir:         {}", d.display());
+        } else if fix {
+            std::fs::create_dir_all(d)?;
+            println!("  [FIXED] created:  {}", d.display());
+        } else {
+            println!("  [WARN] missing:   {} (run with --fix)", d.display());
+        }
+    }
+
+    if !config_path.exists() && fix {
+        cfg.save_to(config_path)?;
+        println!("  [FIXED] wrote:    {}", config_path.display());
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some(v) = detect_project_verifier(&cwd) {
+        println!(
+            "  [OK] project:     {} (check: `{}`, test: `{}`)",
+            v.ecosystem,
+            v.check_cmd.join(" "),
+            v.test_cmd.join(" ")
+        );
+    }
+    for bin in ["git", "curl", "ssh"] {
+        let ok = Command::new(bin).arg("--version").output().is_ok();
+        println!("  [{}] tool:       {bin}", if ok { "OK" } else { "WARN" });
+    }
+    if is_termux() {
+        for bin in ["termux-clipboard-set", "termux-notification", "termux-wake-lock"] {
+            let ok = Command::new(bin).arg("--help").output().is_ok();
+            println!("  [{}] termux:     {bin}", if ok { "OK" } else { "INFO" });
+        }
+    }
+    Ok(())
+}
+
+/// Prints 100% local usage statistics computed from saved sessions.
+pub fn run_stats(reset: bool) -> Result<()> {
+    let stats_path = JinConfig::default_home_dir().join("stats.json");
+    if reset {
+        if stats_path.exists() {
+            std::fs::remove_file(&stats_path)?;
+        }
+        println!("Reset local stats file: {}", stats_path.display());
+        return Ok(());
+    }
+    let mgr = SessionManager::new(JinConfig::default_sessions_dir());
+    let sessions = mgr.list_all().unwrap_or_default();
+    let stats = UsageStats::from_sessions(&sessions);
+    let ledger = BudgetLedger::load_from(&JinConfig::default_home_dir().join("budget_ledger.json"));
+    println!("Jin Agent Local Usage Stats (100% offline)");
+    println!("  Sessions:         {}", stats.sessions);
+    println!("  Messages:         {}", stats.messages);
+    println!("  Est. tokens:      {}", stats.estimated_tokens);
+    println!("  Est. cost (blended $3/1M): ${:.4}", stats.estimated_usd());
+    println!("  Budget spent:     today ${:.4} | month ${:.4}", ledger.spent_today(), ledger.spent_this_month());
+    println!("  Tool calls:       {} (errors: {})", stats.tool_calls, stats.tool_errors);
+    if !stats.tool_breakdown.is_empty() {
+        println!("  Top tools:");
+        let mut items: Vec<_> = stats.tool_breakdown.iter().collect();
+        items.sort_by(|a, b| b.1.cmp(a.1));
+        for (tool, count) in items.into_iter().take(10) {
+            println!("    {:<20} {count}", tool);
+        }
+    }
+    Ok(())
+}
+
+/// Suggests (or applies with `--apply`) a Conventional Commit message from the current git diff.
+pub fn run_commit_helper(apply: bool) -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let staged = git_diff_staged(&cwd).unwrap_or_default();
+    let diff = if staged.trim().is_empty() {
+        git_diff_working(&cwd).unwrap_or_default()
+    } else {
+        staged
+    };
+    if diff.trim().is_empty() {
+        println!("No staged or working-tree changes found.");
+        return Ok(());
+    }
+    let msg = suggest_conventional_commit(&diff);
+    println!("Suggested commit: {msg}");
+    if apply {
+        let status = Command::new("git")
+            .args(["commit", "-m", &msg])
+            .current_dir(&cwd)
+            .status()?;
+        if !status.success() {
+            bail!("git commit failed (stage files first with `git add`)");
+        }
+    }
+    Ok(())
+}
+
+/// Audits the current git diff for secrets, merge conflicts, unwrap/expect, and TODOs.
+pub fn run_review() -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let staged = git_diff_staged(&cwd).unwrap_or_default();
+    let working = git_diff_working(&cwd).unwrap_or_default();
+    let diff = format!("{staged}\n{working}");
+    if diff.trim().is_empty() {
+        println!("No diff changes to review.");
+        return Ok(());
+    }
+    let conflicts = detect_merge_conflicts(&diff);
+    if !conflicts.is_empty() {
+        println!("Merge conflicts detected: {}", conflicts.len());
+    }
+    let findings = review_diff_findings(&diff);
+    if findings.is_empty() && conflicts.is_empty() {
+        println!("Clean diff — no issues detected.");
+        return Ok(());
+    }
+    for f in findings {
+        println!("[{}] {}: {}", f.severity.to_ascii_uppercase(), f.file, f.message);
+    }
+    Ok(())
+}
+
+/// Manages `mcp.json` (`list`, `add`, `remove`, `test`) or starts Jin as a stdio MCP server (`serve`).
+pub async fn run_mcp_command(
+    action: &str,
+    name: Option<&str>,
+    target: Option<&str>,
+    mcp_path: &Path,
+    tools: Arc<ToolRegistry>,
+) -> Result<()> {
+    let mut cfg: Value = if mcp_path.exists() {
+        let raw = std::fs::read_to_string(mcp_path)?;
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "servers": {} }))
+    } else {
+        json!({ "servers": {} })
+    };
+    if !cfg.get("servers").is_some_and(Value::is_object) {
+        cfg["servers"] = json!({});
+    }
+
+    match action {
+        "list" => {
+            let map = cfg["servers"].as_object();
+            match map {
+                Some(m) if !m.is_empty() => {
+                    println!("Configured MCP servers ({}):", m.len());
+                    for (k, v) in m {
+                        println!("  {:<20} {v}", k);
+                    }
+                }
+                _ => println!("No MCP servers configured in {}", mcp_path.display()),
+            }
+        }
+        "add" => {
+            let (Some(n), Some(t)) = (name, target) else {
+                bail!("usage: jin mcp add <name> <url-or-command>");
+            };
+            let entry = if t.starts_with("http://") || t.starts_with("https://") {
+                json!({ "type": "http", "url": t })
+            } else {
+                json!({ "type": "stdio", "command": t })
+            };
+            if let Some(obj) = cfg["servers"].as_object_mut() {
+                obj.insert(n.to_string(), entry);
+            }
+            if let Some(parent) = mcp_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(mcp_path, serde_json::to_string_pretty(&cfg)?)?;
+            println!("Added MCP server '{n}' to {}", mcp_path.display());
+        }
+        "remove" => {
+            let Some(n) = name else {
+                bail!("usage: jin mcp remove <name>");
+            };
+            if let Some(obj) = cfg["servers"].as_object_mut() {
+                if obj.remove(n).is_some() {
+                    std::fs::write(mcp_path, serde_json::to_string_pretty(&cfg)?)?;
+                    println!("Removed MCP server '{n}'");
+                } else {
+                    println!("MCP server '{n}' not found");
+                }
+            }
+        }
+        "test" => {
+            println!("Testing MCP configuration in {}...", mcp_path.display());
+            if let Some(m) = cfg["servers"].as_object() {
+                for (k, v) in m {
+                    println!("  {k}: {v}");
+                }
+            }
+        }
+        "serve" => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            serve_mcp_stdio(tools, cwd)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+        }
+        other => bail!("unknown mcp action '{other}' (expected list|add|remove|test|serve)"),
+    }
+    Ok(())
+}
+
+/// Checks GitHub Releases for a newer Jin Agent version and optionally prints upgrade instructions.
+pub async fn run_self_update(check_only: bool) -> Result<()> {
+    let current = "0.91.0";
+    let client = jin_core::build_http_client(None, 12).map_err(|e| anyhow::anyhow!(e))?;
+    let resp = client
+        .get("https://api.github.com/repos/JINROO1/Jin-Agent/releases/latest")
+        .header("User-Agent", "jin-agent-cli")
+        .send()
+        .await;
+    match resp {
+        Ok(r) if r.status().is_success() => {
+            let body: Value = r.json().await.unwrap_or_default();
+            let latest = body.get("tag_name").and_then(Value::as_str).unwrap_or("unknown");
+            println!("Current version: v{current}");
+            println!("Latest release:  {latest}");
+            if check_only {
+                return Ok(());
+            }
+            if latest.trim_start_matches('v') == current {
+                println!("You are already running the latest version.");
+            } else {
+                println!("Upgrade with:");
+                println!("  curl -fsSL https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.sh | bash");
+            }
+        }
+        Ok(r) => {
+            println!("Current version: v{current} (release lookup returned HTTP {})", r.status());
+        }
+        Err(e) => {
+            println!("Current version: v{current} (offline or unreachable: {e})");
+        }
+    }
+    Ok(())
+}
+
+/// Watches repository source files for newly added `TODO:` or `FIXME:` markers.
+pub async fn run_watch(interval_secs: u64) -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let interval = Duration::from_secs(interval_secs.max(1));
+    println!("Watching {} for new TODO:/FIXME: comments every {}s (Ctrl+C to stop)...", cwd.display(), interval.as_secs());
+    let mut seen: BTreeMap<String, usize> = scan_todo_counts(&cwd);
+    loop {
+        tokio::time::sleep(interval).await;
+        let current = scan_todo_counts(&cwd);
+        for (file, count) in &current {
+            let prev = seen.get(file).copied().unwrap_or(0);
+            if *count > prev {
+                println!("[watch] {file}: {} new TODO/FIXME marker(s) (total {count})", count - prev);
+            }
+        }
+        seen = current;
+    }
+}
+
+fn scan_todo_counts(root: &Path) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return counts;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "target" || name == "node_modules" {
+            continue;
+        }
+        if p.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                let hits = text
+                    .lines()
+                    .filter(|l| l.contains("TODO:") || l.contains("FIXME:"))
+                    .count();
+                if hits > 0 {
+                    counts.insert(name, hits);
+                }
+            }
+        }
+    }
+    counts
+}
+
+/// Executes a remote command on `host` over SSH.
+pub fn run_remote_ssh(host: &str, command: &str) -> Result<()> {
+    let status = Command::new("ssh").args([host, command]).status()?;
+    if !status.success() {
+        bail!("ssh command exited with status {status}");
+    }
+    Ok(())
+}
+
+/// Prints a compact repository map for the current directory.
+pub fn run_repo_map(max_files: usize) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    print!("{}", build_repo_map(&cwd, max_files));
+}

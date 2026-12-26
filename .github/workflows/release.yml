@@ -193,6 +193,29 @@ jobs:
           fi
           cat *.sha256 > SHA256SUMS.txt
           rm -f *.sha256
+          TAG="${{ steps.version.outputs.tag }}"
+          cat > sbom-spdx.json <<EOF
+          {
+            "spdxVersion": "SPDX-2.3",
+            "dataLicense": "CC0-1.0",
+            "SPDXID": "SPDXRef-DOCUMENT",
+            "name": "jin-agent-${TAG}",
+            "documentNamespace": "https://github.com/${{ github.repository }}/releases/tag/${TAG}",
+            "creationInfo": {
+              "created": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+              "creators": ["Tool: github-actions-release"]
+            },
+            "packages": [
+              {
+                "name": "jin-cli",
+                "SPDXID": "SPDXRef-Package-jin-cli",
+                "versionInfo": "${TAG#v}",
+                "downloadLocation": "https://github.com/${{ github.repository }}/releases/tag/${TAG}",
+                "filesAnalyzed": false
+              }
+            ]
+          }
+          EOF
           ls -la
 
       - name: Sync release tag to current commit (branch push)

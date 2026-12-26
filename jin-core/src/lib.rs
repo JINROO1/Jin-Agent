@@ -2,22 +2,39 @@
 
 pub mod agent;
 pub mod ast_match;
+pub mod checkpoint;
 pub mod compaction;
 pub mod config;
 pub mod error;
 pub mod memory;
+pub mod project;
 pub mod providers;
+pub mod resilience;
 pub mod session;
 pub mod subagent_runner;
 pub mod tools;
 
 pub use agent::{Agent, AgentConfig, AgentEvent};
 pub use ast_match::{search_dir as ast_search_dir, search_source_pattern as ast_search_source, AstMatch};
+pub use checkpoint::{atomic_write_file, CheckpointManager, FileTransaction, TurnCheckpoint};
 pub use compaction::{CompactionReport, ContextCompactor};
-pub use config::{builtin_provider_presets, CustomModelConfig, ModelCompatFlags, JinConfig, ProviderPreset, ProviderProtocol, ThinkingLevel};
+pub use config::{builtin_provider_presets, CustomModelConfig, JinConfig, JinProfile, ModelCompatFlags, ProviderPreset, ProviderProtocol, ThinkingLevel};
 pub use error::CoreError;
 pub use memory::{MemoryBank, MemoryEntry, MemoryKind, CASS_API_KEY_ENV};
+pub use project::{
+    build_repo_map, create_worktree, detect_merge_conflicts, detect_project_verifier,
+    format_instructions_prompt, git_diff_staged, git_diff_working, inspect_sqlite_header,
+    load_hierarchical_instructions, read_csv_preview, read_gzip_text, read_pdf_text_fallback,
+    remove_worktree, review_diff_findings, suggest_conventional_commit, ConflictHunk,
+    InstructionFile, ProjectVerifier, ReviewFinding,
+};
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
+pub use resilience::{
+    build_http_client, fetch_provider_models, fuzzy_tool_name, is_read_only_tool, is_termux,
+    prune_sessions, repair_tool_call_json, route_model, run_hooks, termux_clipboard_set,
+    termux_notify, termux_wake_lock, validate_json_schema_subset, HookConfig, HookEvent,
+    LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
+};
 pub use session::{Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
 pub use subagent_runner::{AgentSubagentRunner, SubagentAgentTemplate};
 pub use tools::{AskHandler, TodoItem, Tool, ToolContext, ToolRegistry, ToolResult};
@@ -221,5 +238,70 @@ fn run() {
         let rec = mgr.wait(&id, std::time::Duration::from_secs(5)).await.expect("wait");
         assert_eq!(rec.state, jin_subagent::SubagentState::Completed);
         assert!(rec.result.unwrap_or_default().contains("Tool execution completed"));
+    }
+
+    #[test]
+    fn checkpoints_and_atomic_file_transactions_rollback_cleanly() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let a = tmp.path().join("a.txt");
+        let b = tmp.path().join("b.txt");
+        atomic_write_file(&a, b"v1").expect("write a");
+
+        let mut cp = CheckpointManager::new(5);
+        cp.begin_turn("turn-1");
+        cp.snapshot_file(&a);
+        cp.snapshot_file(&b);
+        atomic_write_file(&a, b"v2").expect("modify a");
+        atomic_write_file(&b, b"new-b").expect("create b");
+        cp.commit_turn();
+        assert_eq!(cp.len(), 1);
+
+        let undone = cp.rollback_last().expect("rollback").expect("some checkpoint");
+        assert_eq!(undone.0, "turn-1");
+        assert_eq!(std::fs::read_to_string(&a).expect("read a"), "v1");
+        assert!(!b.exists());
+
+        let mut tx = FileTransaction::new();
+        tx.stage_write(&a, b"tx-a".to_vec());
+        tx.stage_write(&b, b"tx-b".to_vec());
+        assert_eq!(tx.commit().expect("commit tx"), 2);
+        assert_eq!(std::fs::read_to_string(&a).expect("read a"), "tx-a");
+        assert_eq!(std::fs::read_to_string(&b).expect("read b"), "tx-b");
+    }
+
+    #[test]
+    fn project_helpers_and_resilience_utilities_work() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").expect("cargo");
+        std::fs::write(tmp.path().join("JIN.md"), "Always avoid unwrap().").expect("jin.md");
+        let instr = load_hierarchical_instructions(None, tmp.path());
+        assert!(instr.iter().any(|f| f.content.contains("unwrap")));
+        assert_eq!(detect_project_verifier(tmp.path()).map(|v| v.ecosystem), Some("rust".into()));
+        assert!(build_repo_map(tmp.path(), 20).contains("Cargo.toml"));
+
+        let hunks = detect_merge_conflicts("<<<<<<< HEAD\nlet x = 1;\n=======\nlet x = 2;\n>>>>>>> branch\n");
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].ours, "let x = 1;");
+        assert_eq!(hunks[0].theirs, "let x = 2;");
+
+        let diff = "+++ b/jin-core/src/lib.rs\n+let x = foo.unwrap();\n";
+        assert!(suggest_conventional_commit(diff).contains("jin-core"));
+        assert!(!review_diff_findings(diff).is_empty());
+
+        let repaired = repair_tool_call_json("```json\n{\"path\":\"a.rs\",}\n```");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&repaired).expect("valid")["path"], "a.rs");
+        let trunc = repair_tool_call_json("{\"pattern\":\"fn main\"");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&trunc).expect("valid")["pattern"], "fn main");
+
+        let tools = vec!["read".to_string(), "hashline_edit".to_string(), "grep".to_string()];
+        assert_eq!(fuzzy_tool_name("hashline-edit", &tools), Some("hashline_edit"));
+        assert_eq!(fuzzy_tool_name("grop", &tools), Some("grep"));
+        assert_eq!(route_model("find foo", "mid", Some("fast"), Some("strong")), "fast");
+        assert_eq!(route_model("refactor the concurrency engine", "mid", Some("fast"), Some("strong")), "strong");
+
+        let mut ld = LoopDetector::new(3);
+        assert!(!ld.observe("read", "{}"));
+        assert!(!ld.observe("read", "{}"));
+        assert!(ld.observe("read", "{}"));
     }
 }

@@ -1,24 +1,31 @@
 //! Command-line entrypoint for Jin Agent v0.91.x (pure Rust single binary `jin`).
 
+mod extras;
+
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use extras::{
+    generate_completions, run_commit_helper, run_doctor, run_mcp_command, run_remote_ssh,
+    run_repo_map, run_review, run_self_update, run_stats, run_watch,
+};
 use jin_core::{
-    builtin_provider_presets, Agent, AgentConfig, AgentEvent, AgentSubagentRunner, MemoryBank,
-    JinConfig, ProviderRegistry, Session, SessionManager, SubagentAgentTemplate, ThinkingLevel,
-    ToolRegistry,
+    builtin_provider_presets, format_instructions_prompt, load_hierarchical_instructions,
+    prune_sessions, validate_json_schema_subset, Agent, AgentConfig, AgentEvent,
+    AgentSubagentRunner, JinConfig, MemoryBank, ProviderRegistry, Session, SessionManager,
+    SubagentAgentTemplate, ThinkingLevel, ToolRegistry,
 };
 use jin_ext::{
-    load_mcp_configs, register_mcp_server, register_trusted_extensions, CodemodeRunner, CodemodeTool,
-    ExtensionManager, ExtensionTrustStore, SkillLoader,
+    install_extension_source, load_mcp_configs, register_mcp_server, register_trusted_extensions,
+    CodemodeRunner, CodemodeTool, ExtensionManager, ExtensionTrustStore, SkillLoader,
 };
 use jin_rpc::{run_stdio_rpc, serve_rpc, RpcClient, RpcRuntime, AUTH_TOKEN_ENV};
-use jin_security::CapabilityGate;
+use jin_security::{compute_dir_sha256, CapabilityGate, KeyringStore};
 use jin_subagent::{SubagentEvent, SubagentManager};
 use jin_tui::{run_tui_with_options, Keybindings, ThemeKind, TuiLaunchOptions};
 use serde_json::json;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, Mutex};
@@ -50,11 +57,13 @@ struct Cli {
     #[arg(long = "fork")] fork: Option<String>,
     #[arg(long = "provider")] provider: Option<String>,
     #[arg(long = "model")] model: Option<String>,
+    #[arg(long = "profile")] profile: Option<String>,
     #[arg(long = "tools")] tools: Option<String>,
     #[arg(long = "max-iterations")] max_iterations: Option<usize>,
     #[arg(long = "thinking")] thinking: Option<String>,
     #[arg(long = "theme")] theme: Option<String>,
     #[arg(long = "config")] config: Option<PathBuf>,
+    #[arg(long = "output-schema")] output_schema: Option<PathBuf>,
     #[command(subcommand)] command: Option<Commands>,
 }
 
@@ -62,12 +71,23 @@ struct Cli {
 enum Commands {
     Server { #[arg(long, default_value = "127.0.0.1:8787")] bind: String },
     Client { #[arg(long, default_value = "http://127.0.0.1:8787")] url: String, #[arg(long)] prompt: Option<String>, #[arg(long)] clear_queue: bool },
-    Sessions,
+    Sessions { action: Option<String>, #[arg(long)] days: Option<u64>, #[arg(long)] max: Option<usize> },
     Tools,
     Providers,
-    Extensions { action: Option<String>, name: Option<String> },
+    Extensions { action: Option<String>, name: Option<String>, #[arg(long)] sha256: Option<String> },
     Skills,
     Login { provider: Option<String> },
+    Auth,
+    Doctor { #[arg(long)] fix: bool },
+    Stats { #[arg(long)] reset: bool },
+    Commit { #[arg(long)] apply: bool },
+    Review,
+    Mcp { action: String, name: Option<String>, target: Option<String> },
+    Watch { #[arg(long, default_value_t = 2)] interval: u64 },
+    RepoMap { #[arg(long, default_value_t = 120)] max: usize },
+    Remote { host: String, cmd: String },
+    SelfUpdate { #[arg(long)] check: bool },
+    Completions { shell: String },
 }
 
 struct RawModeGuard;
@@ -82,6 +102,20 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let config_path = cli.config.clone().unwrap_or_else(JinConfig::default_config_path);
     let mut cfg = JinConfig::load_from(&config_path).with_context(|| format!("failed to load config from {}", config_path.display()))?;
+
+    if let Some(ref prof_name) = cli.profile {
+        let Some(prof) = cfg.profiles.get(prof_name).cloned() else {
+            bail!("profile '{prof_name}' not found in {}", config_path.display());
+        };
+        if let Some(p) = prof.provider { cfg.default_provider = p; }
+        if let Some(m) = prof.model { cfg.default_model = m; }
+        if let Some(t) = prof.thinking_level { cfg.thinking_level = t; }
+        if let Some(temp) = prof.temperature { cfg.temperature = temp; }
+        if let Some(suffix) = prof.system_prompt_suffix {
+            cfg.system_prompt.push_str("\n\n");
+            cfg.system_prompt.push_str(&suffix);
+        }
+    }
 
     if let Some(ref cmd) = cli.command {
         match cmd {
@@ -108,16 +142,24 @@ async fn main() -> Result<()> {
                 for (name, desc) in list { if !println_safe(&format!("  {:<20} {desc}", name)) { return Ok(()); } }
                 return Ok(());
             }
-            Commands::Sessions => {
-                let mgr = SessionManager::new(JinConfig::default_sessions_dir());
+            Commands::Sessions { action, days, max } => {
+                let dir = JinConfig::default_sessions_dir();
+                if action.as_deref() == Some("prune") {
+                    let removed = prune_sessions(&dir, *days, *max)?;
+                    println_safe(&format!("Pruned {removed} session file(s) from {}", dir.display()));
+                    return Ok(());
+                }
+                let mgr = SessionManager::new(dir.clone());
                 let list = mgr.list_all()?;
-                if list.is_empty() { println_safe(&format!("No saved sessions under {}", JinConfig::default_sessions_dir().display())); }
+                if list.is_empty() { println_safe(&format!("No saved sessions under {}", dir.display())); }
                 else if println_safe(&format!("Saved sessions ({}):", list.len())) {
                     for s in list { if !println_safe(&format!("  {}  {:<20}  {:>3} msgs  {}", s.id, s.name, s.messages.len(), s.workdir.display())) { break; } }
                 }
                 return Ok(());
             }
-            Commands::Extensions { action, name } => return handle_extensions_command(action.as_deref(), name.as_deref()),
+            Commands::Extensions { action, name, sha256 } => {
+                return handle_extensions_command(action.as_deref(), name.as_deref(), sha256.as_deref());
+            }
             Commands::Skills => {
                 let mut loader = SkillLoader::new();
                 let dir = JinConfig::default_skills_dir();
@@ -130,6 +172,36 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             Commands::Login { provider } => return run_login(&mut cfg, &config_path, provider.clone()),
+            Commands::Auth => {
+                println_safe(&format!("Keyring backend: {}", KeyringStore::detected_backend()));
+                let configured: Vec<_> = cfg.all_providers().into_iter().filter(|p| cfg.resolve_api_key(p).is_some()).collect();
+                if configured.is_empty() {
+                    println_safe("No API keys configured yet. Run `jin login <provider>`.");
+                } else {
+                    for p in configured {
+                        println_safe(&format!("  [OK] {:<20} ({})", p.id, p.display_name));
+                    }
+                }
+                return Ok(());
+            }
+            Commands::Doctor { fix } => return run_doctor(&cfg, &config_path, *fix),
+            Commands::Stats { reset } => return run_stats(*reset),
+            Commands::Commit { apply } => return run_commit_helper(*apply),
+            Commands::Review => return run_review(),
+            Commands::Mcp { action, name, target } => {
+                let memory = Arc::new(MemoryBank::new(JinConfig::default_memory_dir(), cfg.cass_endpoint.clone()));
+                let tools = Arc::new(ToolRegistry::with_builtins(memory, JinConfig::default_skills_dir(), None));
+                return run_mcp_command(action, name.as_deref(), target.as_deref(), &default_mcp_config_path(), tools).await;
+            }
+            Commands::Watch { interval } => return run_watch(*interval).await,
+            Commands::RepoMap { max } => { run_repo_map(*max); return Ok(()); }
+            Commands::Remote { host, cmd } => return run_remote_ssh(host, cmd),
+            Commands::SelfUpdate { check } => return run_self_update(*check).await,
+            Commands::Completions { shell } => {
+                let script = generate_completions(shell)?;
+                print!("{script}");
+                return Ok(());
+            }
             Commands::Server { bind } => {
                 let token = std::env::var(AUTH_TOKEN_ENV).unwrap_or_default();
                 if token.trim().is_empty() { bail!("missing required environment variable {AUTH_TOKEN_ENV}"); }
@@ -155,7 +227,15 @@ async fn main() -> Result<()> {
         run_stdio_rpc(Arc::new(RpcRuntime::new(agent, session_mgr))).await?;
         return Ok(());
     }
-    if let Some(prompt) = cli.prompt {
+    if let Some(mut prompt) = cli.prompt {
+        if !io::stdin().is_terminal() {
+            let mut piped = String::new();
+            let _ = io::stdin().read_to_string(&mut piped);
+            if !piped.trim().is_empty() {
+                prompt.push_str("\n\n---\n");
+                prompt.push_str(&piped);
+            }
+        }
         let (tx, mut rx) = mpsc::channel::<AgentEvent>(128);
         let json_mode = cli.mode == RunMode::Json;
         let printer = tokio::spawn(async move {
@@ -168,6 +248,12 @@ async fn main() -> Result<()> {
         });
         let response = agent.run_prompt(&prompt, tx, None).await?;
         let events = printer.await.unwrap_or_default();
+        if let Some(ref schema_path) = cli.output_schema {
+            let schema_raw = std::fs::read_to_string(schema_path)?;
+            let schema: serde_json::Value = serde_json::from_str(&schema_raw)?;
+            let parsed: serde_json::Value = serde_json::from_str(&response).context("response is not valid JSON for --output-schema")?;
+            validate_json_schema_subset(&parsed, &schema).map_err(|e| anyhow::anyhow!("output schema validation failed: {e}"))?;
+        }
         if json_mode {
             let payload = json!({ "session_id": agent.session().id.to_string(), "provider": agent.config().provider, "model": agent.config().model, "response": response, "tokens": agent.session().token_count(), "events": events });
             println_safe(&serde_json::to_string_pretty(&payload)?);
@@ -198,9 +284,22 @@ fn load_extension_manager() -> Result<Arc<RwLock<ExtensionManager>>> {
     Ok(Arc::new(RwLock::new(mgr)))
 }
 
-fn handle_extensions_command(action: Option<&str>, name: Option<&str>) -> Result<()> {
+fn handle_extensions_command(action: Option<&str>, name: Option<&str>, expected_sha: Option<&str>) -> Result<()> {
     let dir = JinConfig::default_extensions_dir();
     let trust_path = default_trust_store_path();
+    if action == Some("install") {
+        let Some(src) = name else { bail!("usage: jin extensions install <path-or-url> [--sha256 <hex>]"); };
+        let dest = install_extension_source(src, &dir).map_err(|e| anyhow::anyhow!(e))?;
+        let digest = compute_dir_sha256(&dest)?;
+        if let Some(want) = expected_sha {
+            if !digest.eq_ignore_ascii_case(want) {
+                let _ = std::fs::remove_dir_all(&dest);
+                bail!("SHA-256 mismatch: expected {want}, got {digest}");
+            }
+        }
+        println_safe(&format!("Installed extension to {} (sha256: {digest})", dest.display()));
+        return Ok(());
+    }
     let mut mgr = ExtensionManager::new();
     mgr.discover_dir(&dir)?;
     let mut store = ExtensionTrustStore::load_from(&trust_path)?;
@@ -211,7 +310,7 @@ fn handle_extensions_command(action: Option<&str>, name: Option<&str>) -> Result
             "ack" | "acknowledge" => { mgr.acknowledge(target, "acknowledged via CLI")?; store.sync_from(&mgr, target); store.save_to(&trust_path)?; println_safe(&format!("Acknowledged extension '{target}'")); }
             "trust" => { mgr.trust(target, "trusted via CLI")?; store.sync_from(&mgr, target); store.save_to(&trust_path)?; println_safe(&format!("Trusted extension '{target}'")); }
             "kill" => { mgr.kill(target, "killed via CLI")?; store.sync_from(&mgr, target); store.save_to(&trust_path)?; println_safe(&format!("Killed extension '{target}'")); }
-            other => bail!("unknown extensions action '{other}' (expected ack|trust|kill)"),
+            other => bail!("unknown extensions action '{other}' (expected ack|trust|kill|install)"),
         }
         return Ok(());
     }
@@ -243,6 +342,13 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         else { Session::new(cli.name.as_deref().unwrap_or("default"), &workdir) };
 
     let mut system_prompt = cfg.system_prompt.clone();
+    let home_dir = JinConfig::default_home_dir();
+    let instr_files = load_hierarchical_instructions(Some(&home_dir), &workdir);
+    let instr_section = format_instructions_prompt(&instr_files);
+    if !instr_section.is_empty() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&instr_section);
+    }
     let mut skills = SkillLoader::new();
     let _ = skills.load_dir(&JinConfig::default_skills_dir());
     let active_skills_section = skills.active_prompt_section();

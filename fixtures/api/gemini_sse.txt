@@ -1,0 +1,1 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Hello from Gemini SSE fixture"}],"role":"model"},"finishReason":"STOP"}]}
