@@ -26,34 +26,35 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+          - name: linux-x86_64-gnu
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
             ext: ""
             archive: tar.gz
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
+          - name: linux-x86_64-musl
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
             ext: ""
             archive: tar.gz
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
+          - name: linux-aarch64-gnu
+            os: ubuntu-latest
+            targets: aarch64-unknown-linux-gnu
             ext: ""
             archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
+          - name: macos-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             ext: ""
             archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+          - name: windows-x86_64-msvc
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
             ext: ".exe"
             archive: zip
 
@@ -74,54 +75,59 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Rust toolchain & target
+      - name: Install Rust toolchain & target(s)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Cache Cargo registry and build
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.name }}
 
       - name: Install Linux cross/musl build tools
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+          if [ "${{ matrix.targets }}" = "x86_64-unknown-linux-musl" ]; then
             sudo apt-get install -y musl-tools
-          elif [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+          elif [ "${{ matrix.targets }}" = "aarch64-unknown-linux-gnu" ]; then
             sudo apt-get install -y gcc-aarch64-linux-gnu
           fi
 
-      - name: Build release binary
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --locked -p jin-cli --target ${{ matrix.target }}
-
-      - name: Package release archive (Unix)
+      - name: Build and package release archive(s) (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
           TAG="${{ steps.version.outputs.tag }}"
-          STAGE="jin-${TAG}-${{ matrix.target }}"
-          mkdir -p "${STAGE}" dist
-          cp "target/${{ matrix.target }}/release/jin${{ matrix.ext }}" "${STAGE}/jin${{ matrix.ext }}"
-          chmod +x "${STAGE}/jin${{ matrix.ext }}"
-          cp README.md "${STAGE}/"
-          mkdir -p "${STAGE}/docs"
-          cp docs/*.md "${STAGE}/docs/"
-          tar -C "${STAGE}" -czf "dist/${STAGE}.tar.gz" .
-          (cd dist && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256" 2>/dev/null || shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          mkdir -p dist
+          IFS=',' read -ra TARGET_LIST <<< "${{ matrix.targets }}"
+          for TARGET in "${TARGET_LIST[@]}"; do
+            echo "=== Building ${TARGET} ==="
+            cargo build --release --locked -p jin-cli --target "${TARGET}"
+            STAGE="jin-${TAG}-${TARGET}"
+            rm -rf "${STAGE}"
+            mkdir -p "${STAGE}/docs"
+            cp "target/${TARGET}/release/jin${{ matrix.ext }}" "${STAGE}/jin${{ matrix.ext }}"
+            chmod +x "${STAGE}/jin${{ matrix.ext }}"
+            cp README.md "${STAGE}/"
+            cp docs/*.md "${STAGE}/docs/"
+            tar -C "${STAGE}" -czf "dist/${STAGE}.tar.gz" .
+            (cd dist && (sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256" 2>/dev/null || shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"))
+          done
 
-      - name: Package release archive (Windows)
+      - name: Build and package release archive (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
           $TAG = "${{ steps.version.outputs.tag }}"
-          $STAGE = "jin-$TAG-${{ matrix.target }}"
+          $TARGET = "${{ matrix.targets }}"
+          cargo build --release --locked -p jin-cli --target $TARGET
+          $STAGE = "jin-$TAG-$TARGET"
           New-Item -ItemType Directory -Force -Path $STAGE, dist, "$STAGE\docs" | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\jin.exe" "$STAGE\jin.exe"
+          Copy-Item "target\$TARGET\release\jin.exe" "$STAGE\jin.exe"
           Copy-Item "README.md" "$STAGE\"
           Copy-Item "docs\*.md" "$STAGE\docs\"
           Compress-Archive -Path "$STAGE\*" -DestinationPath "dist\$STAGE.zip" -Force
@@ -131,12 +137,13 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
+          name: release-${{ matrix.name }}
           path: dist/*
 
   release:
     name: Publish GitHub Release
     needs: build
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -161,9 +168,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate combined SHA256SUMS.txt
+      - name: Verify artifacts and generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
+          shopt -s nullglob
+          ARCHIVES=(*.tar.gz *.zip)
+          if [ "${#ARCHIVES[@]}" -eq 0 ]; then
+            echo "Error: no release archives were built." >&2
+            exit 1
+          fi
           cat *.sha256 > SHA256SUMS.txt
           rm -f *.sha256
           ls -la
