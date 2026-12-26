@@ -16,6 +16,8 @@ version = "0.91.0"
 edition = "2021"
 authors = ["Jin Agent Contributors"]
 license = "Apache-2.0"
+repository = "https://github.com/JINROO1/Jin-Agent"
+homepage = "https://github.com/JINROO1/Jin-Agent"
 
 [workspace.dependencies]
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net", "fs", "process"] }

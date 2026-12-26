@@ -1,13 +1,13 @@
 param(
-  [string]$Repo = $env:JIN_REPO,
+  [string]$Repo = $(if ($env:JIN_REPO) { $env:JIN_REPO } else { "JINROO1/Jin-Agent" }),
   [string]$Version = $(if ($env:JIN_VERSION) { $env:JIN_VERSION } else { "latest" }),
   [string]$InstallDir = $(if ($env:JIN_INSTALL_DIR) { $env:JIN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\jin\bin" })
 )
 
 $ErrorActionPreference = "Stop"
 
-if ([string]::IsNullOrWhiteSpace($Repo) -or $Repo -like "*<TU_USUARIO>*" -or $Repo -notmatch "^[^/]+/[^/]+$") {
-  throw 'Especifica tu repositorio GitHub con $env:JIN_REPO="tu_usuario/tu_repo" o -Repo "tu_usuario/tu_repo".'
+if ([string]::IsNullOrWhiteSpace($Repo) -or $Repo -notmatch "^[^/]+/[^/]+$") {
+  throw 'Formato invalido para -Repo / $env:JIN_REPO. Usa owner/repo (por ejemplo "JINROO1/Jin-Agent").'
 }
 
 if ($Version -eq "latest") {

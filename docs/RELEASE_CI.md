@@ -9,7 +9,7 @@ git init
 git add .
 git commit -m "feat: Jin Agent pure Rust workspace and GitHub CI/Release"
 git branch -M main
-git remote add origin https://github.com/<TU_USUARIO>/<TU_REPO>.git
+git remote add origin https://github.com/JINROO1/Jin-Agent.git
 git push -u origin main
 ```
 
@@ -60,12 +60,17 @@ El job `release` crea automáticamente el Release en GitHub con `softprops/actio
 Una vez publicado al menos un release (por ejemplo `v0.91.0`), cualquiera podrá instalar `jin` directamente con:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<TU_USUARIO>/<TU_REPO>/main/install.sh \
-  | JIN_REPO="<TU_USUARIO>/<TU_REPO>" bash
+curl -fsSL https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.sh | bash
+```
+
+En Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.ps1 | iex
 ```
 
 O compilar directamente desde GitHub con Cargo:
 
 ```bash
-cargo install --git https://github.com/<TU_USUARIO>/<TU_REPO>.git --locked jin-cli
+cargo install --git https://github.com/JINROO1/Jin-Agent.git --locked jin-cli
 ```

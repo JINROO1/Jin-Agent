@@ -178,8 +178,14 @@ jobs:
 
             ### Instalación directa desde GitHub Releases
 
+            **Linux / macOS:**
             ```bash
-            curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh" | JIN_REPO="${{ github.repository }}" bash
+            curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh" | bash
+            ```
+
+            **Windows PowerShell:**
+            ```powershell
+            irm "https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1" | iex
             ```
 
             O mediante Cargo directamente desde GitHub:

@@ -3,10 +3,10 @@ set -euo pipefail
 
 # Jin Agent direct installer from GitHub Releases
 # Usage:
-#   JIN_REPO="usuario/jin-agent" bash install.sh
-#   curl -fsSL https://raw.githubusercontent.com/<TU_USUARIO>/<TU_REPO>/main/install.sh | JIN_REPO="<TU_USUARIO>/<TU_REPO>" bash
+#   bash install.sh
+#   curl -fsSL https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.sh | bash
 
-JIN_REPO="${JIN_REPO:-<TU_USUARIO>/<TU_REPO>}"
+JIN_REPO="${JIN_REPO:-JINROO1/Jin-Agent}"
 JIN_VERSION="${JIN_VERSION:-latest}"
 JIN_INSTALL_DIR="${JIN_INSTALL_DIR:-$HOME/.local/bin}"
 JIN_LIBC="${JIN_LIBC:-musl}"
@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
 Jin Agent installer
 
 Environment variables or flags:
-  JIN_REPO / --repo <owner/repo>       GitHub repository (e.g. myuser/jin-agent)
+  JIN_REPO / --repo <owner/repo>       GitHub repository (default: JINROO1/Jin-Agent)
   JIN_VERSION / --version <tag|latest> Release tag (e.g. v0.91.0) or "latest"
   JIN_INSTALL_DIR / --dir <path>       Target bin directory (default: ~/.local/bin)
   JIN_LIBC=musl|gnu                    Linux x86_64 libc variant (default: musl)
@@ -44,8 +44,8 @@ EOF
   esac
 done
 
-if [[ "$JIN_REPO" == *"<TU_USUARIO>"* || "$JIN_REPO" != */* ]]; then
-  echo "Error: especifica tu repositorio de GitHub usando JIN_REPO=\"tu_usuario/tu_repo\" o --repo tu_usuario/tu_repo" >&2
+if [[ -z "$JIN_REPO" || "$JIN_REPO" != */* ]]; then
+  echo "Error: formato inválido para JIN_REPO ('$JIN_REPO'). Usa owner/repo (ej: JINROO1/Jin-Agent)." >&2
   exit 1
 fi
 

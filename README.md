@@ -6,50 +6,48 @@
 
 ## Instalación rápida
 
-> Sustituye `<TU_USUARIO>/<TU_REPO>` por tu usuario y repositorio de GitHub (por ejemplo `miusuario/jin-agent`).
+Repositorio oficial: **<https://github.com/JINROO1/Jin-Agent>**
 
-### 1. Instalación directa desde tu GitHub
+### 1. Instalación directa desde GitHub
 
 #### Opción A — Instalador automático desde GitHub Releases (Linux / macOS)
 
 Descarga el binario precompilado correspondiente a tu sistema operativo y arquitectura (`x86_64`/`arm64`), verifica `SHA256SUMS.txt` y lo instala en `~/.local/bin/jin`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<TU_USUARIO>/<TU_REPO>/main/install.sh \
-  | JIN_REPO="<TU_USUARIO>/<TU_REPO>" bash
+curl -fsSL https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.sh | bash
 ```
 
 Para instalar una versión específica o elegir otra ruta:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<TU_USUARIO>/<TU_REPO>/main/install.sh \
-  | JIN_REPO="<TU_USUARIO>/<TU_REPO>" JIN_VERSION="v0.91.0" JIN_INSTALL_DIR="/usr/local/bin" bash
+curl -fsSL https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.sh \
+  | JIN_VERSION="v0.91.0" JIN_INSTALL_DIR="/usr/local/bin" bash
 ```
 
 #### Opción B — Instalador automático desde GitHub Releases (Windows PowerShell)
 
 ```powershell
-$env:JIN_REPO="<TU_USUARIO>/<TU_REPO>"
-irm https://raw.githubusercontent.com/<TU_USUARIO>/<TU_REPO>/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.ps1 | iex
 ```
 
 #### Opción C — Directo con `cargo install --git` (requiere Rust 1.80+)
 
-Compila e instala el binario `jin` directamente desde tu repositorio en GitHub sin clonar manualmente:
+Compila e instala el binario `jin` directamente desde GitHub sin clonar manualmente:
 
 ```bash
-cargo install --git https://github.com/<TU_USUARIO>/<TU_REPO>.git --locked jin-cli
+cargo install --git https://github.com/JINROO1/Jin-Agent.git --locked jin-cli
 ```
 
-Para instalar desde una rama o tag concreto:
+Para instalar desde un tag concreto:
 
 ```bash
-cargo install --git https://github.com/<TU_USUARIO>/<TU_REPO>.git --tag v0.91.0 --locked jin-cli
+cargo install --git https://github.com/JINROO1/Jin-Agent.git --tag v0.91.0 --locked jin-cli
 ```
 
 #### Opción D — Descarga manual desde GitHub Releases
 
-1. Abre la pestaña **Releases** de tu repositorio en GitHub.
+1. Abre [Releases de Jin-Agent](https://github.com/JINROO1/Jin-Agent/releases).
 2. Descarga el paquete para tu plataforma:
    - Linux `x86_64` (estático musl): `jin-v0.91.0-x86_64-unknown-linux-musl.tar.gz`
    - Linux `x86_64` (glibc): `jin-v0.91.0-x86_64-unknown-linux-gnu.tar.gz`
@@ -71,8 +69,8 @@ mkdir -p ~/.local/bin && mv jin ~/.local/bin/
 ### 2. Compilación local desde el código fuente
 
 ```bash
-git clone https://github.com/<TU_USUARIO>/<TU_REPO>.git
-cd <TU_REPO>
+git clone https://github.com/JINROO1/Jin-Agent.git
+cd Jin-Agent
 cargo build --release --locked -p jin-cli
 ```
 
