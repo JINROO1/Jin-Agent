@@ -33,7 +33,7 @@ Environment variables or flags:
   JIN_REPO / --repo <owner/repo>       GitHub repository (default: JINROO1/Jin-Agent)
   JIN_VERSION / --version <tag|latest> Release tag (e.g. v0.91.0) or "latest"
   JIN_INSTALL_DIR / --dir <path>       Target bin directory (default: ~/.local/bin)
-  JIN_LIBC=musl|gnu                    Linux x86_64 libc variant (default: musl)
+  JIN_LIBC=musl|gnu                    Linux libc variant (default: musl; ignored on Termux/Android)
 EOF
       exit 0
       ;;
@@ -62,24 +62,36 @@ need_cmd tar
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
+IS_TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *"com.termux"* ]] || [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
+  IS_TERMUX=1
+fi
+
 case "$OS" in
   Linux)
     case "$ARCH" in
       x86_64|amd64)
-        if [ "$JIN_LIBC" = "gnu" ]; then
+        if [ "$IS_TERMUX" -eq 0 ] && [ "$JIN_LIBC" = "gnu" ]; then
           TARGET="x86_64-unknown-linux-gnu"
         else
           TARGET="x86_64-unknown-linux-musl"
         fi
         ;;
       aarch64|arm64)
-        TARGET="aarch64-unknown-linux-gnu"
+        if [ "$IS_TERMUX" -eq 0 ] && [ "$JIN_LIBC" = "gnu" ]; then
+          TARGET="aarch64-unknown-linux-gnu"
+        else
+          TARGET="aarch64-unknown-linux-musl"
+        fi
         ;;
       *)
         echo "Arquitectura Linux no soportada: $ARCH" >&2
         exit 1
         ;;
     esac
+    if [ "$IS_TERMUX" -eq 1 ]; then
+      echo "Detectado Termux (Android): usando binario estático musl (${TARGET})."
+    fi
     ;;
   Darwin)
     case "$ARCH" in
@@ -118,7 +130,13 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Descargando Jin Agent ${TAG} (${TARGET}) desde ${JIN_REPO}..."
-curl -fL --progress-bar "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+if ! curl -fL --progress-bar "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"; then
+  echo "Error: no se pudo descargar ${ARCHIVE} desde ${BASE_URL}." >&2
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    echo "Nota: Termux/Android requiere el binario estático musl (${TARGET}). Verifica que el último GitHub Release incluya ese paquete o compila localmente con 'cargo install --git https://github.com/${JIN_REPO}.git --locked jin-cli'." >&2
+  fi
+  exit 1
+fi
 
 if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
   EXPECTED="$(grep " ${ARCHIVE}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' | head -n1 || true)"

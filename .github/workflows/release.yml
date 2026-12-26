@@ -47,6 +47,11 @@ jobs:
             targets: aarch64-unknown-linux-gnu
             ext: ""
             archive: tar.gz
+          - name: linux-aarch64-musl
+            os: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+            ext: ""
+            archive: tar.gz
           - name: macos-universal
             os: macos-latest
             targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -86,11 +91,13 @@ jobs:
           key: release-${{ matrix.name }}
 
       - name: Install Linux cross/musl build tools
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           if [ "${{ matrix.targets }}" = "x86_64-unknown-linux-musl" ]; then
             sudo apt-get install -y musl-tools
+          elif [ "${{ matrix.targets }}" = "aarch64-unknown-linux-musl" ]; then
+            sudo apt-get install -y musl-tools musl-dev
           elif [ "${{ matrix.targets }}" = "aarch64-unknown-linux-gnu" ]; then
             sudo apt-get install -y gcc-aarch64-linux-gnu
           fi
@@ -106,7 +113,14 @@ jobs:
           IFS=',' read -ra TARGET_LIST <<< "${{ matrix.targets }}"
           for TARGET in "${TARGET_LIST[@]}"; do
             echo "=== Building ${TARGET} ==="
-            cargo build --release --locked -p jin-cli --target "${TARGET}"
+            if [ "${TARGET}" = "aarch64-unknown-linux-musl" ]; then
+              CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+              CC_aarch64_unknown_linux_musl=musl-gcc \
+              RUSTFLAGS="-C target-feature=+crt-static" \
+              cargo build --release --locked -p jin-cli --target "${TARGET}"
+            else
+              cargo build --release --locked -p jin-cli --target "${TARGET}"
+            fi
             STAGE="jin-${TAG}-${TARGET}"
             rm -rf "${STAGE}"
             mkdir -p "${STAGE}/docs"

@@ -51,7 +51,8 @@ cargo install --git https://github.com/JINROO1/Jin-Agent.git --tag v0.91.0 --loc
 2. Descarga el paquete para tu plataforma:
    - Linux `x86_64` (estático musl): `jin-v0.91.0-x86_64-unknown-linux-musl.tar.gz`
    - Linux `x86_64` (glibc): `jin-v0.91.0-x86_64-unknown-linux-gnu.tar.gz`
-   - Linux `aarch64`: `jin-v0.91.0-aarch64-unknown-linux-gnu.tar.gz`
+   - Linux `aarch64` / Termux Android (estático musl): `jin-v0.91.0-aarch64-unknown-linux-musl.tar.gz`
+   - Linux `aarch64` (glibc): `jin-v0.91.0-aarch64-unknown-linux-gnu.tar.gz`
    - macOS Apple Silicon (`arm64`): `jin-v0.91.0-aarch64-apple-darwin.tar.gz`
    - macOS Intel (`x86_64`): `jin-v0.91.0-x86_64-apple-darwin.tar.gz`
    - Windows `x86_64`: `jin-v0.91.0-x86_64-pc-windows-msvc.zip`
