@@ -1,0 +1,61 @@
+[workspace]
+members = [
+    "jin-security",
+    "jin-subagent",
+    "jin-core",
+    "jin-ext",
+    "jin-rpc",
+    "jin-sdk",
+    "jin-tui",
+    "jin-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.91.0"
+edition = "2021"
+authors = ["Jin Agent Contributors"]
+license = "Apache-2.0"
+
+[workspace.dependencies]
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net", "fs", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+async-trait = "0.1"
+thiserror = "2.0"
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.10", features = ["v4", "serde"] }
+regex = "1.10"
+globset = "0.4"
+ignore = "0.4"
+futures-util = "0.3"
+sha2 = "0.10"
+base64 = "0.22"
+dirs = "5.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+ratatui = "0.29"
+crossterm = "0.28"
+tempfile = "3.13"
+
+jin-security = { path = "jin-security" }
+jin-subagent = { path = "jin-subagent" }
+jin-core = { path = "jin-core" }
+jin-ext = { path = "jin-ext" }
+jin-rpc = { path = "jin-rpc" }
+jin-tui = { path = "jin-tui" }
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

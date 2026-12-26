@@ -1,0 +1,17 @@
+[package]
+name = "jin-subagent"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Async subagent orchestrator with parent wakeup channels, workflows, and 9 subagent tools for Jin Agent."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true

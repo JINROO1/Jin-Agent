@@ -1,0 +1,209 @@
+//! Runtime bridges connecting trusted extensions, MCP servers (all 5 exposure
+//! modes), persistent trust state (`extensions_trust.toml`), and `codemode`
+//! directly into `jin_core::ToolRegistry`.
+
+use crate::codemode::CodemodeRunner;
+use crate::error::ExtError;
+use crate::manager::{ExtensionManager, ExtensionToolSpec};
+use crate::mcp::{McpClient, McpServerConfig, McpToolSpec};
+use async_trait::async_trait;
+use jin_core::{CoreError, Tool, ToolContext, ToolRegistry, ToolResult};
+use jin_security::ExtensionTrustState;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+/// Persisted trust decisions stored in `~/.jin/agent/extensions_trust.toml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionTrustStore {
+    /// Map of extension name -> persisted lifecycle state.
+    #[serde(default)]
+    pub states: HashMap<String, ExtensionTrustState>,
+}
+
+impl ExtensionTrustStore {
+    /// Loads a trust store from TOML (returns empty default if missing).
+    pub fn load_from(path: &Path) -> Result<Self, ExtError> {
+        if !path.exists() { return Ok(Self::default()); }
+        let raw = std::fs::read_to_string(path)?;
+        Ok(toml::from_str(&raw)?)
+    }
+    /// Saves the trust store atomically to `path`.
+    pub fn save_to(&self, path: &Path) -> Result<(), ExtError> {
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        let rendered = toml::to_string_pretty(self).map_err(|e| ExtError::Extension(format!("failed to serialize trust store: {e}")))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, rendered)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+    /// Replays persisted trust states onto a freshly discovered [`ExtensionManager`].
+    pub fn apply_to(&self, manager: &mut ExtensionManager) {
+        for (name, state) in &self.states {
+            match state {
+                ExtensionTrustState::Pending => {}
+                ExtensionTrustState::Acknowledged => { let _ = manager.acknowledge(name, "restored from trust store"); }
+                ExtensionTrustState::Trusted => { let _ = manager.acknowledge(name, "restored from trust store"); let _ = manager.trust(name, "restored from trust store"); }
+                ExtensionTrustState::Killed => { let _ = manager.kill(name, "restored killed state from trust store"); }
+            }
+        }
+    }
+    /// Records the current state of `name` from `manager`.
+    pub fn sync_from(&mut self, manager: &ExtensionManager, name: &str) {
+        if let Some(rec) = manager.record(name) { self.states.insert(name.to_string(), rec.state); }
+    }
+}
+
+/// Tool adapter wrapping a trusted extension tool command with live kill-switch enforcement.
+pub struct ExtensionToolAdapter {
+    extension_name: String,
+    spec: ExtensionToolSpec,
+    schema_json: Value,
+    manager: Arc<RwLock<ExtensionManager>>,
+}
+
+impl ExtensionToolAdapter {
+    /// Creates an adapter bound to `manager` so `ensure_trusted` is re-checked on every call.
+    pub fn new(extension_name: String, spec: ExtensionToolSpec, manager: Arc<RwLock<ExtensionManager>>) -> Self {
+        let schema_json = spec.schema.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        Self { extension_name, spec, schema_json, manager }
+    }
+}
+
+#[async_trait]
+impl Tool for ExtensionToolAdapter {
+    fn name(&self) -> &str { &self.spec.name }
+    fn description(&self) -> &str { &self.spec.description }
+    fn schema(&self) -> Value { self.schema_json.clone() }
+    async fn execute(&self, args_json: &str, ctx: &ToolContext) -> Result<ToolResult, CoreError> {
+        {
+            let guard = self.manager.read().map_err(|_| CoreError::Tool { tool: self.spec.name.clone(), message: "extension manager lock poisoned".to_string() })?;
+            guard.ensure_trusted(&self.extension_name).map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension '{}' blocked: {e}", self.extension_name) })?;
+        }
+        let Some(ref command) = self.spec.command else {
+            return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension tool '{}' has no executable command declared", self.spec.name) });
+        };
+        let mut child = Command::new("sh").arg("-c").arg(command).current_dir(&ctx.workdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("failed to spawn extension command: {e}") })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(args_json.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.map_err(|_| CoreError::Tool { tool: self.spec.name.clone(), message: "extension tool timed out after 30s".to_string() })?.map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension command failed: {e}") })?;
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        if !out.status.success() {
+            return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("exit {:?}: {}{}", out.status.code(), stdout, stderr) });
+        }
+        Ok(ToolResult::text(if stdout.is_empty() { stderr } else { stdout }))
+    }
+}
+
+/// Registers every tool declared by `Trusted` extensions into `registry`.
+pub fn register_trusted_extensions(manager: Arc<RwLock<ExtensionManager>>, registry: &ToolRegistry) -> Result<Vec<String>, ExtError> {
+    let tools = { manager.read().map_err(|_| ExtError::Extension("extension manager lock poisoned".to_string()))?.trusted_tools() };
+    let mut registered = Vec::with_capacity(tools.len());
+    for (ext_name, spec) in tools {
+        let name = spec.name.clone();
+        registry.register(Arc::new(ExtensionToolAdapter::new(ext_name, spec, Arc::clone(&manager))));
+        registered.push(name);
+    }
+    Ok(registered)
+}
+
+/// Tool adapter exposing a remote MCP tool inside `jin_core::ToolRegistry`.
+pub struct McpToolAdapter {
+    client: Arc<McpClient>,
+    spec: McpToolSpec,
+    registered_name: String,
+    description: String,
+}
+
+impl McpToolAdapter {
+    /// Creates an adapter for `spec` hosted on `client`.
+    pub fn new(client: Arc<McpClient>, spec: McpToolSpec) -> Self {
+        let registered_name = format!("mcp_{}_{}", client.name(), spec.name);
+        let description = if spec.description.is_empty() { format!("MCP tool '{}' from server '{}'", spec.name, client.name()) } else { spec.description.clone() };
+        Self { client, spec, registered_name, description }
+    }
+}
+
+#[async_trait]
+impl Tool for McpToolAdapter {
+    fn name(&self) -> &str { &self.registered_name }
+    fn description(&self) -> &str { &self.description }
+    fn schema(&self) -> Value { self.spec.input_schema.clone() }
+    async fn execute(&self, args_json: &str, _ctx: &ToolContext) -> Result<ToolResult, CoreError> {
+        let parsed: Value = if args_json.trim().is_empty() { json!({}) } else { serde_json::from_str(args_json).map_err(|e| CoreError::Tool { tool: self.registered_name.clone(), message: format!("invalid JSON arguments: {e}") })? };
+        let result = self.client.call_tool(&self.spec.name, parsed).await.map_err(|e| CoreError::Tool { tool: self.registered_name.clone(), message: e.to_string() })?;
+        Ok(ToolResult::text(serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string())))
+    }
+}
+
+/// Report summarizing tools registered from an MCP server.
+#[derive(Debug, Clone, Default)]
+pub struct McpRegistrationReport {
+    /// Tools exposed directly to the model (`Direct`, `ModelOnly`).
+    pub model_tools: Vec<String>,
+    /// Tools exposed inside `codemode` (`Direct`, `ModelOnly`, `Codemode`, `Deferred`).
+    pub codemode_tools: Vec<String>,
+    /// Tools intentionally withheld (`Hidden`).
+    pub hidden_tools: Vec<String>,
+}
+
+/// Connects to an MCP server, runs `initialize` + `tools/list`, and registers tools
+/// honoring all 5 [`crate::McpExposureMode`] variants.
+pub async fn register_mcp_server(config: McpServerConfig, model_registry: &ToolRegistry, codemode_registry: &ToolRegistry) -> Result<McpRegistrationReport, ExtError> {
+    let client = Arc::new(McpClient::connect(config).await?);
+    let _ = client.initialize().await?;
+    let specs = client.list_tools().await?;
+    let mut report = McpRegistrationReport::default();
+    for spec in specs {
+        let exposure = spec.exposure;
+        let adapter = Arc::new(McpToolAdapter::new(Arc::clone(&client), spec));
+        let name = adapter.name().to_string();
+        if exposure.visible_to_model() { model_registry.register(Arc::clone(&adapter) as Arc<dyn Tool>); report.model_tools.push(name.clone()); }
+        if exposure.available_in_codemode() { codemode_registry.register(adapter); report.codemode_tools.push(name); }
+        else { report.hidden_tools.push(name); }
+    }
+    Ok(report)
+}
+
+#[derive(Debug, Deserialize)]
+struct McpConfigFile { #[serde(default)] servers: Vec<McpServerConfig> }
+
+/// Loads MCP server definitions from `~/.jin/agent/mcp.json`.
+pub fn load_mcp_configs(path: &Path) -> Result<Vec<McpServerConfig>, ExtError> {
+    if !path.exists() { return Ok(Vec::new()); }
+    let raw = std::fs::read_to_string(path)?;
+    if raw.trim_start().starts_with('[') { Ok(serde_json::from_str(&raw)?) } else { Ok(serde_json::from_str::<McpConfigFile>(&raw)?.servers) }
+}
+
+/// First-class `codemode` tool exposed to the LLM for parallel sandboxed JS tool scripts.
+pub struct CodemodeTool { runner: Arc<CodemodeRunner> }
+
+impl CodemodeTool {
+    /// Creates a `codemode` tool backed by `runner`.
+    pub fn new(runner: Arc<CodemodeRunner>) -> Self { Self { runner } }
+}
+
+#[async_trait]
+impl Tool for CodemodeTool {
+    fn name(&self) -> &str { "codemode" }
+    fn description(&self) -> &str { "Execute a sandboxed JavaScript snippet with variables, loops, arrow functions, `await tools.<name>(args)`, and concurrent `await Promise.all([...])`." }
+    fn schema(&self) -> Value {
+        json!({ "type": "object", "properties": { "script": { "type": "string", "description": "JavaScript snippet to execute in the Jin Agent codemode sandbox." } }, "required": ["script"] })
+    }
+    async fn execute(&self, args_json: &str, ctx: &ToolContext) -> Result<ToolResult, CoreError> {
+        let parsed: Value = serde_json::from_str(args_json).map_err(|e| CoreError::Tool { tool: "codemode".to_string(), message: format!("invalid JSON arguments: {e}") })?;
+        let script = parsed.get("script").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if script.is_empty() { return Err(CoreError::Tool { tool: "codemode".to_string(), message: "missing required 'script' parameter".to_string() }); }
+        let report = self.runner.execute(script, ctx).await.map_err(|e| CoreError::Tool { tool: "codemode".to_string(), message: e.to_string() })?;
+        Ok(ToolResult::text(serde_json::to_string_pretty(&report).unwrap_or_else(|_| format!("{:?}", report.return_value))))
+    }
+}

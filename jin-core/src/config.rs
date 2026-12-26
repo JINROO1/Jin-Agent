@@ -1,0 +1,335 @@
+//! Configuration loading, provider catalog (44+ providers), model compatibility
+//! flags, and API key storage under `~/.jin/agent/`.
+
+use crate::error::CoreError;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Thinking/reasoning effort level requested from supporting models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    /// Disable reasoning blocks.
+    Off,
+    /// Short reasoning budget.
+    Low,
+    /// Balanced reasoning budget.
+    #[default]
+    Medium,
+    /// Deep reasoning budget.
+    High,
+}
+
+impl std::fmt::Display for ThinkingLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ThinkingLevel::Off => "off",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+        })
+    }
+}
+
+/// Wire protocol family used to communicate with a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProviderProtocol {
+    /// Anthropic `/v1/messages` streaming SSE API.
+    Anthropic,
+    /// OpenAI `/v1/chat/completions` streaming SSE API (used by 40+ compatible providers).
+    OpenAiCompat,
+    /// Google Gemini `streamGenerateContent` SSE API.
+    Gemini,
+    /// Built-in offline local responder (requires no API key).
+    LocalEcho,
+}
+
+/// Per-model compatibility flags preserved from Jin Agent v0.91.x.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelCompatFlags {
+    /// Model accepts mid-conversation reasoning-effort changes.
+    #[serde(default)]
+    pub supports_mid_convo_effort: bool,
+    /// Optional vLLM scheduling priority field.
+    #[serde(default)]
+    pub vllm_priority: Option<i32>,
+    /// Model emits explicit thinking/reasoning blocks.
+    #[serde(default = "default_true")]
+    pub supports_thinking: bool,
+    /// Model accepts base64 image content parts.
+    #[serde(default)]
+    pub supports_vision: bool,
+    /// Model supports structured tool/function calling.
+    #[serde(default = "default_true")]
+    pub supports_tool_calls: bool,
+    /// Effective context window in tokens.
+    #[serde(default = "default_context_tokens")]
+    pub max_context_tokens: usize,
+}
+
+fn default_true() -> bool { true }
+fn default_context_tokens() -> usize { 128_000 }
+
+impl Default for ModelCompatFlags {
+    fn default() -> Self {
+        Self {
+            supports_mid_convo_effort: false,
+            vllm_priority: None,
+            supports_thinking: true,
+            supports_vision: false,
+            supports_tool_calls: true,
+            max_context_tokens: 128_000,
+        }
+    }
+}
+
+/// Configuration for a single LLM provider endpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderPreset {
+    /// Short provider identifier.
+    pub id: String,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// API wire protocol.
+    pub protocol: ProviderProtocol,
+    /// Base URL without trailing slash.
+    pub base_url: String,
+    /// Default model identifier.
+    pub default_model: String,
+    /// Environment variable holding the API key.
+    pub api_key_env: String,
+    /// Default compatibility flags.
+    #[serde(default)]
+    pub compat: ModelCompatFlags,
+}
+
+/// Custom user-defined model override stored in `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomModelConfig {
+    /// Model identifier.
+    pub id: String,
+    /// Parent provider ID.
+    pub provider: String,
+    /// Optional base URL override.
+    pub base_url: Option<String>,
+    /// Compatibility flags.
+    #[serde(default)]
+    pub compat: ModelCompatFlags,
+}
+
+/// Top-level Jin Agent configuration persisted in `~/.jin/agent/config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JinConfig {
+    /// Active provider ID.
+    pub default_provider: String,
+    /// Active model ID.
+    pub default_model: String,
+    /// Maximum tool-execution iterations per prompt (default 50).
+    pub max_tool_iterations: usize,
+    /// Token count threshold triggering context compaction.
+    pub compaction_threshold: usize,
+    /// Number of recent turns preserved verbatim during compaction.
+    pub compaction_keep_recent: usize,
+    /// Sampling temperature.
+    pub temperature: f32,
+    /// Default reasoning effort level.
+    pub thinking_level: ThinkingLevel,
+    /// Active theme name.
+    pub theme: String,
+    /// Base system prompt.
+    pub system_prompt: String,
+    /// Memory bank backend (`local` or `cass`).
+    pub memory_backend: String,
+    /// Optional CASS endpoint URL when `memory_backend == "cass"`.
+    pub cass_endpoint: Option<String>,
+    /// Stored API keys written via `/login`.
+    #[serde(default)]
+    pub api_keys: HashMap<String, String>,
+    /// User-defined model definitions.
+    #[serde(default)]
+    pub custom_models: Vec<CustomModelConfig>,
+    /// User-defined extra provider presets.
+    #[serde(default)]
+    pub custom_providers: Vec<ProviderPreset>,
+}
+
+impl Default for JinConfig {
+    fn default() -> Self {
+        Self {
+            default_provider: "anthropic".to_string(),
+            default_model: "claude-sonnet-4-20250514".to_string(),
+            max_tool_iterations: 50,
+            compaction_threshold: 100_000,
+            compaction_keep_recent: 6,
+            temperature: 0.4,
+            thinking_level: ThinkingLevel::Medium,
+            theme: "neo-terminal".to_string(),
+            system_prompt: "You are Jin Agent, a fast, precise, production-grade software engineering agent written in Rust.".to_string(),
+            memory_backend: "local".to_string(),
+            cass_endpoint: None,
+            api_keys: HashMap::new(),
+            custom_models: Vec::new(),
+            custom_providers: Vec::new(),
+        }
+    }
+}
+
+impl JinConfig {
+    /// Returns `~/.jin/agent`.
+    pub fn default_home_dir() -> PathBuf {
+        dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".jin").join("agent")
+    }
+    /// Returns `~/.jin/agent/sessions`.
+    pub fn default_sessions_dir() -> PathBuf { Self::default_home_dir().join("sessions") }
+    /// Returns `~/.jin/agent/memory`.
+    pub fn default_memory_dir() -> PathBuf { Self::default_home_dir().join("memory") }
+    /// Returns `~/.jin/agent/skills`.
+    pub fn default_skills_dir() -> PathBuf { Self::default_home_dir().join("skills") }
+    /// Returns `~/.jin/agent/extensions`.
+    pub fn default_extensions_dir() -> PathBuf { Self::default_home_dir().join("extensions") }
+    /// Returns `~/.jin/agent/config.toml`.
+    pub fn default_config_path() -> PathBuf { Self::default_home_dir().join("config.toml") }
+
+    /// Loads configuration from `path`, returning defaults when absent.
+    pub fn load_from(path: &Path) -> Result<Self, CoreError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        toml::from_str::<Self>(&raw)
+            .map_err(|e| CoreError::Config(format!("failed to parse {}: {e}", path.display())))
+    }
+
+    /// Persists configuration atomically as TOML.
+    pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(self)
+            .map_err(|e| CoreError::Config(format!("failed to serialize config: {e}")))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Resolves an API key, preferring environment variables over stored keys.
+    pub fn resolve_api_key(&self, provider: &ProviderPreset) -> Option<String> {
+        if !provider.api_key_env.is_empty() {
+            if let Ok(val) = std::env::var(&provider.api_key_env) {
+                if !val.trim().is_empty() {
+                    return Some(val);
+                }
+            }
+        }
+        self.api_keys.get(&provider.id).filter(|k| !k.trim().is_empty()).cloned()
+    }
+
+    /// Saves or updates an API key for `provider_id`.
+    pub fn set_api_key(&mut self, provider_id: impl Into<String>, key: impl Into<String>) {
+        self.api_keys.insert(provider_id.into(), key.into());
+    }
+
+    /// Finds compatibility flags for `(provider, model)`.
+    pub fn model_compat(&self, provider: &str, model: &str) -> ModelCompatFlags {
+        if let Some(custom) = self.custom_models.iter().find(|m| m.provider == provider && m.id == model) {
+            return custom.compat.clone();
+        }
+        self.all_providers().into_iter().find(|p| p.id == provider).map(|p| p.compat).unwrap_or_default()
+    }
+
+    /// Returns all 44+ built-in presets merged with user custom providers.
+    pub fn all_providers(&self) -> Vec<ProviderPreset> {
+        let mut list = builtin_provider_presets();
+        for custom in &self.custom_providers {
+            if let Some(pos) = list.iter().position(|p| p.id == custom.id) {
+                list[pos] = custom.clone();
+            } else {
+                list.push(custom.clone());
+            }
+        }
+        list
+    }
+}
+
+fn preset(
+    id: &str,
+    display_name: &str,
+    protocol: ProviderProtocol,
+    base_url: &str,
+    default_model: &str,
+    api_key_env: &str,
+    supports_thinking: bool,
+    supports_vision: bool,
+    max_context_tokens: usize,
+) -> ProviderPreset {
+    ProviderPreset {
+        id: id.to_string(),
+        display_name: display_name.to_string(),
+        protocol,
+        base_url: base_url.to_string(),
+        default_model: default_model.to_string(),
+        api_key_env: api_key_env.to_string(),
+        compat: ModelCompatFlags {
+            supports_mid_convo_effort: matches!(id, "anthropic" | "openai" | "gemini"),
+            vllm_priority: if id == "vllm" { Some(0) } else { None },
+            supports_thinking,
+            supports_vision,
+            supports_tool_calls: true,
+            max_context_tokens,
+        },
+    }
+}
+
+/// Returns the catalog of 44 built-in LLM provider presets.
+pub fn builtin_provider_presets() -> Vec<ProviderPreset> {
+    use ProviderProtocol::{Anthropic, Gemini, LocalEcho, OpenAiCompat};
+    vec![
+        preset("anthropic", "Anthropic Claude", Anthropic, "https://api.anthropic.com", "claude-sonnet-4-20250514", "ANTHROPIC_API_KEY", true, true, 200_000),
+        preset("openai", "OpenAI", OpenAiCompat, "https://api.openai.com/v1", "gpt-4.1", "OPENAI_API_KEY", true, true, 1_000_000),
+        preset("gemini", "Google Gemini", Gemini, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro", "GEMINI_API_KEY", true, true, 1_000_000),
+        preset("deepseek", "DeepSeek", OpenAiCompat, "https://api.deepseek.com/v1", "deepseek-reasoner", "DEEPSEEK_API_KEY", true, false, 128_000),
+        preset("xai", "xAI Grok", OpenAiCompat, "https://api.x.ai/v1", "grok-3", "XAI_API_KEY", true, true, 131_072),
+        preset("mistral", "Mistral AI", OpenAiCompat, "https://api.mistral.ai/v1", "mistral-large-latest", "MISTRAL_API_KEY", false, true, 128_000),
+        preset("groq", "Groq", OpenAiCompat, "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "GROQ_API_KEY", false, false, 128_000),
+        preset("together", "Together AI", OpenAiCompat, "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo", "TOGETHER_API_KEY", false, true, 128_000),
+        preset("fireworks", "Fireworks AI", OpenAiCompat, "https://api.fireworks.ai/inference/v1", "accounts/fireworks/models/deepseek-v3", "FIREWORKS_API_KEY", true, false, 128_000),
+        preset("openrouter", "OpenRouter", OpenAiCompat, "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4", "OPENROUTER_API_KEY", true, true, 200_000),
+        preset("cerebras", "Cerebras", OpenAiCompat, "https://api.cerebras.ai/v1", "llama-3.3-70b", "CEREBRAS_API_KEY", false, false, 128_000),
+        preset("sambanova", "SambaNova", OpenAiCompat, "https://api.sambanova.ai/v1", "Meta-Llama-3.3-70B-Instruct", "SAMBANOVA_API_KEY", false, false, 128_000),
+        preset("perplexity", "Perplexity", OpenAiCompat, "https://api.perplexity.ai", "sonar-pro", "PERPLEXITY_API_KEY", true, false, 128_000),
+        preset("cohere", "Cohere", OpenAiCompat, "https://api.cohere.ai/compatibility/v1", "command-a-03-2025", "COHERE_API_KEY", false, false, 256_000),
+        preset("qwen", "Alibaba Qwen", OpenAiCompat, "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "qwen-max", "DASHSCOPE_API_KEY", true, true, 128_000),
+        preset("moonshot", "Moonshot Kimi", OpenAiCompat, "https://api.moonshot.cn/v1", "moonshot-v1-128k", "MOONSHOT_API_KEY", false, false, 128_000),
+        preset("zhipu", "Zhipu GLM", OpenAiCompat, "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPU_API_KEY", true, true, 128_000),
+        preset("siliconflow", "SiliconFlow", OpenAiCompat, "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "SILICONFLOW_API_KEY", true, false, 128_000),
+        preset("minimax", "MiniMax", OpenAiCompat, "https://api.minimax.chat/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", true, false, 128_000),
+        preset("baichuan", "Baichuan", OpenAiCompat, "https://api.baichuan-ai.com/v1", "Baichuan4", "BAICHUAN_API_KEY", false, false, 128_000),
+        preset("stepfun", "StepFun", OpenAiCompat, "https://api.stepfun.com/v1", "step-2-16k", "STEPFUN_API_KEY", false, false, 64_000),
+        preset("yi", "01.AI Yi", OpenAiCompat, "https://api.lingyiwanwu.com/v1", "yi-lightning", "YI_API_KEY", false, false, 128_000),
+        preset("novita", "Novita AI", OpenAiCompat, "https://api.novita.ai/v3/openai", "deepseek/deepseek_v3", "NOVITA_API_KEY", true, false, 128_000),
+        preset("deepinfra", "DeepInfra", OpenAiCompat, "https://api.deepinfra.com/v1/openai", "meta-llama/Llama-3.3-70B-Instruct", "DEEPINFRA_API_KEY", false, false, 128_000),
+        preset("lepton", "Lepton AI", OpenAiCompat, "https://llama3-1-405b.lepton.run/api/v1", "llama3-1-405b", "LEPTON_API_KEY", false, false, 128_000),
+        preset("anyscale", "Anyscale", OpenAiCompat, "https://api.endpoints.anyscale.com/v1", "meta-llama/Meta-Llama-3-70B-Instruct", "ANYSCALE_API_KEY", false, false, 128_000),
+        preset("huggingface", "HuggingFace Inference", OpenAiCompat, "https://router.huggingface.co/v1", "meta-llama/Llama-3.3-70B-Instruct", "HF_TOKEN", false, false, 128_000),
+        preset("hyperbolic", "Hyperbolic", OpenAiCompat, "https://api.hyperbolic.xyz/v1", "deepseek-ai/DeepSeek-V3", "HYPERBOLIC_API_KEY", true, false, 128_000),
+        preset("featherless", "Featherless AI", OpenAiCompat, "https://api.featherless.ai/v1", "meta-llama/Meta-Llama-3.1-70B-Instruct", "FEATHERLESS_API_KEY", false, false, 128_000),
+        preset("chutes", "Chutes AI", OpenAiCompat, "https://llm.chutes.ai/v1", "deepseek-ai/DeepSeek-R1", "CHUTES_API_KEY", true, false, 128_000),
+        preset("glama", "Glama", OpenAiCompat, "https://glama.ai/api/gateway/openai/v1", "anthropic/claude-sonnet-4", "GLAMA_API_KEY", true, true, 200_000),
+        preset("requesty", "Requesty", OpenAiCompat, "https://router.requesty.ai/v1", "openai/gpt-4.1", "REQUESTY_API_KEY", true, true, 200_000),
+        preset("nebius", "Nebius AI Studio", OpenAiCompat, "https://api.studio.nebius.ai/v1", "meta-llama/Llama-3.3-70B-Instruct", "NEBIUS_API_KEY", false, false, 128_000),
+        preset("kluster", "Kluster AI", OpenAiCompat, "https://api.kluster.ai/v1", "klusterai/Meta-Llama-3.3-70B-Instruct-Turbo", "KLUSTER_API_KEY", false, false, 128_000),
+        preset("nvidia", "NVIDIA NIM", OpenAiCompat, "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct", "NVIDIA_API_KEY", false, false, 128_000),
+        preset("azure-openai", "Azure OpenAI", OpenAiCompat, "https://YOUR_RESOURCE.openai.azure.com/openai/deployments/YOUR_DEPLOYMENT", "gpt-4o", "AZURE_OPENAI_API_KEY", false, true, 128_000),
+        preset("cloudflare", "Cloudflare Workers AI", OpenAiCompat, "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "CLOUDFLARE_API_TOKEN", false, false, 128_000),
+        preset("litellm", "LiteLLM Proxy", OpenAiCompat, "http://127.0.0.1:4000/v1", "gpt-4o", "LITELLM_API_KEY", true, true, 128_000),
+        preset("vllm", "vLLM Local", OpenAiCompat, "http://127.0.0.1:8000/v1", "default", "VLLM_API_KEY", true, false, 128_000),
+        preset("ollama", "Ollama Local", OpenAiCompat, "http://127.0.0.1:11434/v1", "qwen2.5-coder:7b", "", true, false, 64_000),
+        preset("lmstudio", "LM Studio Local", OpenAiCompat, "http://127.0.0.1:1234/v1", "local-model", "", false, false, 64_000),
+        preset("llamacpp", "llama.cpp Server", OpenAiCompat, "http://127.0.0.1:8080/v1", "local-model", "", false, false, 64_000),
+        preset("localai", "LocalAI", OpenAiCompat, "http://127.0.0.1:8080/v1", "gpt-4", "", false, false, 64_000),
+        preset("local-echo", "Local Offline Simulator", LocalEcho, "local://echo", "jin-echo-v1", "", true, false, 200_000),
+    ]
+}

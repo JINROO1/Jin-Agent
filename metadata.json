@@ -1,0 +1,6 @@
+{
+  "name": "Pi Agent (Rust Workspace & TUI)",
+  "description": "High-performance Rust rewrite of Pi Agent 0.91.x with Neo-Terminal Minimalista TUI, 40+ LLM providers, built-in tools, subagents, MCP, and interactive web simulator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

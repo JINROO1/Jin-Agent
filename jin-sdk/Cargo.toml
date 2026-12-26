@@ -1,0 +1,19 @@
+[package]
+name = "jin-sdk"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jin-core.workspace = true
+jin-security.workspace = true
+jin-subagent.workspace = true
+jin-ext.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

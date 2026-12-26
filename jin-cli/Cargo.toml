@@ -1,0 +1,23 @@
+[package]
+name = "jin-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jin"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+crossterm.workspace = true
+jin-core.workspace = true
+jin-security.workspace = true
+jin-subagent.workspace = true
+jin-ext.workspace = true
+jin-rpc.workspace = true
+jin-tui.workspace = true

@@ -1,0 +1,185 @@
+//! Extensions, `SKILL.md` skills, sandboxed JS codemode execution, dynamic tool
+//! bridges, and MCP client (`stdio` + HTTP streamable) for Jin Agent v0.91.x.
+
+pub mod bridge;
+pub mod codemode;
+pub mod error;
+pub mod js_engine;
+pub mod manager;
+pub mod mcp;
+pub mod skills;
+
+pub use bridge::{
+    load_mcp_configs, register_mcp_server, register_trusted_extensions, CodemodeTool,
+    ExtensionToolAdapter, ExtensionTrustStore, McpRegistrationReport, McpToolAdapter,
+};
+pub use codemode::{CodemodeCall, CodemodeCallResult, CodemodeExecutionReport, CodemodeRunner};
+pub use error::ExtError;
+pub use js_engine::{evaluate_js, EvalOutcome, ToolInvoker, ToolTrace, DEFAULT_STEP_LIMIT};
+pub use manager::{
+    ExtensionManager, ExtensionManifest, ExtensionProviderSpec, ExtensionToolSpec, LoadedExtension,
+};
+pub use mcp::{
+    filter_tools_for_codemode, filter_tools_for_model, McpClient, McpExposureMode, McpServerConfig,
+    McpToolSpec,
+};
+pub use skills::{parse_skill_file, SkillLoader, SkillPackage};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jin_core::{MemoryBank, ToolContext, ToolRegistry};
+    use jin_security::ExtensionTrustState;
+    use std::sync::{Arc, RwLock};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn extension_discovery_and_trust_lifecycle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ext_dir = tmp.path().join("hello-ext");
+        std::fs::create_dir_all(&ext_dir).expect("mkdir");
+        std::fs::write(ext_dir.join("extension.toml"), "name = \"hello-ext\"\nversion = \"0.2.0\"\ndescription = \"Sample extension\"\ncapabilities = [\"fs:read\"]\n\n[[tools]]\nname = \"hello_tool\"\ndescription = \"Says hello\"\n").expect("write manifest");
+        let mut mgr = ExtensionManager::new();
+        assert_eq!(mgr.discover_dir(tmp.path()).expect("discover"), vec!["hello-ext"]);
+        assert!(mgr.ensure_trusted("hello-ext").is_err());
+        assert!(mgr.trusted_tools().is_empty());
+        mgr.acknowledge("hello-ext", "reviewed manifest").expect("ack");
+        mgr.trust("hello-ext", "user approved").expect("trust");
+        assert!(mgr.ensure_trusted("hello-ext").is_ok());
+        assert_eq!(mgr.trusted_tools().len(), 1);
+        mgr.kill("hello-ext", "manual kill-switch").expect("kill");
+        assert_eq!(mgr.record("hello-ext").map(|r| r.state), Some(ExtensionTrustState::Killed));
+        assert!(mgr.ensure_trusted("hello-ext").is_err());
+        assert!(mgr.audit_log().len() >= 4);
+    }
+
+    #[tokio::test]
+    async fn trusted_extension_tool_executes_and_respects_live_kill_switch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ext_dir = tmp.path().join("echo-ext");
+        std::fs::create_dir_all(&ext_dir).expect("mkdir");
+        std::fs::write(ext_dir.join("extension.toml"), "name = \"echo-ext\"\nversion = \"1.0.0\"\ndescription = \"Echoes stdin\"\n\n[[tools]]\nname = \"ext_echo\"\ndescription = \"Echo tool\"\ncommand = \"cat\"\n").expect("write manifest");
+        let trust_path = tmp.path().join("extensions_trust.toml");
+        let mut mgr = ExtensionManager::new();
+        mgr.discover_dir(tmp.path()).expect("discover");
+        mgr.acknowledge("echo-ext", "checked").expect("ack");
+        mgr.trust("echo-ext", "approved").expect("trust");
+        let mut store = ExtensionTrustStore::default();
+        store.sync_from(&mgr, "echo-ext");
+        store.save_to(&trust_path).expect("save trust");
+        let reloaded_store = ExtensionTrustStore::load_from(&trust_path).expect("load trust");
+        let mut mgr2 = ExtensionManager::new();
+        mgr2.discover_dir(tmp.path()).expect("discover2");
+        reloaded_store.apply_to(&mut mgr2);
+        let shared_mgr = Arc::new(RwLock::new(mgr2));
+        let registry = ToolRegistry::empty();
+        assert_eq!(register_trusted_extensions(Arc::clone(&shared_mgr), &registry).expect("register"), vec!["ext_echo"]);
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let res = registry.execute("ext_echo", r#"{"msg":"hi"}"#, &ctx).await.expect("execute trusted");
+        assert!(res.output.contains("hi"));
+        shared_mgr.write().expect("lock").kill("echo-ext", "revoked").expect("kill");
+        assert!(registry.execute("ext_echo", "{}", &ctx).await.is_err());
+    }
+
+    #[test]
+    fn skill_loader_parses_frontmatter_and_builds_prompt() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skill_dir = tmp.path().join("rust-review");
+        std::fs::create_dir_all(&skill_dir).expect("mkdir");
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: rust-review\ndescription: Audits Rust safety\ntags: [rust, audit]\n---\n\nCheck for unwrap() and expect().\n").expect("write skill");
+        let mut loader = SkillLoader::new();
+        assert_eq!(loader.load_dir(tmp.path()).expect("load skills"), vec!["rust-review"]);
+        assert!(loader.active_prompt_section().is_empty());
+        loader.activate("rust-review").expect("activate");
+        let prompt = loader.active_prompt_section();
+        assert!(prompt.contains("### rust-review") && prompt.contains("Check for unwrap()"));
+        assert_eq!(loader.get("rust-review").map(|s| s.tags.clone()), Some(vec!["rust".to_string(), "audit".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn codemode_runs_parallel_tool_calls() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
+        let tools = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
+        let runner = CodemodeRunner::new(tools).expect("runner");
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let report = runner.execute("const res = await Promise.all([tools.current_time({}), tools.ls({})]); return res;", &ctx).await.expect("execute");
+        assert!(report.parallel);
+        assert_eq!(report.results.len(), 2);
+        assert!(report.results[0].success && report.results[0].output.contains("UTC:"));
+        assert!(report.results[1].success);
+    }
+
+    #[tokio::test]
+    async fn codemode_js_engine_supports_vars_loops_arrows_and_promise_all() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
+        let tools = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
+        let runner = CodemodeRunner::new(tools).expect("runner");
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let script = r#"
+            const nums = [1, 2, 3, 4];
+            const doubled = nums.filter(x => x > 1).map(x => x * 2);
+            let total = 0;
+            for (const n of doubled) { total += n; }
+            const t = await tools.current_time({});
+            return { total, doubled, hasUtc: t.includes("UTC:"), label: `sum=${total}` };
+        "#;
+        let report = runner.execute(script, &ctx).await.expect("execute");
+        assert_eq!(report.return_value["total"], 18);
+        assert_eq!(report.return_value["hasUtc"], true);
+        assert_eq!(report.return_value["label"], "sum=18");
+    }
+
+    #[tokio::test]
+    async fn codemode_js_engine_enforces_step_quota() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
+        let tools = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
+        let runner = CodemodeRunner::new(tools).expect("runner").with_step_limit(50);
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let err = runner.execute("let x = 0; for (let i = 0; i < 1000; i++) { x += 1; } return x;", &ctx).await.expect_err("must hit quota");
+        assert!(err.to_string().contains("step quota"));
+    }
+
+    #[test]
+    fn mcp_exposure_modes_filter_correctly() {
+        let specs = vec![
+            McpToolSpec { name: "direct_t".into(), description: "".into(), input_schema: serde_json::json!({}), exposure: McpExposureMode::Direct },
+            McpToolSpec { name: "model_t".into(), description: "".into(), input_schema: serde_json::json!({}), exposure: McpExposureMode::ModelOnly },
+            McpToolSpec { name: "code_t".into(), description: "".into(), input_schema: serde_json::json!({}), exposure: McpExposureMode::Codemode },
+            McpToolSpec { name: "def_t".into(), description: "".into(), input_schema: serde_json::json!({}), exposure: McpExposureMode::Deferred },
+            McpToolSpec { name: "hid_t".into(), description: "".into(), input_schema: serde_json::json!({}), exposure: McpExposureMode::Hidden },
+        ];
+        assert_eq!(filter_tools_for_model(&specs).into_iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["direct_t", "model_t"]);
+        assert_eq!(filter_tools_for_codemode(&specs).into_iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["direct_t", "model_t", "code_t", "def_t"]);
+        assert!(specs[0].exposure.visible_in_ui() && !specs[1].exposure.visible_in_ui() && specs[3].exposure.visible_in_ui() && !specs[4].exposure.visible_in_ui());
+    }
+
+    #[tokio::test]
+    async fn mcp_http_register_honors_exposure_modes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("\"initialize\"") { r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}"# } else { r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"MCP ping","inputSchema":{"type":"object"}}]}}"# };
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+        let model_reg = ToolRegistry::empty();
+        let code_reg = ToolRegistry::empty();
+        let cfg = McpServerConfig::Http { name: "demo".to_string(), url: format!("http://{addr}/mcp"), auth_token: None, exposure: McpExposureMode::Codemode };
+        let report = register_mcp_server(cfg, &model_reg, &code_reg).await.expect("register mcp");
+        assert!(report.model_tools.is_empty());
+        assert_eq!(report.codemode_tools, vec!["mcp_demo_ping"]);
+        assert!(model_reg.get_tool("mcp_demo_ping").is_none());
+        assert!(code_reg.get_tool("mcp_demo_ping").is_some());
+        let _ = srv.await;
+    }
+}

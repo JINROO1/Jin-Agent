@@ -1,0 +1,14 @@
+[package]
+name = "jin-security"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Two-stage capability gate, command mediation, extension lifecycle, and resource quotas for Jin Agent."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+chrono.workspace = true

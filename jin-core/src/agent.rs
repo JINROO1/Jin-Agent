@@ -1,0 +1,262 @@
+//! Main async agent loop with token streaming, thinking blocks, dynamic tool
+//! schema injection, security mediation, automatic compaction, and cancellation.
+
+use crate::compaction::ContextCompactor;
+use crate::config::{ModelCompatFlags, ThinkingLevel};
+use crate::error::CoreError;
+use crate::providers::{ChatRequest, ProviderRegistry, StreamChunk};
+use crate::session::{Session, SessionManager, ToolCallRecord};
+use crate::tools::{AskHandler, ToolContext, ToolRegistry};
+use jin_security::CapabilityGate;
+use jin_subagent::SubagentEvent;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::{mpsc, watch};
+
+/// Runtime settings controlling an [`Agent`] instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    /// Model identifier.
+    pub model: String,
+    /// Provider identifier.
+    pub provider: String,
+    /// Maximum tool-call iterations per user turn (default 50).
+    pub max_tool_iterations: usize,
+    /// Sampling temperature.
+    pub temperature: f32,
+    /// Thinking level.
+    pub thinking_level: ThinkingLevel,
+    /// System prompt.
+    pub system_prompt: String,
+    /// Token threshold triggering automatic compaction.
+    pub compaction_threshold: usize,
+    /// Recent messages kept verbatim during compaction.
+    pub compaction_keep_recent: usize,
+    /// Model compatibility flags.
+    pub compat: ModelCompatFlags,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            model: "claude-sonnet-4-20250514".to_string(),
+            provider: "anthropic".to_string(),
+            max_tool_iterations: 50,
+            temperature: 0.4,
+            thinking_level: ThinkingLevel::Medium,
+            system_prompt: "You are Jin Agent, a fast, precise software engineering agent written in Rust.".to_string(),
+            compaction_threshold: 100_000,
+            compaction_keep_recent: 6,
+            compat: ModelCompatFlags::default(),
+        }
+    }
+}
+
+/// Real-time events streamed from [`Agent::run_prompt`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    /// New LLM iteration started.
+    ThinkingStarted {
+        /// 1-based iteration number.
+        iteration: usize,
+    },
+    /// Visible response text delta.
+    TokenChunk {
+        /// Text delta.
+        text: String,
+    },
+    /// Reasoning/thinking block delta.
+    ThinkingChunk {
+        /// Thinking delta.
+        text: String,
+    },
+    /// Tool execution started.
+    ToolExecutionStarted {
+        /// Call ID.
+        call_id: String,
+        /// Tool name.
+        tool: String,
+        /// JSON arguments.
+        args: String,
+    },
+    /// Tool execution finished or blocked.
+    ToolExecutionFinished {
+        /// Call ID.
+        call_id: String,
+        /// Tool name.
+        tool: String,
+        /// Result text.
+        result: String,
+        /// Success flag.
+        success: bool,
+    },
+    /// Automatic context compaction triggered.
+    CompactionTriggered {
+        /// Tokens before.
+        original_tokens: usize,
+        /// Tokens after.
+        new_tokens: usize,
+        /// Projected tool outputs count.
+        projected_tools: usize,
+    },
+    /// Background subagent wakeup event.
+    SubagentWakeup {
+        /// Wakeup payload.
+        event: SubagentEvent,
+    },
+    /// Completed one iteration.
+    IterationFinished {
+        /// 1-based iteration number.
+        iteration: usize,
+    },
+    /// Prompt finished.
+    Finished {
+        /// Final assistant reply.
+        response: String,
+        /// Estimated total session tokens.
+        total_tokens: usize,
+    },
+    /// Turn-ending error.
+    Error {
+        /// Error message.
+        message: String,
+    },
+}
+
+/// Core stateful agent orchestrating sessions, providers, tools, security, and compaction.
+pub struct Agent {
+    config: AgentConfig,
+    session: Session,
+    session_manager: Option<SessionManager>,
+    tool_registry: Arc<ToolRegistry>,
+    provider_registry: Arc<ProviderRegistry>,
+    capability_gate: Arc<CapabilityGate>,
+    compactor: ContextCompactor,
+    ask_handler: Option<Arc<dyn AskHandler>>,
+}
+
+impl Agent {
+    /// Creates a new agent instance.
+    pub fn new(
+        config: AgentConfig,
+        session: Session,
+        tool_registry: Arc<ToolRegistry>,
+        provider_registry: Arc<ProviderRegistry>,
+        capability_gate: Arc<CapabilityGate>,
+    ) -> Self {
+        let compactor = ContextCompactor::new(config.compaction_threshold, config.compaction_keep_recent);
+        Self { config, session, session_manager: None, tool_registry, provider_registry, capability_gate, compactor, ask_handler: None }
+    }
+    /// Attaches a [`SessionManager`] for auto-save.
+    pub fn with_session_manager(mut self, manager: SessionManager) -> Self { self.session_manager = Some(manager); self }
+    /// Attaches an [`AskHandler`].
+    pub fn with_ask_handler(mut self, handler: Arc<dyn AskHandler>) -> Self { self.ask_handler = Some(handler); self }
+
+    /// Runs a user prompt through the streaming tool-execution loop.
+    pub async fn run_prompt(
+        &mut self,
+        prompt: &str,
+        tx: mpsc::Sender<AgentEvent>,
+        cancel_rx: Option<watch::Receiver<bool>>,
+    ) -> Result<String, CoreError> {
+        self.session.add_user_message(prompt);
+        self.auto_save();
+
+        let mut iteration = 0usize;
+        let final_response: String;
+
+        loop {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) { return Err(CoreError::Cancelled); }
+            iteration += 1;
+            if iteration > self.config.max_tool_iterations {
+                let err = CoreError::MaxIterations(self.config.max_tool_iterations);
+                let _ = tx.send(AgentEvent::Error { message: err.to_string() }).await;
+                return Err(err);
+            }
+            let _ = tx.send(AgentEvent::ThinkingStarted { iteration }).await;
+            if self.compactor.should_compact(&self.session) {
+                let report = self.compactor.compact(&mut self.session);
+                let _ = tx.send(AgentEvent::CompactionTriggered { original_tokens: report.original_tokens, new_tokens: report.compacted_tokens, projected_tools: report.projected_tool_results }).await;
+            }
+            let provider = self.provider_registry.get(&self.config.provider)?;
+            let request = ChatRequest {
+                model: self.config.model.clone(),
+                system_prompt: self.config.system_prompt.clone(),
+                messages: self.session.messages().to_vec(),
+                tools: self.tool_registry.active_schemas(),
+                temperature: self.config.temperature,
+                thinking_level: self.config.thinking_level,
+                compat: self.config.compat.clone(),
+            };
+            let mut stream = match provider.stream_chat(request).await {
+                Ok(rx) => rx,
+                Err(e) => { let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await; return Err(e); }
+            };
+            let mut assistant_text = String::new();
+            let mut thinking_text = String::new();
+            let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
+            while let Some(chunk_res) = stream.recv().await {
+                if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) { return Err(CoreError::Cancelled); }
+                match chunk_res {
+                    Ok(StreamChunk::Text(text)) => { assistant_text.push_str(&text); let _ = tx.send(AgentEvent::TokenChunk { text }).await; }
+                    Ok(StreamChunk::Thinking(text)) => { thinking_text.push_str(&text); let _ = tx.send(AgentEvent::ThinkingChunk { text }).await; }
+                    Ok(StreamChunk::ToolCall { id, name, arguments }) => tool_calls.push(ToolCallRecord { id, name, arguments }),
+                    Ok(StreamChunk::Done) => break,
+                    Err(e) => { let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await; return Err(e); }
+                }
+            }
+            self.session.add_assistant_message(&assistant_text, if thinking_text.is_empty() { None } else { Some(thinking_text) }, tool_calls.clone());
+            self.auto_save();
+            if tool_calls.is_empty() {
+                final_response = assistant_text;
+                let _ = tx.send(AgentEvent::Finished { response: final_response.clone(), total_tokens: self.session.token_count() }).await;
+                break;
+            }
+            let tool_ctx = ToolContext { workdir: self.session.workdir().to_path_buf(), session_id: Some(self.session.id), ask_handler: self.ask_handler.clone() };
+            for tc in tool_calls {
+                let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
+                if let Err(sec_err) = self.capability_gate.check(&tc.name, &tc.arguments) {
+                    let msg = format!("Security policy blocked '{}': {sec_err}", tc.name);
+                    self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                    let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                    continue;
+                }
+                match self.tool_registry.execute(&tc.name, &tc.arguments, &tool_ctx).await {
+                    Ok(res) => {
+                        self.session.add_tool_result(&tc.id, &tc.name, &res.output, true);
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: res.output, success: true }).await;
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                    }
+                }
+            }
+            self.auto_save();
+            let _ = tx.send(AgentEvent::IterationFinished { iteration }).await;
+        }
+        Ok(final_response)
+    }
+
+    /// Triggers manual context compaction.
+    pub fn compact_now(&mut self) -> (usize, usize) { let r = self.compactor.compact(&mut self.session); self.auto_save(); (r.original_tokens, r.compacted_tokens) }
+    /// Session ref.
+    pub fn session(&self) -> &Session { &self.session }
+    /// Mutable session ref.
+    pub fn session_mut(&mut self) -> &mut Session { &mut self.session }
+    /// Replace session.
+    pub fn set_session(&mut self, session: Session) { self.session = session; }
+    /// Config ref.
+    pub fn config(&self) -> &AgentConfig { &self.config }
+    /// Dynamically update config.
+    pub fn update_config<F: FnOnce(&mut AgentConfig)>(&mut self, f: F) { f(&mut self.config); self.compactor = ContextCompactor::new(self.config.compaction_threshold, self.config.compaction_keep_recent); }
+    /// Tool registry handle.
+    pub fn tools(&self) -> Arc<ToolRegistry> { Arc::clone(&self.tool_registry) }
+    /// Provider registry handle.
+    pub fn providers(&self) -> Arc<ProviderRegistry> { Arc::clone(&self.provider_registry) }
+    /// Security gate handle.
+    pub fn capability_gate(&self) -> Arc<CapabilityGate> { Arc::clone(&self.capability_gate) }
+    fn auto_save(&self) { if let Some(mgr) = &self.session_manager { let _ = mgr.save(&self.session); } }
+}

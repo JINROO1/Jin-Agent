@@ -1,0 +1,71 @@
+# Guía de CI y Releases automáticos en GitHub
+
+Este repositorio incluye los workflows `.github/workflows/ci.yml` y `.github/workflows/release.yml` para validar cada cambio y publicar binarios multiplataforma de **Jin Agent (`jin`)** en **GitHub Releases**.
+
+## 1. Subir el proyecto a tu GitHub
+
+```bash
+git init
+git add .
+git commit -m "feat: Jin Agent pure Rust workspace and GitHub CI/Release"
+git branch -M main
+git remote add origin https://github.com/<TU_USUARIO>/<TU_REPO>.git
+git push -u origin main
+```
+
+> Nota: `target/` ya está incluido en `.gitignore` para evitar subir artefactos locales de compilación.
+
+## 2. Qué ejecuta el CI (`.github/workflows/ci.yml`)
+
+Se dispara automáticamente en cada `push` o `pull_request` hacia `main` o `master` (y manualmente desde **Actions → CI → Run workflow**):
+
+- **`Check & Lint` (`ubuntu-latest`)**:
+  - `cargo check --workspace --all-targets --locked`
+  - `cargo clippy --workspace --all-targets --locked`
+- **`Test & CLI Smoke` (matriz `ubuntu-latest`, `macos-latest`, `windows-latest`)**:
+  - `cargo test --workspace --locked` (las 29+ pruebas unitarias y asíncronas de los crates)
+  - `cargo build --locked -p jin-cli`
+  - Pruebas de humo sobre `jin` (`--version`, `--help`, `providers`, `tools`, `-p` con `local-echo`, y `--mode rpc`)
+
+## 3. Cómo crear un Release público en GitHub (`.github/workflows/release.yml`)
+
+### Opción A — Creando un tag de versión (recomendado)
+
+```bash
+git tag v0.91.0
+git push origin v0.91.0
+```
+
+### Opción B — Manualmente desde la web de GitHub
+
+1. Ve a **Actions → Release → Run workflow**.
+2. Introduce opcionalmente el tag (por ejemplo `v0.91.0`; si lo dejas vacío toma la versión de `Cargo.toml` con prefijo `v`).
+
+### Artefactos generados automáticamente
+
+El job `build` compila con `--release --locked` y empaqueta:
+
+- `jin-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz`
+- `jin-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`
+- `jin-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz`
+- `jin-vX.Y.Z-x86_64-apple-darwin.tar.gz`
+- `jin-vX.Y.Z-aarch64-apple-darwin.tar.gz`
+- `jin-vX.Y.Z-x86_64-pc-windows-msvc.zip`
+- `SHA256SUMS.txt` (archivo combinado con las sumas SHA-256 de todos los paquetes)
+
+El job `release` crea automáticamente el Release en GitHub con `softprops/action-gh-release@v2` usando el permiso `contents: write` incluido en el workflow (no necesitas configurar tokens adicionales).
+
+## 4. Probar la instalación directa desde tu GitHub
+
+Una vez publicado al menos un release (por ejemplo `v0.91.0`), cualquiera podrá instalar `jin` directamente con:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/<TU_USUARIO>/<TU_REPO>/main/install.sh \
+  | JIN_REPO="<TU_USUARIO>/<TU_REPO>" bash
+```
+
+O compilar directamente desde GitHub con Cargo:
+
+```bash
+cargo install --git https://github.com/<TU_USUARIO>/<TU_REPO>.git --locked jin-cli
+```
