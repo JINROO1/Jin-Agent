@@ -27,19 +27,25 @@ Se dispara automáticamente en cada `push` o `pull_request` hacia `main` o `mast
   - `cargo build --locked -p jin-cli`
   - Pruebas de humo sobre `jin` (`--version`, `--help`, `providers`, `tools`, `-p` con `local-echo`, y `--mode rpc`)
 
-## 3. Cómo crear un Release público en GitHub (`.github/workflows/release.yml`)
+## 3. Cómo se crea y actualiza el Release en GitHub (`.github/workflows/release.yml`)
 
-### Opción A — Creando un tag de versión (recomendado)
+### Automático en cada `push` a `main` / `master` (activo por defecto)
+
+Cada vez que haces `git push origin main` (o `master`), el workflow:
+1. Lee la versión de `Cargo.toml` (por ejemplo `v0.91.0`).
+2. Compila en paralelo los binarios `--release` para las 6 plataformas.
+3. Actualiza el tag `vX.Y.Z` al último commit, genera `SHA256SUMS.txt` y crea o actualiza automáticamente el **GitHub Release** marcado como `latest` (reemplazando los artefactos anteriores con la nueva compilación).
+
+> Para publicar una nueva versión separada (sin sobrescribir la anterior), sube la versión en `Cargo.toml` o crea un tag `v*`:
+
+### Opción alternativa — Tag de versión o ejecución manual
 
 ```bash
-git tag v0.91.0
-git push origin v0.91.0
+git tag v0.92.0
+git push origin v0.92.0
 ```
 
-### Opción B — Manualmente desde la web de GitHub
-
-1. Ve a **Actions → Release → Run workflow**.
-2. Introduce opcionalmente el tag (por ejemplo `v0.91.0`; si lo dejas vacío toma la versión de `Cargo.toml` con prefijo `v`).
+O manualmente desde **Actions → Release → Run workflow** (opcionalmente indicando el tag; si lo dejas vacío toma la versión de `Cargo.toml` con prefijo `v`).
 
 ### Artefactos generados automáticamente
 

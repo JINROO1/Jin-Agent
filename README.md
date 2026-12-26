@@ -190,7 +190,7 @@ jin skills                      # Lista skills cargados desde ~/.jin/agent/skill
 Este repositorio incluye dos workflows listos en `.github/workflows/`:
 
 1. **`ci.yml`**: En cada `push` o `pull_request` a `main`/`master`, ejecuta `cargo check`, `cargo clippy`, toda la suite `cargo test --workspace --locked` en **Linux, macOS y Windows**, y pruebas de humo sobre el binario `jin`.
-2. **`release.yml`**: Al hacer push de un tag `v*` (o ejecutarlo manualmente con `workflow_dispatch`), compila binarios `--release` para 6 plataformas (`linux-musl`, `linux-gnu`, `linux-aarch64`, `macos-x86_64`, `macos-arm64`, `windows-x86_64`), genera `SHA256SUMS.txt` y crea automáticamente el **GitHub Release**.
+2. **`release.yml`**: En cada `push` a `main`/`master`, en cada tag `v*` o mediante `workflow_dispatch`, compila binarios `--release` para 6 plataformas (`linux-musl`, `linux-gnu`, `linux-aarch64`, `macos-x86_64`, `macos-arm64`, `windows-x86_64`), genera `SHA256SUMS.txt` y crea o actualiza automáticamente el **GitHub Release** marcado como `latest`.
 
 Consulta la guía detallada en [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) y la arquitectura visual en [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md).
 
