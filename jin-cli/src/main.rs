@@ -16,7 +16,7 @@ use jin_ext::{
 use jin_rpc::{run_stdio_rpc, serve_rpc, RpcClient, RpcRuntime, AUTH_TOKEN_ENV};
 use jin_security::CapabilityGate;
 use jin_subagent::{SubagentEvent, SubagentManager};
-use jin_tui::{run_tui_with_wakeups, Keybindings, ThemeKind};
+use jin_tui::{run_tui_with_options, Keybindings, ThemeKind, TuiLaunchOptions};
 use serde_json::json;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -177,7 +177,18 @@ async fn main() -> Result<()> {
 
     let theme = ThemeKind::from_name(cli.theme.as_deref().unwrap_or(&cfg.theme)).unwrap_or(ThemeKind::NeoTerminal);
     let keybindings = Keybindings::load_from(&JinConfig::default_home_dir().join("keybindings.toml"));
-    run_tui_with_wakeups(Arc::new(Mutex::new(agent)), session_mgr, theme, keybindings, subagent_rx).await
+    run_tui_with_options(
+        Arc::new(Mutex::new(agent)),
+        session_mgr,
+        theme,
+        keybindings,
+        TuiLaunchOptions {
+            config: Some(cfg),
+            config_path: Some(config_path),
+            subagent_rx,
+        },
+    )
+    .await
 }
 
 fn load_extension_manager() -> Result<Arc<RwLock<ExtensionManager>>> {

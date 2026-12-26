@@ -153,7 +153,30 @@ pub struct JinConfig {
     /// User-defined extra provider presets.
     #[serde(default)]
     pub custom_providers: Vec<ProviderPreset>,
+    /// UI language (`"en"` or `"es"`).
+    #[serde(default = "default_lang")]
+    pub language: String,
+    /// Emit terminal bell when long turns or background subagents finish.
+    #[serde(default)]
+    pub bell_enabled: bool,
+    /// Compact reading density for small screens (e.g. Termux).
+    #[serde(default)]
+    pub compact_mode: bool,
+    /// Show touch/quick-action button bar on the bottom edge.
+    #[serde(default = "default_true")]
+    pub show_touch_bar: bool,
+    /// Preferred sidebar width in columns (0 = default 28).
+    #[serde(default)]
+    pub sidebar_width: u16,
+    /// Use transparent terminal background (`Color::Reset`).
+    #[serde(default)]
+    pub transparent_bg: bool,
+    /// Force clean ASCII borders and icons.
+    #[serde(default)]
+    pub ascii_mode: bool,
 }
+
+fn default_lang() -> String { "en".to_string() }
 
 impl Default for JinConfig {
     fn default() -> Self {
@@ -172,6 +195,13 @@ impl Default for JinConfig {
             api_keys: HashMap::new(),
             custom_models: Vec::new(),
             custom_providers: Vec::new(),
+            language: default_lang(),
+            bell_enabled: false,
+            compact_mode: false,
+            show_touch_bar: false,
+            sidebar_width: 28,
+            transparent_bg: false,
+            ascii_mode: false,
         }
     }
 }

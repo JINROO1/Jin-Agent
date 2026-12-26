@@ -1045,6 +1045,7 @@ name = "jin-tui"
 version = "0.91.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "crossterm",
@@ -1052,6 +1053,7 @@ dependencies = [
  "jin-subagent",
  "ratatui",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
  "uuid",

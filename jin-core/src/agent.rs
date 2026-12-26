@@ -256,6 +256,12 @@ impl Agent {
     pub fn tools(&self) -> Arc<ToolRegistry> { Arc::clone(&self.tool_registry) }
     /// Provider registry handle.
     pub fn providers(&self) -> Arc<ProviderRegistry> { Arc::clone(&self.provider_registry) }
+    /// Installs or replaces the interactive [`AskHandler`] at runtime.
+    pub fn set_ask_handler(&mut self, handler: Option<Arc<dyn AskHandler>>) { self.ask_handler = handler; }
+    /// Persists the current session immediately when a [`SessionManager`] is attached.
+    pub fn save_now(&self) { self.auto_save(); }
+    /// Session manager reference.
+    pub fn session_manager(&self) -> Option<&SessionManager> { self.session_manager.as_ref() }
     /// Security gate handle.
     pub fn capability_gate(&self) -> Arc<CapabilityGate> { Arc::clone(&self.capability_gate) }
     fn auto_save(&self) { if let Some(mgr) = &self.session_manager { let _ = mgr.save(&self.session); } }

@@ -1,24 +1,45 @@
 //! Neo-Terminal Minimalista Elm-architecture TUI powered by `ratatui` and `crossterm`.
 
+pub mod helpers;
 pub mod highlight;
+pub mod i18n;
+pub mod input_buf;
 pub mod keybindings;
 pub mod runner;
 pub mod state;
 pub mod themes;
 pub mod ui;
 
-pub use highlight::{extract_last_code_block, highlight_code_line};
+pub use highlight::{
+    extract_code_blocks, extract_last_code_block, highlight_code_line,
+    highlight_code_line_for_lang, looks_like_diff, render_rich_markdown_line, style_diff_line,
+    CodeLang,
+};
+pub use i18n::{tr, Lang};
+pub use input_buf::InputBuffer;
 pub use keybindings::Keybindings;
-pub use runner::{copy_osc52, run_tui, run_tui_with_wakeups};
-pub use state::{update, ActiveModal, AppEvent, AppState, SessionTreeEntry, Toast, SLASH_COMMANDS};
-pub use themes::{ThemeKind, ThemePalette};
-pub use ui::{draw, SIDEBAR_BREAKPOINT};
+pub use runner::{copy_osc52, run_tui, run_tui_with_options, run_tui_with_wakeups, TuiLaunchOptions};
+pub use state::{
+    update, ActiveModal, AppEvent, AppState, ConfirmState, SessionTreeEntry, Toast,
+    SLASH_COMMANDS,
+};
+pub use themes::{TerminalCaps, ThemeKind, ThemePalette};
+pub use ui::{
+    compute_touch_regions, compute_transcript_max_scroll, draw, COMPACT_WIDTH_BREAKPOINT,
+    SIDEBAR_BREAKPOINT,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::{
+        context_limit_for, count_wrapped_lines, estimate_cost_usd, fuzzy_match, is_risky_command,
+        parse_submit_plan_args, parse_todo_output, summarize_tool_args,
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use jin_core::{AgentEvent, Session, ThinkingLevel};
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
     use ratatui::Terminal;
 
     fn sample_state() -> AppState {
@@ -65,35 +86,238 @@ mod tests {
 
         let code = extract_last_code_block("text\n```rust\nlet x = 1;\n```\nmore");
         assert_eq!(code, Some("let x = 1;".to_string()));
+        let blocks = extract_code_blocks("```py\nprint(1)\n```\n```sh\nls\n```");
+        assert_eq!(blocks.len(), 2);
         let _ = uuid::Uuid::new_v4();
     }
 
     #[test]
-    fn renders_wide_and_narrow_responsive_layouts() {
-        let state = sample_state();
+    fn renders_wide_narrow_and_mobile_termux_layouts() {
+        let mut state = sample_state();
+        state.show_touch_bar = true;
 
-        let mut wide = Terminal::new(TestBackend::new(120, 32)).expect("wide backend");
+        let mut wide = Terminal::new(TestBackend::new(120, 34)).expect("wide backend");
         wide.draw(|f| draw(f, &state)).expect("draw wide");
-        let wide_buf = wide.backend().buffer().clone();
-        let wide_text: String = wide_buf.content().iter().map(|c| c.symbol()).collect();
+        let wide_text: String = wide
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         assert!(wide_text.contains("Inspector"));
         assert!(wide_text.contains("Transcript"));
+        assert!(wide_text.contains("[Menu]"));
 
         let mut narrow = Terminal::new(TestBackend::new(72, 24)).expect("narrow backend");
         narrow.draw(|f| draw(f, &state)).expect("draw narrow");
-        let narrow_buf = narrow.backend().buffer().clone();
-        let narrow_text: String = narrow_buf.content().iter().map(|c| c.symbol()).collect();
+        let narrow_text: String = narrow
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         assert!(!narrow_text.contains("Inspector"));
         assert!(narrow_text.contains("Transcript"));
+
+        let mut mobile = Terminal::new(TestBackend::new(48, 24)).expect("mobile backend");
+        mobile.draw(|f| draw(f, &state)).expect("draw mobile");
+        let mobile_text: String = mobile
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(mobile_text.contains("Jin"));
+        assert!(!mobile_text.contains("Inspector"));
+
+        let regions = compute_touch_regions(Rect::new(0, 0, 48, 24), &state);
+        assert!(regions.len() >= 4);
+    }
+
+    #[test]
+    fn input_buffer_handles_utf8_cursor_and_multiline_editing() {
+        let mut buf = InputBuffer::new();
+        buf.insert_str("hola ñandú 🚀");
+        assert_eq!(buf.line_col().0, 0);
+        buf.move_left();
+        buf.move_left();
+        buf.insert_char('!');
+        assert!(buf.as_str().contains("!ú") || buf.as_str().contains("d!"));
+        buf.move_home();
+        buf.insert_str("> ");
+        assert!(buf.as_str().starts_with("> "));
+        buf.move_end();
+        buf.insert_newline();
+        buf.insert_str("line 2 @src/ma");
+        assert_eq!(buf.line_col().0, 1);
+        let tok = buf.active_at_token();
+        assert_eq!(tok.map(|(_, t)| t), Some("src/ma"));
+        if let Some((start, _)) = tok {
+            buf.replace_before_cursor(start, "@src/main.rs");
+        }
+        assert!(buf.as_str().ends_with("@src/main.rs"));
+        buf.delete_word_back();
+        assert!(!buf.as_str().ends_with("main.rs"));
+        buf.kill_to_line_start();
+        assert!(!buf.as_str().contains("line 2"));
     }
 
     #[test]
     fn slash_autocomplete_filters_commands() {
         let mut state = sample_state();
-        state.input = "/th".into();
+        state.input.set("/th");
         let suggestions = state.slash_suggestions();
         assert!(suggestions.iter().any(|(c, _)| *c == "/theme"));
         assert!(suggestions.iter().any(|(c, _)| *c == "/thinking"));
         assert!(!suggestions.iter().any(|(c, _)| *c == "/quit"));
+    }
+
+    #[test]
+    fn keybindings_matcher_parses_configurable_shortcuts() {
+        let kb = Keybindings::default();
+        let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(Keybindings::matches(&kb.toggle_sidebar, ctrl_b));
+        assert!(!Keybindings::matches(&kb.cycle_theme, ctrl_b));
+        assert!(Keybindings::matches(&kb.cancel, esc));
+        assert!(Keybindings::matches("Ctrl+Shift+P", KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)));
+    }
+
+    #[test]
+    fn themes_support_all_palettes_transparency_and_256_color_fallback() {
+        let names = [
+            "neo-terminal",
+            "dark",
+            "light",
+            "high-contrast",
+            "neon",
+            "tokyo-night",
+            "catppuccin",
+            "gruvbox",
+        ];
+        for n in names {
+            let kind = ThemeKind::from_name(n).expect("theme should parse");
+            let p = kind.resolved_palette(true, false);
+            assert_eq!(p.bg, ratatui::style::Color::Reset);
+            assert_ne!(p.highlight_fg, p.highlight_bg);
+        }
+        let hc = ThemeKind::HighContrast.palette();
+        assert_ne!(hc.highlight_fg, hc.highlight_bg);
+        let light = ThemeKind::Light.palette();
+        assert_ne!(light.highlight_fg, light.highlight_bg);
+    }
+
+    #[test]
+    fn markdown_diff_and_language_highlighting_render_cleanly() {
+        let p = ThemeKind::TokyoNight.palette();
+        let md = render_rich_markdown_line("## Title with **bold** and `code`", &p, false);
+        assert!(!md.spans.is_empty());
+        let diff_ok = looks_like_diff("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new");
+        assert!(diff_ok);
+        let added = style_diff_line("+let x = 1;", &p);
+        assert_eq!(added.spans[0].style.fg, Some(p.tool_ok));
+        let py = highlight_code_line_for_lang("def foo(): return 42 # note", CodeLang::Python, &p);
+        assert!(py.spans.len() >= 2);
+        assert_eq!(CodeLang::from_fence("rust"), CodeLang::Rust);
+        assert_eq!(CodeLang::from_fence("ts"), CodeLang::JavaScript);
+        assert_eq!(CodeLang::from_fence("sh"), CodeLang::Bash);
+    }
+
+    #[test]
+    fn helpers_cover_context_limits_cost_todos_plan_fuzzy_and_wrap() {
+        assert_eq!(context_limit_for("gemini", "gemini-2.5-pro"), 1_000_000);
+        assert_eq!(context_limit_for("anthropic", "claude-sonnet-4"), 200_000);
+        assert_eq!(context_limit_for("ollama", "llama3"), 64_000);
+        assert!(estimate_cost_usd("anthropic", "claude-sonnet-4", 10_000) > 0.0);
+        assert_eq!(estimate_cost_usd("ollama", "llama3", 10_000), 0.0);
+
+        let todos = parse_todo_output("[done] #1: init\n[in_progress] #2: test\n[pending] #3: ship");
+        assert_eq!(todos.len(), 3);
+        assert_eq!(todos[0].status, "done");
+
+        let plan = parse_submit_plan_args(r#"{"title":"Ship v2","steps":["Build","Verify"]}"#)
+            .expect("plan parses");
+        assert_eq!(plan.title, "Ship v2");
+        assert_eq!(plan.steps.len(), 2);
+
+        assert!(fuzzy_match("/templates", "tpl"));
+        assert!(!fuzzy_match("/quit", "xyz"));
+        assert_eq!(count_wrapped_lines(&[0, 10, 25], 10), 1 + 1 + 3);
+        assert_eq!(summarize_tool_args("bash", r#"{"command":"cargo test"}"#), "cargo test");
+        assert!(is_risky_command("rm -rf /tmp/foo"));
+        assert!(!is_risky_command("cargo test"));
+    }
+
+    #[test]
+    fn renders_all_key_modals_without_panicking() {
+        let mut state = sample_state();
+        state.language = Lang::Es;
+        state.doctor_lines = vec![(true, "OK".into())];
+        let modals = [
+            ActiveModal::Help,
+            ActiveModal::CommandPalette,
+            ActiveModal::ReverseSearch,
+            ActiveModal::ProviderPicker,
+            ActiveModal::ModelPicker,
+            ActiveModal::Login,
+            ActiveModal::Diff,
+            ActiveModal::Agents,
+            ActiveModal::ToolsExt,
+            ActiveModal::Templates,
+            ActiveModal::CopyPicker,
+            ActiveModal::Doctor,
+            ActiveModal::Pins,
+            ActiveModal::Ask,
+            ActiveModal::PlanApproval,
+            ActiveModal::Confirm,
+        ];
+        state.ask_state = Some(state::AskPromptState {
+            question: "Pick?".into(),
+            choices: vec!["A".into(), "B".into()],
+            selected: 0,
+            input: String::new(),
+        });
+        state.pending_plan = parse_submit_plan_args(r#"{"title":"Plan","steps":["One"]}"#);
+        state.confirm_state = Some(ConfirmState {
+            message: "Confirm?".into(),
+            detail: "rm -rf test".into(),
+            pending_prompt: None,
+        });
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("modal backend");
+        for m in modals {
+            state.modal = m;
+            term.draw(|f| draw(f, &state)).expect("draw modal");
+        }
+        let max_s = compute_transcript_max_scroll(Rect::new(0, 0, 48, 24), &state);
+        assert!(max_s <= 100);
+    }
+
+    #[test]
+    fn search_next_prev_and_smart_scroll_work() {
+        let mut state = sample_state();
+        state.session.add_user_message("alpha match");
+        state.session.add_assistant_message("beta alpha match", None, vec![]);
+        state.last_max_scroll = 20;
+        update(&mut state, AppEvent::SetSearch(Some("alpha".into())));
+        assert_eq!(state.search_matches.len(), 2);
+        update(&mut state, AppEvent::SearchNext);
+        assert_eq!(state.search_current, 1);
+        update(&mut state, AppEvent::SearchPrev);
+        assert_eq!(state.search_current, 0);
+
+        state.scroll_from_bottom = 5;
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::TokenChunk {
+                text: "new".into(),
+            }),
+        );
+        assert!(state.unseen_while_scrolled > 0);
+        update(&mut state, AppEvent::JumpLatest);
+        assert_eq!(state.scroll_from_bottom, 0);
+        assert_eq!(state.unseen_while_scrolled, 0);
     }
 }

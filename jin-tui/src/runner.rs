@@ -1,24 +1,42 @@
-//! Async TUI runner with dedicated `crossterm` event thread, RAII terminal guard,
-//! hotkeys, slash-command execution, and OSC 52 clipboard copy.
+//! Async TUI runner with dedicated `crossterm` event thread, RAII terminal guard
+//! (mouse capture + bracketed paste), dirty-flag rendering, real keybindings,
+//! turn cancellation, prompt queueing, interactive `ask`, config persistence,
+//! and all slash commands.
 
+use crate::helpers::{
+    collect_doctor_lines, collect_git_snapshot, is_risky_command, load_extension_rows,
+    load_history, load_mcp_summaries, load_templates, provider_has_api_key, save_history,
+    set_extension_trust_state, suggest_files, Attachment,
+};
+use crate::i18n::{tr, Lang};
 use crate::keybindings::Keybindings;
-use crate::state::{update, ActiveModal, AppEvent, AppState, SessionTreeEntry};
+use crate::state::{
+    update, ActiveModal, AppEvent, AppState, AskPromptState, ConfirmState, SessionTreeEntry,
+    TouchAction,
+};
 use crate::themes::ThemeKind;
-use crate::ui::draw;
+use crate::ui::{compute_touch_regions, compute_transcript_max_scroll, draw};
 use anyhow::Result;
+use async_trait::async_trait;
 use base64::Engine;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use jin_core::{Agent, AgentEvent, SessionManager, ThinkingLevel};
+use jin_core::{
+    Agent, AgentEvent, AskHandler, CoreError, JinConfig, SessionManager, ThinkingLevel, ToolContext,
+};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 struct TerminalGuard;
 
@@ -26,15 +44,184 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
         Ok(Self)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        );
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
+
+/// Incoming terminal event sent by the dedicated `crossterm` reader thread.
+enum TermEvent {
+    Key(KeyEvent),
+    Mouse(MouseEvent),
+    Paste(String),
+    Resize,
+}
+
+/// Incoming interactive `ask` tool request routed to the TUI modal.
+struct AskRequest {
+    question: String,
+    choices: Vec<String>,
+    reply: oneshot::Sender<Result<String, CoreError>>,
+}
+
+struct TuiAskHandler {
+    tx: mpsc::Sender<AskRequest>,
+}
+
+#[async_trait]
+impl AskHandler for TuiAskHandler {
+    async fn ask(&self, question: &str, choices: &[String]) -> Result<String, CoreError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(AskRequest {
+                question: question.to_string(),
+                choices: choices.to_vec(),
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| CoreError::Cancelled)?;
+        reply_rx.await.map_err(|_| CoreError::Cancelled)?
+    }
+}
+
+/// Extra launch options passed from `jin-cli` into the TUI runner.
+#[derive(Clone, Default)]
+pub struct TuiLaunchOptions {
+    /// Loaded `JinConfig` used for API key checks & preference persistence.
+    pub config: Option<JinConfig>,
+    /// Path where preference updates (`theme`, `thinking`, `lang`, etc.) are saved.
+    pub config_path: Option<PathBuf>,
+    /// Optional background subagent wakeup receiver.
+    pub subagent_rx: Option<mpsc::Receiver<jin_subagent::SubagentEvent>>,
+}
+
+struct RuntimeCtx {
+    agent: Arc<Mutex<Agent>>,
+    session_manager: Option<SessionManager>,
+    agent_tx: mpsc::Sender<AgentEvent>,
+    cfg: JinConfig,
+    cfg_path: PathBuf,
+    history_path: PathBuf,
+    cancel_tx: Option<watch::Sender<bool>>,
+    pending_ask_reply: Option<oneshot::Sender<Result<String, CoreError>>>,
+}
+
+impl RuntimeCtx {
+    fn save_config(&self) {
+        let _ = self.cfg.save_to(&self.cfg_path);
+    }
+
+    fn persist_ui_prefs(&mut self, state: &AppState) {
+        self.cfg.theme = state.theme.as_str().to_string();
+        self.cfg.thinking_level = state.thinking_level;
+        self.cfg.language = state.language.as_str().to_string();
+        self.cfg.bell_enabled = state.bell_enabled;
+        self.cfg.compact_mode = state.compact_density;
+        self.cfg.show_touch_bar = state.show_touch_bar;
+        self.cfg.sidebar_width = state.sidebar_width;
+        self.cfg.transparent_bg = state.transparent_bg;
+        self.cfg.ascii_mode = state.ascii_mode;
+        self.save_config();
+    }
+
+    fn start_prompt(&mut self, state: &mut AppState, prompt: String) {
+        let mut full_prompt = prompt;
+        if !state.attachments.is_empty() {
+            let mut ctx_block = String::new();
+            for a in state.attachments.drain(..) {
+                if let Some(body) = a.content {
+                    ctx_block.push_str(&format!("\n\n--- Attached file: {} ---\n{body}\n", a.path.display()));
+                } else {
+                    ctx_block.push_str(&format!("\n\n[Attached image: {}]\n", a.path.display()));
+                }
+            }
+            full_prompt.push_str(&ctx_block);
+        }
+
+        state.session.add_user_message(&full_prompt);
+        state.is_busy = true;
+        state.streaming_text.clear();
+        state.streaming_thinking.clear();
+        state.turn_started_at = Some(Instant::now());
+        if state.scroll_from_bottom == 0 {
+            state.unseen_while_scrolled = 0;
+        }
+        state.dirty = true;
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.cancel_tx = Some(cancel_tx);
+
+        let ag = Arc::clone(&self.agent);
+        let tx = self.agent_tx.clone();
+        tokio::spawn(async move {
+            let mut guard = ag.lock().await;
+            let res = guard.run_prompt(&full_prompt, tx.clone(), Some(cancel_rx)).await;
+            if matches!(res, Err(CoreError::Cancelled)) {
+                return;
+            }
+        });
+    }
+
+    async fn sync_session_from_agent(&self, state: &mut AppState) {
+        let guard = self.agent.lock().await;
+        state.session = guard.session().clone();
+        state.refresh_metrics();
+        state.recompute_search_matches();
+        state.dirty = true;
+    }
+
+    fn refresh_git(&self, state: &mut AppState, include_diff: bool) {
+        let snap = collect_git_snapshot(state.session.workdir(), include_diff);
+        state.git_branch = snap.branch;
+        state.git_dirty_count = snap.dirty_count;
+        if include_diff {
+            state.git_diff_text = snap.diff_text;
+        }
+        state.dirty = true;
+    }
+
+    fn refresh_catalogs(&mut self, state: &mut AppState) {
+        state.available_providers = self
+            .cfg
+            .all_providers()
+            .into_iter()
+            .map(|p| (p.id, p.display_name, p.default_model))
+            .collect();
+        state.extension_rows = load_extension_rows();
+        state.mcp_rows = load_mcp_summaries();
+        state.templates = load_templates(&JinConfig::default_home_dir().join("templates.toml"));
+        state.has_api_key = provider_has_api_key(&state.provider, &self.cfg);
+    }
+
+    async fn refresh_tool_rows(&self, state: &mut AppState) {
+        let guard = self.agent.lock().await;
+        let active = guard.tools().active_tool_names();
+        let all = guard.tools().list_tools();
+        state.active_tool_count = active.len();
+        state.tool_rows = all
+            .into_iter()
+            .map(|(n, d)| {
+                let on = active.contains(&n);
+                (n, d, on)
+            })
+            .collect();
     }
 }
 
@@ -54,14 +241,38 @@ pub async fn run_tui_with_wakeups(
     session_manager: Option<SessionManager>,
     theme: ThemeKind,
     keybindings: Keybindings,
-    mut subagent_rx: Option<mpsc::Receiver<jin_subagent::SubagentEvent>>,
+    subagent_rx: Option<mpsc::Receiver<jin_subagent::SubagentEvent>>,
+) -> Result<()> {
+    run_tui_with_options(
+        agent,
+        session_manager,
+        theme,
+        keybindings,
+        TuiLaunchOptions {
+            config: None,
+            config_path: None,
+            subagent_rx,
+        },
+    )
+    .await
+}
+
+/// Runs the interactive TUI with full configuration persistence & live diagnostics.
+pub async fn run_tui_with_options(
+    agent: Arc<Mutex<Agent>>,
+    session_manager: Option<SessionManager>,
+    theme: ThemeKind,
+    keybindings: Keybindings,
+    options: TuiLaunchOptions,
 ) -> Result<()> {
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
+    let (ask_tx, mut ask_rx) = mpsc::channel::<AskRequest>(8);
     let (session, provider, model, thinking_level, tool_count) = {
-        let guard = agent.lock().await;
+        let mut guard = agent.lock().await;
+        guard.set_ask_handler(Some(Arc::new(TuiAskHandler { tx: ask_tx })));
         (
             guard.session().clone(),
             guard.config().provider.clone(),
@@ -70,6 +281,12 @@ pub async fn run_tui_with_wakeups(
             guard.tools().active_tool_names().len(),
         )
     };
+
+    let cfg_path = options
+        .config_path
+        .unwrap_or_else(JinConfig::default_config_path);
+    let cfg = options.config.unwrap_or_else(|| JinConfig::load_from(&cfg_path).unwrap_or_default());
+    let history_path = JinConfig::default_home_dir().join("history");
 
     let mut state = AppState::new(
         session,
@@ -80,16 +297,51 @@ pub async fn run_tui_with_wakeups(
         keybindings,
         tool_count,
     );
+    state.language = Lang::from_code(&cfg.language).unwrap_or(Lang::En);
+    state.bell_enabled = cfg.bell_enabled;
+    state.compact_density = cfg.compact_mode;
+    state.show_touch_bar = cfg.show_touch_bar;
+    state.transparent_bg = cfg.transparent_bg;
+    if cfg.ascii_mode {
+        state.ascii_mode = true;
+    }
+    if cfg.sidebar_width >= 22 {
+        state.sidebar_width = cfg.sidebar_width;
+    }
+    state.history = load_history(&history_path);
 
-    let (key_tx, mut key_rx) = mpsc::channel::<KeyEvent>(128);
+    let (term_tx, mut term_rx) = mpsc::channel::<TermEvent>(128);
     let (agent_tx, mut agent_rx) = mpsc::channel::<AgentEvent>(256);
 
-    // Dedicated blocking thread for crossterm key polling so async agent I/O never stalls input.
+    let mut ctx = RuntimeCtx {
+        agent,
+        session_manager,
+        agent_tx,
+        cfg,
+        cfg_path,
+        history_path,
+        cancel_tx: None,
+        pending_ask_reply: None,
+    };
+    ctx.refresh_catalogs(&mut state);
+    ctx.refresh_tool_rows(&mut state).await;
+    ctx.refresh_git(&mut state, false);
+    let mut subagent_rx = options.subagent_rx;
+
     std::thread::spawn(move || loop {
         if let Ok(true) = event::poll(Duration::from_millis(80)) {
-            if let Ok(Event::Key(key)) = event::read() {
-                if key.kind == KeyEventKind::Press && key_tx.blocking_send(key).is_err() {
-                    break;
+            if let Ok(ev) = event::read() {
+                let msg = match ev {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => Some(TermEvent::Key(k)),
+                    Event::Mouse(m) => Some(TermEvent::Mouse(m)),
+                    Event::Paste(s) => Some(TermEvent::Paste(s)),
+                    Event::Resize(_, _) => Some(TermEvent::Resize),
+                    _ => None,
+                };
+                if let Some(m) = msg {
+                    if term_tx.blocking_send(m).is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -98,14 +350,50 @@ pub async fn run_tui_with_wakeups(
     let mut ticker = tokio::time::interval(Duration::from_millis(120));
 
     while !state.should_quit {
-        terminal.draw(|f| draw(f, &state))?;
+        // Dirty-flag rendering: skip redundant redraws while idle (saves battery/CPU on Termux!).
+        if state.dirty {
+            if let Ok(size) = terminal.size() {
+                let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                state.touch_regions = compute_touch_regions(area, &state);
+                state.last_max_scroll = compute_transcript_max_scroll(area, &state);
+            }
+            terminal.draw(|f| draw(f, &state))?;
+            state.dirty = false;
+        }
+        if state.pending_bell {
+            state.pending_bell = false;
+            let _ = io::stdout().write_all(b"\x07");
+            let _ = io::stdout().flush();
+        }
 
         tokio::select! {
             _ = ticker.tick() => {
                 update(&mut state, AppEvent::Tick);
             }
             Some(ae) = agent_rx.recv() => {
+                let finished = matches!(ae, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
                 update(&mut state, AppEvent::Agent(ae));
+                if finished {
+                    ctx.cancel_tx = None;
+                    ctx.sync_session_from_agent(&mut state).await;
+                    ctx.refresh_git(&mut state, false);
+                    if !state.is_busy {
+                        if let Some(next_prompt) = state.prompt_queue.pop_front() {
+                            ctx.start_prompt(&mut state, next_prompt);
+                        }
+                    }
+                }
+            }
+            Some(ask_req) = ask_rx.recv() => {
+                ctx.pending_ask_reply = Some(ask_req.reply);
+                state.ask_state = Some(AskPromptState {
+                    question: ask_req.question,
+                    choices: ask_req.choices,
+                    selected: 0,
+                    input: String::new(),
+                });
+                state.modal = ActiveModal::Ask;
+                state.dirty = true;
             }
             Some(sub_evt) = async {
                 match subagent_rx.as_mut() {
@@ -115,8 +403,28 @@ pub async fn run_tui_with_wakeups(
             } => {
                 update(&mut state, AppEvent::Agent(AgentEvent::SubagentWakeup { event: sub_evt }));
             }
-            Some(key) = key_rx.recv() => {
-                handle_key(&mut state, key, &agent, &session_manager, &agent_tx).await;
+            Some(tev) = term_rx.recv() => {
+                match tev {
+                    TermEvent::Resize => state.dirty = true,
+                    TermEvent::Paste(s) => {
+                        if state.modal == ActiveModal::Login {
+                            state.login_buffer.push_str(s.trim());
+                        } else if state.modal == ActiveModal::Ask {
+                            if let Some(ref mut a) = state.ask_state {
+                                a.input.push_str(&s.replace('\n', " "));
+                            }
+                        } else {
+                            state.input.insert_str(&s);
+                        }
+                        state.dirty = true;
+                    }
+                    TermEvent::Mouse(m) => {
+                        handle_mouse(&mut state, m, &mut ctx).await;
+                    }
+                    TermEvent::Key(k) => {
+                        handle_key(&mut state, k, &mut ctx).await;
+                    }
+                }
             }
         }
     }
@@ -124,251 +432,1399 @@ pub async fn run_tui_with_wakeups(
     Ok(())
 }
 
-async fn handle_key(
-    state: &mut AppState,
-    key: KeyEvent,
-    agent: &Arc<Mutex<Agent>>,
-    session_manager: &Option<SessionManager>,
-    agent_tx: &mpsc::Sender<AgentEvent>,
-) {
+async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx) {
+    match m.kind {
+        MouseEventKind::ScrollUp => {
+            if state.modal == ActiveModal::Diff {
+                state.diff_scroll = state.diff_scroll.saturating_sub(3);
+                state.dirty = true;
+            } else {
+                update(state, AppEvent::Scroll(4));
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if state.modal == ActiveModal::Diff {
+                state.diff_scroll = state.diff_scroll.saturating_add(3);
+                state.dirty = true;
+            } else {
+                update(state, AppEvent::Scroll(-4));
+            }
+        }
+        MouseEventKind::Down(_) => {
+            let hit = state
+                .touch_regions
+                .iter()
+                .find(|r| m.row == r.y && m.column >= r.x0 && m.column < r.x1)
+                .map(|r| r.action);
+            if let Some(action) = hit {
+                match action {
+                    TouchAction::StopOrPalette => {
+                        if state.is_busy {
+                            cancel_active_turn(state, ctx);
+                        } else {
+                            state.modal_query.clear();
+                            state.modal_selected = 0;
+                            state.modal = ActiveModal::CommandPalette;
+                            state.dirty = true;
+                        }
+                    }
+                    TouchAction::Tools => update(state, AppEvent::ToggleTools),
+                    TouchAction::Copy => open_copy_picker(state),
+                    TouchAction::Theme => {
+                        update(state, AppEvent::CycleTheme);
+                        ctx.persist_ui_prefs(state);
+                    }
+                    TouchAction::Latest => update(state, AppEvent::JumpLatest),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn cancel_active_turn(state: &mut AppState, ctx: &mut RuntimeCtx) {
+    if let Some(tx) = ctx.cancel_tx.take() {
+        let _ = tx.send(true);
+    }
+    update(state, AppEvent::TurnCancelled);
+}
+
+fn open_copy_picker(state: &mut AppState) {
+    state.rebuild_copy_entries();
+    if state.copy_entries.len() == 1 {
+        let code = state.copy_entries[0].content.clone();
+        if copy_osc52(&code).is_ok() {
+            state.push_toast(format!("Copied {} bytes via OSC 52", code.len()), false);
+        } else {
+            state.push_toast("Failed to emit OSC 52 sequence", true);
+        }
+    } else if state.copy_entries.is_empty() {
+        state.push_toast(tr(state.language, "no_code_blocks"), true);
+    } else {
+        state.modal_selected = 0;
+        state.modal = ActiveModal::CopyPicker;
+        state.dirty = true;
+    }
+}
+
+async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
+    let kb = state.keybindings.clone();
+
+    // Quit shortcut (double Ctrl+C required when busy so a single tap cancels instead).
+    if Keybindings::matches(&kb.quit, key) {
+        if state.is_busy {
+            let confirmed = state
+                .last_ctrl_c
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            if confirmed {
+                update(state, AppEvent::Quit);
+            } else {
+                state.last_ctrl_c = Some(Instant::now());
+                cancel_active_turn(state, ctx);
+                state.push_toast(tr(state.language, "quit_confirm"), false);
+            }
+        } else {
+            update(state, AppEvent::Quit);
+        }
+        return;
+    }
+
+    // Active modal takes precedence for regular keys.
+    if state.modal != ActiveModal::None {
+        handle_modal_key(state, key, ctx).await;
+        return;
+    }
+
+    // Global configurable keybindings.
+    if Keybindings::matches(&kb.cancel, key) && state.is_busy {
+        cancel_active_turn(state, ctx);
+        return;
+    }
+    if Keybindings::matches(&kb.toggle_sidebar, key) {
+        update(state, AppEvent::ToggleSidebar);
+        return;
+    }
+    if Keybindings::matches(&kb.cycle_theme, key) {
+        update(state, AppEvent::CycleTheme);
+        ctx.persist_ui_prefs(state);
+        return;
+    }
+    if Keybindings::matches(&kb.toggle_focus, key) {
+        update(state, AppEvent::ToggleFocus);
+        return;
+    }
+    if Keybindings::matches(&kb.toggle_tools, key) {
+        update(state, AppEvent::ToggleTools);
+        return;
+    }
+    if Keybindings::matches(&kb.copy_code, key) {
+        open_copy_picker(state);
+        return;
+    }
+    if Keybindings::matches(&kb.palette, key)
+        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p'))
+    {
+        state.modal_query.clear();
+        state.modal_selected = 0;
+        state.modal = ActiveModal::CommandPalette;
+        state.dirty = true;
+        return;
+    }
+    if Keybindings::matches(&kb.reverse_search, key) {
+        state.modal_query.clear();
+        state.modal_selected = 0;
+        state.modal = ActiveModal::ReverseSearch;
+        state.dirty = true;
+        return;
+    }
+    if Keybindings::matches(&kb.diff, key) {
+        ctx.refresh_git(state, true);
+        state.diff_scroll = 0;
+        state.modal = ActiveModal::Diff;
+        state.dirty = true;
+        return;
+    }
+    if Keybindings::matches(&kb.help, key) {
+        state.modal = ActiveModal::Help;
+        state.dirty = true;
+        return;
+    }
+    if Keybindings::matches(&kb.tree, key) {
+        open_tree_modal(state, ctx);
+        return;
+    }
+    if Keybindings::matches(&kb.density, key) {
+        update(state, AppEvent::ToggleDensity);
+        ctx.persist_ui_prefs(state);
+        return;
+    }
+
+    // Search navigation when input is empty and a search filter is active.
+    if state.input.is_empty() && state.search_query.is_some() {
+        if key.code == KeyCode::Char('n') {
+            update(state, AppEvent::SearchNext);
+            return;
+        }
+        if key.code == KeyCode::Char('N') {
+            update(state, AppEvent::SearchPrev);
+            return;
+        }
+    }
+
+    // readline-style input editing shortcuts.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
-            KeyCode::Char('c') => {
-                update(state, AppEvent::Quit);
+            KeyCode::Char('a') => {
+                state.input.move_home();
+                state.dirty = true;
                 return;
             }
-            KeyCode::Char('b') => {
-                update(state, AppEvent::ToggleSidebar);
+            KeyCode::Char('e') => {
+                state.input.move_end();
+                state.dirty = true;
                 return;
             }
-            KeyCode::Char('t') => {
-                update(state, AppEvent::CycleTheme);
+            KeyCode::Char('w') => {
+                state.input.delete_word_back();
+                state.dirty = true;
                 return;
             }
-            KeyCode::Char('f') => {
-                update(state, AppEvent::ToggleFocus);
+            KeyCode::Char('u') => {
+                state.input.kill_to_line_start();
+                state.dirty = true;
                 return;
             }
-            KeyCode::Char('o') => {
-                update(state, AppEvent::ToggleTools);
-                return;
-            }
-            KeyCode::Char('y') => {
-                if let Some(code) = state.latest_code_block() {
-                    if copy_osc52(&code).is_ok() {
-                        update(
-                            state,
-                            AppEvent::Toast {
-                                message: format!("Copied {} bytes via OSC 52", code.len()),
-                                is_error: false,
-                            },
-                        );
-                    } else {
-                        update(
-                            state,
-                            AppEvent::Toast {
-                                message: "Failed to emit OSC 52 clipboard sequence".to_string(),
-                                is_error: true,
-                            },
-                        );
-                    }
-                } else {
-                    update(
-                        state,
-                        AppEvent::Toast {
-                            message: "No fenced code block to copy".to_string(),
-                            is_error: true,
-                        },
-                    );
-                }
+            KeyCode::Char('l') => {
+                state.search_query = None;
+                state.search_matches.clear();
+                state.dirty = true;
                 return;
             }
             _ => {}
         }
     }
 
-    match state.modal {
-        ActiveModal::Help => {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-                state.modal = ActiveModal::None;
-            }
-            return;
-        }
-        ActiveModal::Tree => {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => state.modal = ActiveModal::None,
-                KeyCode::Up => state.tree_selected = state.tree_selected.saturating_sub(1),
-                KeyCode::Down => {
-                    if state.tree_selected + 1 < state.session_tree.len() {
-                        state.tree_selected += 1;
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        ActiveModal::None => {}
+    // Alt+Enter or Shift+Enter inserts a newline inside the multiline input buffer.
+    if key.code == KeyCode::Enter
+        && (key.modifiers.contains(KeyModifiers::ALT)
+            || key.modifiers.contains(KeyModifiers::SHIFT))
+    {
+        state.input.insert_newline();
+        state.dirty = true;
+        return;
     }
 
+    let suggestions = state.slash_suggestions();
     match key.code {
-        KeyCode::End => update(state, AppEvent::JumpLatest),
-        KeyCode::PageUp => update(state, AppEvent::Scroll(8)),
-        KeyCode::PageDown => update(state, AppEvent::Scroll(-8)),
+        KeyCode::End => {
+            if state.input.is_empty() {
+                update(state, AppEvent::JumpLatest);
+            } else {
+                state.input.move_end();
+                state.dirty = true;
+            }
+        }
+        KeyCode::Home => {
+            state.input.move_home();
+            state.dirty = true;
+        }
+        KeyCode::Left => {
+            state.input.move_left();
+            state.dirty = true;
+        }
+        KeyCode::Right => {
+            state.input.move_right();
+            state.dirty = true;
+        }
+        KeyCode::Delete => {
+            state.input.delete_forward();
+            state.dirty = true;
+        }
+        KeyCode::PageUp => update(state, AppEvent::Scroll(10)),
+        KeyCode::PageDown => update(state, AppEvent::Scroll(-10)),
         KeyCode::Up => {
-            if !state.history.is_empty() {
+            if !suggestions.is_empty() {
+                state.suggestion_idx = state.suggestion_idx.saturating_sub(1);
+                state.dirty = true;
+            } else if !state.history.is_empty() {
                 let next_idx = match state.history_idx {
                     None => state.history.len() - 1,
                     Some(i) => i.saturating_sub(1),
                 };
                 state.history_idx = Some(next_idx);
-                state.input = state.history[next_idx].clone();
-                state.cursor = state.input.len();
+                state.input.set(state.history[next_idx].clone());
+                state.dirty = true;
             }
         }
         KeyCode::Down => {
-            if let Some(i) = state.history_idx {
+            if !suggestions.is_empty() {
+                let max = suggestions.len().min(6).saturating_sub(1);
+                if state.suggestion_idx < max {
+                    state.suggestion_idx += 1;
+                }
+                state.dirty = true;
+            } else if let Some(i) = state.history_idx {
                 if i + 1 < state.history.len() {
                     state.history_idx = Some(i + 1);
-                    state.input = state.history[i + 1].clone();
+                    state.input.set(state.history[i + 1].clone());
                 } else {
                     state.history_idx = None;
                     state.input.clear();
                 }
-                state.cursor = state.input.len();
+                state.dirty = true;
             }
         }
         KeyCode::Tab => {
-            let matches = state.slash_suggestions();
-            if let Some((cmd, _)) = matches.first() {
-                state.input = (*cmd).to_string();
-                state.cursor = state.input.len();
+            if !suggestions.is_empty() {
+                let idx = state.suggestion_idx.min(suggestions.len().saturating_sub(1));
+                state.input.set(suggestions[idx].0.clone());
+                state.suggestion_idx = 0;
+                state.dirty = true;
+            } else if let Some((start, token)) = state.input.active_at_token() {
+                let token_owned = token.to_string();
+                let matches = suggest_files(state.session.workdir(), &token_owned);
+                if let Some(first) = matches.first() {
+                    let repl = format!("@{first}");
+                    state.input.replace_before_cursor(start, &repl);
+                    state.dirty = true;
+                }
             }
         }
         KeyCode::Backspace => {
-            if !state.input.is_empty() {
-                state.input.pop();
-                state.cursor = state.input.len();
-            }
+            state.input.backspace();
+            state.suggestion_idx = 0;
+            state.dirty = true;
         }
         KeyCode::Enter => {
-            let text = std::mem::take(&mut state.input);
-            state.cursor = 0;
+            let text = state.input.take();
             state.history_idx = None;
+            state.suggestion_idx = 0;
             let trimmed = text.trim();
             if trimmed.is_empty() {
+                state.dirty = true;
                 return;
             }
-            state.history.push(trimmed.to_string());
+            if state.history.last().map(String::as_str) != Some(trimmed) {
+                state.history.push(trimmed.to_string());
+                save_history(&ctx.history_path, &state.history);
+            }
             if trimmed.starts_with('/') {
-                handle_slash_command(state, trimmed, agent, session_manager).await;
-            } else if !state.is_busy {
-                state.session.add_user_message(trimmed);
-                state.is_busy = true;
-                state.streaming_text.clear();
-                state.streaming_thinking.clear();
-                state.scroll_from_bottom = 0;
-                let prompt = trimmed.to_string();
-                let ag = Arc::clone(agent);
-                let tx = agent_tx.clone();
-                tokio::spawn(async move {
-                    let mut guard = ag.lock().await;
-                    let _ = guard.run_prompt(&prompt, tx, None).await;
+                handle_slash_command(state, trimmed, ctx).await;
+            } else if is_risky_command(trimmed) {
+                state.confirm_state = Some(ConfirmState {
+                    message: "This prompt mentions a potentially destructive command.".into(),
+                    detail: trimmed.chars().take(120).collect(),
+                    pending_prompt: Some(trimmed.to_string()),
                 });
-            } else {
-                update(
-                    state,
-                    AppEvent::Toast {
-                        message: "Agent is busy — wait for current turn".to_string(),
-                        is_error: false,
-                    },
+                state.modal = ActiveModal::Confirm;
+                state.dirty = true;
+            } else if state.is_busy {
+                state.prompt_queue.push_back(trimmed.to_string());
+                state.push_toast(
+                    format!("Queued ({} waiting)", state.prompt_queue.len()),
+                    false,
                 );
+            } else {
+                ctx.start_prompt(state, trimmed.to_string());
             }
         }
         KeyCode::Char(c) => {
-            state.input.push(c);
-            state.cursor = state.input.len();
+            state.input.insert_char(c);
+            state.suggestion_idx = 0;
+            state.dirty = true;
         }
         _ => {}
     }
 }
 
-async fn handle_slash_command(
+async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
+    match state.modal {
+        ActiveModal::Help | ActiveModal::Doctor => {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+        }
+        ActiveModal::Diff => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.diff_scroll = state.diff_scroll.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                state.diff_scroll = state.diff_scroll.saturating_add(1);
+                state.dirty = true;
+            }
+            KeyCode::PageUp => {
+                state.diff_scroll = state.diff_scroll.saturating_sub(10);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                state.diff_scroll = state.diff_scroll.saturating_add(10);
+                state.dirty = true;
+            }
+            _ => {}
+        },
+        ActiveModal::Tree => {
+            if let Some(mut buf) = state.tree_renaming.take() {
+                match key.code {
+                    KeyCode::Esc => state.dirty = true,
+                    KeyCode::Enter => {
+                        if let Some(entry) = state.session_tree.get(state.tree_selected) {
+                            let new_name = buf.trim().to_string();
+                            if !new_name.is_empty() {
+                                if let Some(ref mgr) = ctx.session_manager {
+                                    if let Ok(updated) = mgr.rename_by_id(&entry.id, &new_name) {
+                                        if updated.id == state.session.id {
+                                            state.session.name = new_name.clone();
+                                        }
+                                        state.push_toast(format!("Renamed to '{new_name}'"), false);
+                                    }
+                                }
+                            }
+                        }
+                        open_tree_modal(state, ctx);
+                    }
+                    KeyCode::Backspace => {
+                        buf.pop();
+                        state.tree_renaming = Some(buf);
+                        state.dirty = true;
+                    }
+                    KeyCode::Char(c) => {
+                        buf.push(c);
+                        state.tree_renaming = Some(buf);
+                        state.dirty = true;
+                    }
+                    _ => state.tree_renaming = Some(buf),
+                }
+                return;
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.tree_selected = state.tree_selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Down => {
+                    if state.tree_selected + 1 < state.session_tree.len() {
+                        state.tree_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Enter => {
+                    if let (Some(entry), Some(mgr)) =
+                        (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
+                    {
+                        match mgr.load_by_id_or_path(&entry.id) {
+                            Ok(loaded) => {
+                                let name = loaded.name.clone();
+                                {
+                                    let mut guard = ctx.agent.lock().await;
+                                    guard.set_session(loaded.clone());
+                                }
+                                state.session = loaded;
+                                state.scroll_from_bottom = 0;
+                                state.refresh_metrics();
+                                state.modal = ActiveModal::None;
+                                state.push_toast(format!("Loaded session '{name}'"), false);
+                            }
+                            Err(e) => state.push_toast(e.to_string(), true),
+                        }
+                    }
+                }
+                KeyCode::Char('f') => {
+                    if let (Some(entry), Some(mgr)) =
+                        (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
+                    {
+                        let workdir = state.session.workdir().to_path_buf();
+                        let fork_name = format!("{}-fork", entry.name);
+                        match mgr.fork_to_workdir(&entry.id, &fork_name, &workdir) {
+                            Ok(forked) => {
+                                let mut guard = ctx.agent.lock().await;
+                                guard.set_session(forked.clone());
+                                state.session = forked;
+                                state.refresh_metrics();
+                                state.modal = ActiveModal::None;
+                                state.push_toast(format!("Forked '{fork_name}'"), false);
+                            }
+                            Err(e) => state.push_toast(e.to_string(), true),
+                        }
+                    }
+                }
+                KeyCode::Char('r') => {
+                    if let Some(entry) = state.session_tree.get(state.tree_selected) {
+                        state.tree_renaming = Some(entry.name.clone());
+                        state.dirty = true;
+                    }
+                }
+                KeyCode::Char('d') => {
+                    if let (Some(entry), Some(mgr)) =
+                        (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
+                    {
+                        match mgr.delete_by_id(&entry.id) {
+                            Ok(_) => {
+                                state.push_toast(format!("Deleted '{}'", entry.name), false);
+                                open_tree_modal(state, ctx);
+                            }
+                            Err(e) => state.push_toast(e.to_string(), true),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        ActiveModal::CommandPalette => match key.code {
+            KeyCode::Esc => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                let len = state.filtered_palette().len();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::Backspace => {
+                state.modal_query.pop();
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                let filtered = state.filtered_palette();
+                if let Some((cmd, _)) = filtered.get(state.modal_selected).cloned() {
+                    state.modal = ActiveModal::None;
+                    handle_slash_command(state, &cmd, ctx).await;
+                }
+            }
+            KeyCode::Char(c) => {
+                state.modal_query.push(c);
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            _ => {}
+        },
+        ActiveModal::ReverseSearch => match key.code {
+            KeyCode::Esc => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                let len = state.filtered_reverse_history().len();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::Backspace => {
+                state.modal_query.pop();
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                let hits = state.filtered_reverse_history();
+                if let Some(chosen) = hits.get(state.modal_selected) {
+                    state.input.set(chosen.clone());
+                }
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Char(c) => {
+                state.modal_query.push(c);
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            _ => {}
+        },
+        ActiveModal::ProviderPicker => {
+            let q = state.modal_query.to_ascii_lowercase();
+            let list: Vec<_> = state
+                .available_providers
+                .iter()
+                .filter(|(id, name, _)| {
+                    q.is_empty()
+                        || id.to_ascii_lowercase().contains(&q)
+                        || name.to_ascii_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect();
+            match key.code {
+                KeyCode::Esc => {
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.modal_selected = state.modal_selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Down => {
+                    if state.modal_selected + 1 < list.len() {
+                        state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Backspace => {
+                    state.modal_query.pop();
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::Enter => {
+                    if let Some((pid, _, default_model)) = list.get(state.modal_selected) {
+                        apply_provider_model(state, ctx, pid.clone(), default_model.clone()).await;
+                    }
+                    state.modal = ActiveModal::None;
+                }
+                KeyCode::Char(c) => {
+                    state.modal_query.push(c);
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                _ => {}
+            }
+        }
+        ActiveModal::ModelPicker => {
+            let q = state.modal_query.to_ascii_lowercase();
+            let list: Vec<_> = state
+                .available_providers
+                .iter()
+                .filter(|(id, _, m)| {
+                    q.is_empty()
+                        || id.to_ascii_lowercase().contains(&q)
+                        || m.to_ascii_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect();
+            match key.code {
+                KeyCode::Esc => {
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.modal_selected = state.modal_selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Down => {
+                    if state.modal_selected + 1 < list.len() {
+                        state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Backspace => {
+                    state.modal_query.pop();
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::Enter => {
+                    if let Some((pid, _, m)) = list.get(state.modal_selected) {
+                        apply_provider_model(state, ctx, pid.clone(), m.clone()).await;
+                    } else if !state.modal_query.trim().is_empty() {
+                        apply_provider_model(
+                            state,
+                            ctx,
+                            state.provider.clone(),
+                            state.modal_query.trim().to_string(),
+                        )
+                        .await;
+                    }
+                    state.modal = ActiveModal::None;
+                }
+                KeyCode::Char(c) => {
+                    state.modal_query.push(c);
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                _ => {}
+            }
+        }
+        ActiveModal::Login => match key.code {
+            KeyCode::Esc => {
+                state.login_buffer.clear();
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Backspace => {
+                state.login_buffer.pop();
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                let key_val = state.login_buffer.trim().to_string();
+                let pid = state.login_provider.clone();
+                state.login_buffer.clear();
+                if !key_val.is_empty() {
+                    ctx.cfg.set_api_key(&pid, key_val);
+                    ctx.save_config();
+                    state.has_api_key = provider_has_api_key(&state.provider, &ctx.cfg);
+                    state.push_toast(format!("Saved API key for '{pid}'"), false);
+                }
+                state.modal = ActiveModal::None;
+            }
+            KeyCode::Char(c) => {
+                state.login_buffer.push(c);
+                state.dirty = true;
+            }
+            _ => {}
+        },
+        ActiveModal::ToolsExt => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Tab => {
+                state.tools_ext_tab = (state.tools_ext_tab + 1) % 3;
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                let len = match state.tools_ext_tab {
+                    0 => state.tool_rows.len(),
+                    1 => state.extension_rows.len(),
+                    _ => state.mcp_rows.len(),
+                };
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                if state.tools_ext_tab == 0 {
+                    if let Some((name, _, active)) = state.tool_rows.get(state.modal_selected).cloned() {
+                        let mut active_names: Vec<String> = state
+                            .tool_rows
+                            .iter()
+                            .filter(|(_, _, on)| *on)
+                            .map(|(n, _, _)| n.clone())
+                            .collect();
+                        if active {
+                            active_names.retain(|n| n != &name);
+                        } else {
+                            active_names.push(name.clone());
+                        }
+                        {
+                            let guard = ctx.agent.lock().await;
+                            guard.tools().set_active_tools(Some(active_names), true);
+                        }
+                        ctx.refresh_tool_rows(state).await;
+                        state.push_toast(format!("Toggled tool '{name}'"), false);
+                    }
+                } else if state.tools_ext_tab == 1 {
+                    if let Some(ext) = state.extension_rows.get(state.modal_selected).cloned() {
+                        let next = match ext.state.as_str() {
+                            "pending" => "acknowledged",
+                            "acknowledged" => "trusted",
+                            _ => "trusted",
+                        };
+                        match set_extension_trust_state(&ext.name, next) {
+                            Ok(()) => {
+                                state.extension_rows = load_extension_rows();
+                                state.push_toast(format!("Extension '{}' -> {next}", ext.name), false);
+                            }
+                            Err(e) => state.push_toast(e, true),
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('k') if state.tools_ext_tab == 1 => {
+                if let Some(ext) = state.extension_rows.get(state.modal_selected).cloned() {
+                    if let Ok(()) = set_extension_trust_state(&ext.name, "killed") {
+                        state.extension_rows = load_extension_rows();
+                        state.push_toast(format!("Killed extension '{}'", ext.name), false);
+                    }
+                }
+            }
+            _ => {}
+        },
+        ActiveModal::Templates => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                if state.modal_selected + 1 < state.templates.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                if let Some(t) = state.templates.get(state.modal_selected) {
+                    state.input.set(t.body.clone());
+                    state.push_toast(format!("Loaded template '{}'", t.name), false);
+                }
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            _ => {}
+        },
+        ActiveModal::CopyPicker => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                if state.modal_selected + 1 < state.copy_entries.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                if let Some(entry) = state.copy_entries.get(state.modal_selected) {
+                    if copy_osc52(&entry.content).is_ok() {
+                        state.push_toast(format!("Copied {} bytes via OSC 52", entry.content.len()), false);
+                    } else {
+                        state.push_toast("Failed to emit OSC 52 sequence", true);
+                    }
+                }
+                state.modal = ActiveModal::None;
+            }
+            _ => {}
+        },
+        ActiveModal::Agents => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down => {
+                if state.modal_selected + 1 < state.subagent_records.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::Char('k') => {
+                if let Some(rec) = state.subagent_records.get(state.modal_selected).cloned() {
+                    let tctx = ToolContext {
+                        workdir: state.session.workdir().to_path_buf(),
+                        session_id: Some(state.session.id),
+                        ask_handler: None,
+                    };
+                    let args = serde_json::json!({ "id": rec.id }).to_string();
+                    let res = {
+                        let guard = ctx.agent.lock().await;
+                        guard.tools().execute("subagent_stop", &args, &tctx).await
+                    };
+                    match res {
+                        Ok(_) => state.push_toast(format!("Stop requested for '{}'", rec.name), false),
+                        Err(e) => state.push_toast(format!("Stop failed: {e}"), true),
+                    }
+                }
+            }
+            KeyCode::Char('s') => {
+                if let Some(rec) = state.subagent_records.get(state.modal_selected).cloned() {
+                    let tctx = ToolContext {
+                        workdir: state.session.workdir().to_path_buf(),
+                        session_id: Some(state.session.id),
+                        ask_handler: None,
+                    };
+                    let args = serde_json::json!({
+                        "id": rec.id,
+                        "instruction": "Summarize current progress and finish concisely."
+                    })
+                    .to_string();
+                    let res = {
+                        let guard = ctx.agent.lock().await;
+                        guard.tools().execute("subagent_steer", &args, &tctx).await
+                    };
+                    match res {
+                        Ok(_) => state.push_toast(format!("Steered '{}'", rec.name), false),
+                        Err(e) => state.push_toast(format!("Steer failed: {e}"), true),
+                    }
+                }
+            }
+            _ => {}
+        },
+        ActiveModal::Pins => {
+            let pins = state.pinned_entries();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.modal_selected = state.modal_selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Down => {
+                    if state.modal_selected + 1 < pins.len() {
+                        state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Enter => {
+                    if let Some((idx, _)) = pins.get(state.modal_selected) {
+                        let total = state.session.messages().len().max(1);
+                        let from_end = total.saturating_sub(idx + 1);
+                        state.scroll_from_bottom = ((from_end as f64 / total as f64)
+                            * state.last_max_scroll.max(10) as f64)
+                            .round() as u16;
+                    }
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                _ => {}
+            }
+        }
+        ActiveModal::Ask => match key.code {
+            KeyCode::Esc => {
+                state.ask_state = None;
+                state.modal = ActiveModal::None;
+                if let Some(reply) = ctx.pending_ask_reply.take() {
+                    let _ = reply.send(Err(CoreError::Cancelled));
+                }
+                state.dirty = true;
+            }
+            KeyCode::Up => {
+                if let Some(ref mut a) = state.ask_state {
+                    a.selected = a.selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+            }
+            KeyCode::Down => {
+                if let Some(ref mut a) = state.ask_state {
+                    if a.selected + 1 < a.choices.len() {
+                        a.selected += 1;
+                    }
+                    state.dirty = true;
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(ref mut a) = state.ask_state {
+                    a.input.pop();
+                    state.dirty = true;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(a) = state.ask_state.take() {
+                    let answer = if !a.choices.is_empty() {
+                        a.choices
+                            .get(a.selected)
+                            .cloned()
+                            .unwrap_or_else(|| a.input.clone())
+                    } else {
+                        a.input
+                    };
+                    if let Some(reply) = ctx.pending_ask_reply.take() {
+                        let _ = reply.send(Ok(answer));
+                    }
+                }
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Char(c) => {
+                if let Some(ref mut a) = state.ask_state {
+                    a.input.push(c);
+                    state.dirty = true;
+                }
+            }
+            _ => {}
+        },
+        ActiveModal::PlanApproval => match key.code {
+            KeyCode::Esc => {
+                state.pending_plan = None;
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Left => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Right => {
+                state.modal_selected = (state.modal_selected + 1).min(2);
+                state.dirty = true;
+            }
+            KeyCode::Enter => {
+                let choice = state.modal_selected;
+                state.pending_plan = None;
+                state.modal = ActiveModal::None;
+                match choice {
+                    0 => state.push_toast("Plan approved — continuing", false),
+                    1 => {
+                        state.input.set("Please revise the plan: ");
+                        state.push_toast("Describe requested plan changes", false);
+                    }
+                    _ => {
+                        cancel_active_turn(state, ctx);
+                        state.push_toast("Plan rejected", false);
+                    }
+                }
+                state.dirty = true;
+            }
+            _ => {}
+        },
+        ActiveModal::Confirm => match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('s') | KeyCode::Char('S') => {
+                let pending = state.confirm_state.take().and_then(|c| c.pending_prompt);
+                state.modal = ActiveModal::None;
+                if let Some(p) = pending {
+                    if state.is_busy {
+                        state.prompt_queue.push_back(p);
+                        state.push_toast(
+                            format!("Queued ({} waiting)", state.prompt_queue.len()),
+                            false,
+                        );
+                    } else {
+                        ctx.start_prompt(state, p);
+                    }
+                } else {
+                    state.push_toast("Action allowed", false);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                state.confirm_state = None;
+                state.modal = ActiveModal::None;
+                state.push_toast("Action denied", true);
+            }
+            _ => {}
+        },
+        ActiveModal::None => {}
+    }
+}
+
+async fn apply_provider_model(
     state: &mut AppState,
-    cmd_line: &str,
-    agent: &Arc<Mutex<Agent>>,
-    session_manager: &Option<SessionManager>,
+    ctx: &mut RuntimeCtx,
+    provider: String,
+    model: String,
 ) {
+    state.provider = provider.clone();
+    state.model = model.clone();
+    ctx.cfg.default_provider = provider.clone();
+    ctx.cfg.default_model = model.clone();
+    ctx.save_config();
+    {
+        let mut guard = ctx.agent.lock().await;
+        guard.update_config(|c| {
+            c.provider = provider.clone();
+            c.model = model.clone();
+        });
+    }
+    state.has_api_key = provider_has_api_key(&state.provider, &ctx.cfg);
+    state.refresh_metrics();
+    state.push_toast(format!("Switched to {provider} / {model}"), false);
+}
+
+fn open_tree_modal(state: &mut AppState, ctx: &RuntimeCtx) {
+    if let Some(mgr) = &ctx.session_manager {
+        if let Ok(list) = mgr.list_all() {
+            state.session_tree = list
+                .into_iter()
+                .map(|s| SessionTreeEntry {
+                    id: s.id.to_string(),
+                    name: s.name,
+                    parent_id: s.parent_id.map(|p| p.to_string()),
+                    workdir: s.workdir.to_string_lossy().to_string(),
+                    message_count: s.messages.len(),
+                })
+                .collect();
+        }
+    }
+    state.tree_selected = state
+        .tree_selected
+        .min(state.session_tree.len().saturating_sub(1));
+    state.modal = ActiveModal::Tree;
+    state.dirty = true;
+}
+
+async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut RuntimeCtx) {
     let mut parts = cmd_line.splitn(2, ' ');
     let cmd = parts.next().unwrap_or("");
     let arg = parts.next().unwrap_or("").trim();
 
     match cmd {
-        "/help" => state.modal = ActiveModal::Help,
+        "/help" => {
+            state.modal = ActiveModal::Help;
+            state.dirty = true;
+        }
         "/quit" | "/exit" => update(state, AppEvent::Quit),
         "/clear" => {
             state.input.clear();
             state.search_query = None;
+            state.search_matches.clear();
+            state.dirty = true;
         }
         "/latest" => update(state, AppEvent::JumpLatest),
         "/focus" => update(state, AppEvent::ToggleFocus),
         "/sidebar" => update(state, AppEvent::ToggleSidebar),
-        "/tools" => update(state, AppEvent::ToggleTools),
+        "/density" => {
+            update(state, AppEvent::ToggleDensity);
+            ctx.persist_ui_prefs(state);
+        }
+        "/bell" => {
+            state.bell_enabled = !state.bell_enabled;
+            ctx.persist_ui_prefs(state);
+            state.push_toast(
+                if state.bell_enabled {
+                    "Bell notifications ON"
+                } else {
+                    "Bell notifications OFF"
+                },
+                false,
+            );
+        }
+        "/touchbar" => {
+            state.show_touch_bar = !state.show_touch_bar;
+            ctx.persist_ui_prefs(state);
+            state.push_toast(
+                if state.show_touch_bar {
+                    "Touch bar ON"
+                } else {
+                    "Touch bar OFF"
+                },
+                false,
+            );
+        }
+        "/transparent" => {
+            state.transparent_bg = !state.transparent_bg;
+            ctx.persist_ui_prefs(state);
+            state.push_toast(
+                if state.transparent_bg {
+                    "Transparent background ON"
+                } else {
+                    "Transparent background OFF"
+                },
+                false,
+            );
+        }
+        "/ascii" => {
+            state.ascii_mode = !state.ascii_mode;
+            ctx.persist_ui_prefs(state);
+            state.push_toast(
+                if state.ascii_mode {
+                    "ASCII mode ON"
+                } else {
+                    "Unicode mode ON"
+                },
+                false,
+            );
+        }
+        "/lang" => {
+            if arg.is_empty() {
+                state.language = state.language.toggle();
+                ctx.persist_ui_prefs(state);
+                state.push_toast(format!("Language: {}", state.language.as_str()), false);
+            } else if let Some(l) = Lang::from_code(arg) {
+                state.language = l;
+                ctx.persist_ui_prefs(state);
+                state.push_toast(format!("Language: {}", l.as_str()), false);
+            } else {
+                state.push_toast("Use /lang en or /lang es", true);
+            }
+        }
+        "/tools" => {
+            if arg == "manage" {
+                ctx.refresh_tool_rows(state).await;
+                state.tools_ext_tab = 0;
+                state.modal_selected = 0;
+                state.modal = ActiveModal::ToolsExt;
+                state.dirty = true;
+            } else {
+                update(state, AppEvent::ToggleTools);
+            }
+        }
+        "/ext" => {
+            state.extension_rows = load_extension_rows();
+            state.tools_ext_tab = 1;
+            state.modal_selected = 0;
+            state.modal = ActiveModal::ToolsExt;
+            state.dirty = true;
+        }
+        "/mcp" => {
+            state.mcp_rows = load_mcp_summaries();
+            state.tools_ext_tab = 2;
+            state.modal_selected = 0;
+            state.modal = ActiveModal::ToolsExt;
+            state.dirty = true;
+        }
         "/search" => {
             if arg.is_empty() {
                 update(state, AppEvent::SetSearch(None));
                 state.push_toast("Search cleared", false);
             } else {
-                let hits = state.session.search(arg).len();
                 update(state, AppEvent::SetSearch(Some(arg.to_string())));
-                state.push_toast(format!("{hits} match(es) for '{arg}'"), false);
+                let n = state.search_matches.len();
+                state.push_toast(format!("{n} message(s) match '{arg}' (n/N)"), false);
             }
         }
         "/theme" => {
             if arg.is_empty() {
                 update(state, AppEvent::CycleTheme);
+                ctx.persist_ui_prefs(state);
             } else if let Some(kind) = ThemeKind::from_name(arg) {
                 state.theme = kind;
+                ctx.persist_ui_prefs(state);
                 state.push_toast(format!("Theme: {}", kind.as_str()), false);
             } else {
-                state.push_toast(format!("Unknown theme '{arg}'"), true);
+                state.push_toast(
+                    "Unknown theme (neo-terminal|dark|light|high-contrast|neon|tokyo-night|catppuccin|gruvbox)",
+                    true,
+                );
             }
         }
         "/thinking" => {
-            let next = match state.thinking_level {
-                ThinkingLevel::Off => ThinkingLevel::Low,
-                ThinkingLevel::Low => ThinkingLevel::Medium,
-                ThinkingLevel::Medium => ThinkingLevel::High,
-                ThinkingLevel::High => ThinkingLevel::Off,
+            let next = match arg.to_ascii_lowercase().as_str() {
+                "off" => ThinkingLevel::Off,
+                "low" => ThinkingLevel::Low,
+                "medium" => ThinkingLevel::Medium,
+                "high" => ThinkingLevel::High,
+                _ => match state.thinking_level {
+                    ThinkingLevel::Off => ThinkingLevel::Low,
+                    ThinkingLevel::Low => ThinkingLevel::Medium,
+                    ThinkingLevel::Medium => ThinkingLevel::High,
+                    ThinkingLevel::High => ThinkingLevel::Off,
+                },
             };
             state.thinking_level = next;
-            let mut guard = agent.lock().await;
-            guard.update_config(|cfg| cfg.thinking_level = next);
+            {
+                let mut guard = ctx.agent.lock().await;
+                guard.update_config(|cfg| cfg.thinking_level = next);
+            }
+            ctx.persist_ui_prefs(state);
             state.push_toast(format!("Thinking: {next}"), false);
         }
-        "/compact" => {
-            let mut guard = agent.lock().await;
-            let (before, after) = guard.compact_now();
-            state.session = guard.session().clone();
-            state.push_toast(format!("Compacted {before} -> {after} tokens"), false);
-        }
-        "/tree" => {
-            if let Some(mgr) = session_manager {
-                if let Ok(list) = mgr.list_all() {
-                    state.session_tree = list
-                        .into_iter()
-                        .map(|s| SessionTreeEntry {
-                            id: s.id.to_string(),
-                            name: s.name,
-                            parent_id: s.parent_id.map(|p| p.to_string()),
-                            workdir: s.workdir.to_string_lossy().to_string(),
-                            message_count: s.messages.len(),
-                        })
-                        .collect();
+        "/provider" => {
+            if !arg.is_empty() {
+                if let Some((pid, _, dm)) = state
+                    .available_providers
+                    .iter()
+                    .find(|(id, _, _)| id == arg)
+                    .cloned()
+                {
+                    apply_provider_model(state, ctx, pid, dm).await;
+                    return;
                 }
             }
-            state.tree_selected = 0;
-            state.modal = ActiveModal::Tree;
+            state.modal_query.clear();
+            state.modal_selected = 0;
+            state.modal = ActiveModal::ProviderPicker;
+            state.dirty = true;
         }
+        "/model" => {
+            if !arg.is_empty() {
+                apply_provider_model(state, ctx, state.provider.clone(), arg.to_string()).await;
+                return;
+            }
+            state.modal_query.clear();
+            state.modal_selected = 0;
+            state.modal = ActiveModal::ModelPicker;
+            state.dirty = true;
+        }
+        "/login" => {
+            state.login_provider = if arg.is_empty() {
+                state.provider.clone()
+            } else {
+                arg.to_string()
+            };
+            state.login_buffer.clear();
+            state.modal = ActiveModal::Login;
+            state.dirty = true;
+        }
+        "/compact" => {
+            let mut guard = ctx.agent.lock().await;
+            let (before, after) = guard.compact_now();
+            state.session = guard.session().clone();
+            state.refresh_metrics();
+            state.push_toast(format!("Compacted {before} -> {after} tokens"), false);
+        }
+        "/undo" => {
+            let removed = {
+                let mut guard = ctx.agent.lock().await;
+                let r = guard.session_mut().pop_last_turn();
+                guard.save_now();
+                state.session = guard.session().clone();
+                r
+            };
+            state.refresh_metrics();
+            if removed.is_some() {
+                state.push_toast("Removed last turn", false);
+            } else {
+                state.push_toast("Nothing to undo", true);
+            }
+        }
+        "/retry" => {
+            if state.is_busy {
+                state.push_toast("Wait or press Esc to cancel first", true);
+                return;
+            }
+            let prompt = {
+                let mut guard = ctx.agent.lock().await;
+                let p = guard.session_mut().pop_last_turn();
+                guard.save_now();
+                state.session = guard.session().clone();
+                p
+            };
+            if let Some(p) = prompt {
+                ctx.start_prompt(state, p);
+            } else {
+                state.push_toast("No previous user prompt to retry", true);
+            }
+        }
+        "/rename" => {
+            if arg.is_empty() {
+                state.push_toast("Usage: /rename <new-name>", true);
+            } else {
+                let mut guard = ctx.agent.lock().await;
+                guard.session_mut().name = arg.to_string();
+                guard.save_now();
+                state.session.name = arg.to_string();
+                state.push_toast(format!("Session renamed to '{arg}'"), false);
+            }
+        }
+        "/export" => {
+            let fmt = if arg.eq_ignore_ascii_case("json") {
+                "json"
+            } else {
+                "md"
+            };
+            let slug = state
+                .session
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+                .collect::<String>();
+            let path = state
+                .session
+                .workdir()
+                .join(format!("jin-session-{slug}.{fmt}"));
+            let payload = if fmt == "json" {
+                state.session.export_json().map_err(|e| e.to_string())
+            } else {
+                Ok(state.session.export_markdown())
+            };
+            match payload.and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string())) {
+                Ok(()) => state.push_toast(format!("Exported to {}", path.display()), false),
+                Err(e) => state.push_toast(format!("Export failed: {e}"), true),
+            }
+        }
+        "/diff" => {
+            ctx.refresh_git(state, true);
+            state.diff_scroll = 0;
+            state.modal = ActiveModal::Diff;
+            state.dirty = true;
+        }
+        "/templates" => {
+            state.templates = load_templates(&JinConfig::default_home_dir().join("templates.toml"));
+            state.modal_selected = 0;
+            state.modal = ActiveModal::Templates;
+            state.dirty = true;
+        }
+        "/agents" => {
+            state.modal_selected = 0;
+            state.modal = ActiveModal::Agents;
+            state.dirty = true;
+        }
+        "/attach" => {
+            if arg.is_empty() {
+                state.push_toast("Usage: /attach <path>", true);
+            } else {
+                let p = if std::path::Path::new(arg).is_absolute() {
+                    PathBuf::from(arg)
+                } else {
+                    state.session.workdir().join(arg)
+                };
+                match Attachment::from_path(p) {
+                    Ok(att) => {
+                        let label = att.chip_label(state.ascii_mode);
+                        state.attachments.push(att);
+                        state.push_toast(format!("Attached {label}"), false);
+                    }
+                    Err(e) => state.push_toast(e, true),
+                }
+            }
+        }
+        "/copy" => open_copy_picker(state),
+        "/pin" => {
+            let res = {
+                let mut guard = ctx.agent.lock().await;
+                let r = guard.session_mut().toggle_pin_last_assistant();
+                guard.save_now();
+                state.session = guard.session().clone();
+                r
+            };
+            match res {
+                Some((_, true)) => state.push_toast("Pinned last reply", false),
+                Some((_, false)) => state.push_toast("Unpinned last reply", false),
+                None => state.push_toast("No assistant reply to pin", true),
+            }
+        }
+        "/pins" => {
+            state.modal_selected = 0;
+            state.modal = ActiveModal::Pins;
+            state.dirty = true;
+        }
+        "/doctor" => {
+            state.doctor_lines = collect_doctor_lines(&state.provider, &state.model, &ctx.cfg);
+            state.modal = ActiveModal::Doctor;
+            state.dirty = true;
+        }
+        "/tree" => open_tree_modal(state, ctx),
         other => {
             state.push_toast(format!("Unknown command: {other}"), true);
         }

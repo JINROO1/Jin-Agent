@@ -57,7 +57,7 @@ impl ContextCompactor {
             folded_messages = older.len();
             let topics: Vec<String> = older.iter().filter(|m| m.role == Role::User).map(|m| m.content.chars().take(60).collect()).take(5).collect();
             let summary = format!("[context-projection summary: folded {folded_messages} earlier messages; key user prompts: {}]", if topics.is_empty() { "(none)".to_string() } else { topics.join(" | ") });
-            session.messages.insert(0, crate::session::Message { id: uuid::Uuid::new_v4().to_string(), role: Role::System, content: summary, thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: true, timestamp: chrono::Utc::now() });
+            session.messages.insert(0, crate::session::Message { id: uuid::Uuid::new_v4().to_string(), role: Role::System, content: summary, thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: true, pinned: false, timestamp: chrono::Utc::now() });
         }
 
         CompactionReport { original_tokens, compacted_tokens: session.token_count(), projected_tool_results, folded_messages }

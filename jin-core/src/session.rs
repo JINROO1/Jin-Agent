@@ -61,6 +61,9 @@ pub struct Message {
     /// Whether replaced by compaction.
     #[serde(default)]
     pub compacted: bool,
+    /// Whether pinned/bookmarked by the user.
+    #[serde(default)]
+    pub pinned: bool,
     /// UTC timestamp.
     pub timestamp: DateTime<Utc>,
 }
@@ -126,23 +129,78 @@ impl Session {
     }
     /// Appends a user message.
     pub fn add_user_message(&mut self, content: &str) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::User, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::User, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Appends an assistant message.
     pub fn add_assistant_message(&mut self, content: &str, thinking: Option<String>, tool_calls: Vec<ToolCallRecord>) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Assistant, content: content.to_string(), thinking: thinking.filter(|s| !s.is_empty()), tool_calls, tool_name: None, tool_call_id: None, tool_success: None, compacted: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Assistant, content: content.to_string(), thinking: thinking.filter(|s| !s.is_empty()), tool_calls, tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Appends a tool result message.
     pub fn add_tool_result(&mut self, tool_call_id: &str, tool_name: &str, result: &str, success: bool) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Tool, content: result.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: Some(tool_name.to_string()), tool_call_id: Some(tool_call_id.to_string()), tool_success: Some(success), compacted: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Tool, content: result.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: Some(tool_name.to_string()), tool_call_id: Some(tool_call_id.to_string()), tool_success: Some(success), compacted: false, pinned: false, timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Appends a system notice message.
     pub fn add_system_message(&mut self, content: &str) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::System, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::System, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, timestamp: Utc::now() });
         self.updated_at = Utc::now();
+    }
+    /// Toggles the pinned bookmark state on the message at `index`, returning the new flag.
+    pub fn toggle_pin(&mut self, index: usize) -> Option<bool> {
+        let msg = self.messages.get_mut(index)?;
+        msg.pinned = !msg.pinned;
+        self.updated_at = Utc::now();
+        Some(msg.pinned)
+    }
+    /// Toggles pin on the most recent assistant message, returning `(index, pinned)`.
+    pub fn toggle_pin_last_assistant(&mut self) -> Option<(usize, bool)> {
+        let idx = self.messages.iter().rposition(|m| m.role == Role::Assistant)?;
+        let pinned = self.toggle_pin(idx)?;
+        Some((idx, pinned))
+    }
+    /// Removes the last user prompt and all subsequent messages (used by `/undo` and `/retry`).
+    /// Returns the removed user prompt text if one existed.
+    pub fn pop_last_turn(&mut self) -> Option<String> {
+        let idx = self.messages.iter().rposition(|m| m.role == Role::User)?;
+        let removed: Vec<Message> = self.messages.drain(idx..).collect();
+        self.updated_at = Utc::now();
+        removed.into_iter().next().map(|m| m.content)
+    }
+    /// Renders the session transcript as clean Markdown for `/export`.
+    pub fn export_markdown(&self) -> String {
+        let mut out = format!(
+            "# {}\n\n- Session ID: `{}`\n- Workdir: `{}`\n- Updated: `{}`\n\n---\n\n",
+            self.name,
+            self.id,
+            self.workdir.display(),
+            self.updated_at.to_rfc3339()
+        );
+        for msg in &self.messages {
+            let role = match msg.role {
+                Role::User => "User",
+                Role::Assistant => "Jin Agent",
+                Role::Tool => msg.tool_name.as_deref().unwrap_or("Tool"),
+                Role::System => "System",
+            };
+            let pin = if msg.pinned { " [pinned]" } else { "" };
+            out.push_str(&format!("## {role}{pin} ({})\n\n", msg.timestamp.format("%Y-%m-%d %H:%M")));
+            if let Some(ref th) = msg.thinking {
+                out.push_str(&format!("> *Thinking:* {th}\n\n"));
+            }
+            if msg.role == Role::Tool {
+                out.push_str(&format!("```text\n{}\n```\n\n", msg.content));
+            } else {
+                out.push_str(&format!("{}\n\n", msg.content));
+            }
+        }
+        out
+    }
+    /// Serializes the session transcript as pretty JSON for `/export`.
+    pub fn export_json(&self) -> Result<String, CoreError> {
+        serde_json::to_string_pretty(self)
+            .map_err(|e| CoreError::Session(format!("export json failed: {e}")))
     }
     /// Returns messages.
     pub fn messages(&self) -> &[Message] { &self.messages }
@@ -260,6 +318,39 @@ impl SessionManager {
         let forked = source.fork(new_name, target_workdir);
         self.save(&forked)?;
         Ok(forked)
+    }
+
+    /// Renames a persisted session by UUID and saves it.
+    pub fn rename_by_id(&self, id: &str, new_name: impl Into<String>) -> Result<Session, CoreError> {
+        let mut session = self.load_by_id_or_path(id)?;
+        session.name = new_name.into();
+        session.updated_at = Utc::now();
+        self.save(&session)?;
+        Ok(session)
+    }
+
+    /// Deletes a persisted session file by UUID across all workdir buckets.
+    pub fn delete_by_id(&self, id: &str) -> Result<bool, CoreError> {
+        let target_uuid = Uuid::parse_str(id)
+            .map_err(|e| CoreError::Session(format!("invalid session id '{id}': {e}")))?;
+        let filename = format!("{target_uuid}.json");
+        if !self.sessions_dir.exists() {
+            return Ok(false);
+        }
+        for entry in std::fs::read_dir(&self.sessions_dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                let file = path.join(&filename);
+                if file.is_file() {
+                    std::fs::remove_file(file)?;
+                    return Ok(true);
+                }
+            } else if path.file_name().is_some_and(|n| n == filename.as_str()) {
+                std::fs::remove_file(path)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn read_sessions_in_dir(dir: &Path) -> Result<Vec<Session>, CoreError> {
