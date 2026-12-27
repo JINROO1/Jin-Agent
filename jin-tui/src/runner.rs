@@ -390,8 +390,14 @@ pub async fn run_tui_with_options(
                 update(&mut state, AppEvent::Tick);
             }
             Some(ae) = agent_rx.recv() => {
-                let finished = matches!(ae, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
+                let mut finished = matches!(ae, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
                 update(&mut state, AppEvent::Agent(ae));
+                while let Ok(ae_next) = agent_rx.try_recv() {
+                    let fin = matches!(ae_next, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
+                    if fin { finished = true; }
+                    update(&mut state, AppEvent::Agent(ae_next));
+                    if fin { finished = true; }
+                }
                 if finished {
                     ctx.cancel_tx = None;
                     ctx.sync_session_from_agent(&mut state).await;
@@ -446,6 +452,16 @@ pub async fn run_tui_with_options(
                     }
                 }
             }
+        }
+
+        if state.dirty {
+            if let Ok(size) = terminal.size() {
+                let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                state.touch_regions = compute_touch_regions(area, &state);
+                state.last_max_scroll = compute_transcript_max_scroll(area, &state);
+            }
+            terminal.draw(|f| draw(f, &state))?;
+            state.dirty = false;
         }
     }
 
