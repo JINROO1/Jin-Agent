@@ -10,17 +10,21 @@ pub mod manager;
 pub mod mcp;
 pub mod mcp_server;
 pub mod skills;
+pub mod wasm_runtime;
 
 pub use bansos::{install_builtin_extension, register_native_bansos_tool};
 pub use bridge::{
-    load_mcp_configs, register_mcp_server, register_trusted_extensions, CodemodeTool,
+    load_mcp_configs, register_mcp_server, register_trusted_extensions,
+    run_trusted_extension_command, run_trusted_extension_panel, run_wasm_tool, CodemodeTool,
     ExtensionToolAdapter, ExtensionTrustStore, McpRegistrationReport, McpToolAdapter,
 };
 pub use codemode::{CodemodeCall, CodemodeCallResult, CodemodeExecutionReport, CodemodeRunner};
 pub use error::ExtError;
 pub use js_engine::{evaluate_js, EvalOutcome, ToolInvoker, ToolTrace, DEFAULT_STEP_LIMIT};
 pub use manager::{
-    ExtensionManager, ExtensionManifest, ExtensionProviderSpec, ExtensionToolSpec, LoadedExtension,
+    ExtensionCommandSpec, ExtensionKeybindingSpec, ExtensionManager, ExtensionManifest,
+    ExtensionPanelSpec, ExtensionProviderSpec, ExtensionThemeSpec, ExtensionToolSpec,
+    ExtensionTouchButtonSpec, ExtensionUiConfigSpec, ExtensionWidgetSpec, LoadedExtension,
 };
 pub use mcp::{
     filter_tools_for_codemode, filter_tools_for_model, McpClient, McpExposureMode, McpServerConfig,
@@ -34,6 +38,7 @@ pub use skills::{
     activate_global_skills, ensure_builtin_global_skills, parse_skill_file, SkillLoader,
     SkillPackage, BUILTIN_SENIOR_SKILL_NAME,
 };
+pub use wasm_runtime::{WasmInstance, WasmModule, WasmVal, DEFAULT_WASM_FUEL, MAX_WASM_PAGES};
 
 #[cfg(test)]
 mod tests {
@@ -300,5 +305,223 @@ mod tests {
 
         shared_mgr.write().expect("lock").kill("jin-bansos", "test kill").expect("kill");
         assert!(registry.execute("bansos_models", "{}", &ctx).await.is_err());
+    }
+
+    #[test]
+    fn wasm_runtime_executes_real_bytecode_and_enforces_fuel() {
+        // Minimal valid WASM module:
+        // (func (export "add") (param i32 i32) (result i32)
+        //   local.get 0; local.get 1; i32.add)
+        let wasm_add: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+            0x03, 0x02, 0x01, 0x00,
+            0x07, 0x07, 0x01, 0x03, b'a', b'd', b'd', 0x00, 0x00,
+            0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+        ];
+        let module = WasmModule::parse(wasm_add).expect("parse wasm");
+        assert_eq!(module.exported_functions(), vec!["add".to_string()]);
+        let mut inst = WasmInstance::new(module.clone(), DEFAULT_WASM_FUEL).expect("instantiate");
+        let res = inst
+            .call("add", &[WasmVal::I32(19), WasmVal::I32(23)])
+            .expect("call add");
+        assert_eq!(res, vec![WasmVal::I32(42)]);
+
+        // Fuel limit must trap cleanly.
+        let mut starved = WasmInstance::new(module, 1).expect("starved");
+        let err = starved
+            .call("add", &[WasmVal::I32(1), WasmVal::I32(2)])
+            .expect_err("fuel trap");
+        assert!(err.contains("fuel"));
+    }
+
+    #[tokio::test]
+    async fn extension_wasm_tool_themes_and_panels_work_end_to_end() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ext_dir = tmp.path().join("super-ext");
+        std::fs::create_dir_all(&ext_dir).expect("mkdir");
+        // (func (export "run") (param i32 i32) (result i32) local.get 1) -> returns input length!
+        let wasm_len: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+            0x03, 0x02, 0x01, 0x00,
+            0x05, 0x03, 0x01, 0x00, 0x01,
+            0x07, 0x07, 0x01, 0x03, b'r', b'u', b'n', 0x00, 0x00,
+            0x0a, 0x06, 0x01, 0x04, 0x00, 0x20, 0x01, 0x0b,
+        ];
+        std::fs::write(ext_dir.join("len.wasm"), wasm_len).expect("write wasm");
+        std::fs::write(
+            ext_dir.join("extension.toml"),
+            r##"
+name = "super-ext"
+version = "1.0.0"
+description = "WASM + Theme + Panel test"
+
+[[tools]]
+name = "wasm_len"
+description = "Returns byte length of input JSON"
+wasm_module = "len.wasm"
+wasm_export = "run"
+
+[[themes]]
+name = "ext-ocean"
+bg = "#07111a"
+accent = "#38bdf8"
+
+[[panels]]
+id = "super_info"
+title = "Super Info"
+description = "Sample extension modal"
+wasm_module = "len.wasm"
+wasm_export = "run"
+"##,
+        )
+        .expect("write manifest");
+
+        let mut mgr = ExtensionManager::new();
+        mgr.discover_dir(tmp.path()).expect("discover");
+        mgr.acknowledge("super-ext", "reviewed").expect("ack");
+        mgr.trust("super-ext", "trusted").expect("trust");
+        assert_eq!(mgr.trusted_themes().len(), 1);
+        assert_eq!(mgr.trusted_themes()[0].1.name, "ext-ocean");
+        assert_eq!(mgr.trusted_panels().len(), 1);
+
+        let shared = Arc::new(RwLock::new(mgr));
+        let registry = ToolRegistry::empty();
+        register_trusted_extensions(Arc::clone(&shared), &registry).expect("register");
+        let ctx = ToolContext {
+            workdir: tmp.path().to_path_buf(),
+            session_id: None,
+            ask_handler: None,
+            progress_tx: None,
+        };
+        let out = registry
+            .execute("wasm_len", r#"{"a":1}"#, &ctx)
+            .await
+            .expect("wasm exec");
+        assert_eq!(out.output, "7");
+
+        let (title, body) =
+            run_trusted_extension_panel(Arc::clone(&shared), "super_info", "hello", tmp.path())
+                .await
+                .expect("panel exec");
+        assert_eq!(title, "Super Info");
+        assert_eq!(body, "5");
+
+        // Kill-switch blocks both WASM tool and panel immediately.
+        shared.write().expect("lock").kill("super-ext", "stop").expect("kill");
+        assert!(registry.execute("wasm_len", "{}", &ctx).await.is_err());
+        assert!(run_trusted_extension_panel(shared, "super_info", "{}", tmp.path())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn extension_ui_chrome_widgets_commands_touch_and_keys_load_and_respect_trust() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ext_dir = tmp.path().join("ui-ext");
+        std::fs::create_dir_all(&ext_dir).expect("mkdir");
+        std::fs::write(
+            ext_dir.join("extension.toml"),
+            r##"
+name = "ui-ext"
+version = "1.0.0"
+description = "Full UI customization test"
+
+[ui]
+brand_title = "My Custom Jin"
+welcome_subtitle = "Custom onboarding subtitle"
+input_placeholder = "Ask My Jin..."
+status_ready = "ONLINE"
+header_position = "bottom"
+sidebar_position = "left"
+input_position = "top"
+hide_default_welcome = true
+modal_footer_banner = "Powered by ui-ext"
+
+[ui.modal_title_overrides]
+help = "Custom Shortcuts"
+
+[[commands]]
+name = "/hello_ext"
+description = "Greets via extension"
+command = "echo hi_from_ext"
+output_mode = "note"
+
+[[widgets]]
+id = "hdr_badge"
+slot = "header"
+text = "EXT:{provider}"
+color = "#38d39f"
+order = 1
+
+[[widgets]]
+id = "sb_info"
+slot = "sidebar"
+title = "Extension Box"
+text = "Model={model}"
+order = 2
+
+[[touch_buttons]]
+label = "[Hi]"
+command = "/hello_ext"
+
+[[keybindings]]
+key = "F6"
+command = "/hello_ext"
+description = "Run hello_ext"
+"##,
+        )
+        .expect("write manifest");
+
+        let mut mgr = ExtensionManager::new();
+        mgr.discover_dir(tmp.path()).expect("discover");
+        // Untrusted extensions expose zero UI mutations!
+        assert!(mgr.trusted_commands().is_empty());
+        assert!(mgr.trusted_widgets().is_empty());
+        assert!(mgr.merged_ui_config().brand_title.is_none());
+
+        mgr.acknowledge("ui-ext", "ok").expect("ack");
+        mgr.trust("ui-ext", "ok").expect("trust");
+
+        assert_eq!(mgr.trusted_commands().len(), 1);
+        assert_eq!(mgr.trusted_widgets().len(), 2);
+        assert_eq!(mgr.trusted_touch_buttons().len(), 1);
+        assert_eq!(mgr.trusted_keybindings().len(), 1);
+
+        let ui = mgr.merged_ui_config();
+        assert_eq!(ui.brand_title.as_deref(), Some("My Custom Jin"));
+        assert_eq!(ui.header_position.as_deref(), Some("bottom"));
+        assert_eq!(ui.sidebar_position.as_deref(), Some("left"));
+        assert_eq!(ui.input_position.as_deref(), Some("top"));
+        assert!(ui.hide_default_welcome);
+        assert_eq!(ui.modal_title_overrides.get("help").map(String::as_str), Some("Custom Shortcuts"));
+
+        let shared = Arc::new(RwLock::new(mgr));
+        let out = run_trusted_extension_command(
+            Arc::clone(&shared),
+            "ui-ext",
+            Some("echo hi_from_ext"),
+            None,
+            None,
+            "{}",
+            tmp.path(),
+        )
+        .await
+        .expect("run command");
+        assert_eq!(out, "hi_from_ext");
+
+        shared.write().expect("lock").kill("ui-ext", "revoke").expect("kill");
+        assert!(run_trusted_extension_command(
+            shared,
+            "ui-ext",
+            Some("echo hi_from_ext"),
+            None,
+            None,
+            "{}",
+            tmp.path(),
+        )
+        .await
+        .is_err());
     }
 }

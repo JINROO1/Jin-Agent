@@ -1053,6 +1053,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "jin-core",
+ "jin-ext",
  "jin-subagent",
  "ratatui",
  "serde",

@@ -11,6 +11,7 @@ pub mod memory;
 pub mod project;
 pub mod providers;
 pub mod resilience;
+pub mod self_docs;
 pub mod session;
 pub mod subagent_runner;
 pub mod tools;
@@ -47,6 +48,10 @@ pub use resilience::{
     termux_clipboard_get, termux_clipboard_set, termux_notify, termux_wake_lock,
     validate_json_schema_subset, HookConfig, HookEvent, LoopDetector, ProviderRateLimiter,
     RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
+};
+pub use self_docs::{
+    get_embedded_doc, list_embedded_docs, search_embedded_docs, EmbeddedDoc, SelfDocsTool,
+    EMBEDDED_DOCS,
 };
 pub use session::{ImageAttachment, Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
 pub use subagent_runner::{AgentSubagentRunner, SubagentAgentTemplate};

@@ -1046,4 +1046,150 @@ mod tests {
         assert!(ae.contains("Herramientas"));
         assert!(ae.contains("Ctrl+S guardar"));
     }
+
+    #[test]
+    fn extensions_can_customize_all_ui_elements_layout_and_modals() {
+        use crate::state::{
+            ExtCommandItem, ExtKeybindingItem, ExtTouchButtonItem, ExtUiOverrides, ExtWidgetItem,
+        };
+        let mut state = sample_state();
+        state.session = Session::ephemeral("demo", "/tmp/project");
+        state.sidebar_visible = true;
+        state.show_touch_bar = true;
+
+        // Custom layout & chrome overrides
+        state.ext_ui = ExtUiOverrides {
+            brand_title: Some("AETHER STUDIO".into()),
+            welcome_subtitle: Some("Custom extension welcome line".into()),
+            input_placeholder: Some("Ask Aether...".into()),
+            status_ready: Some("ONLINE".into()),
+            header_position: "bottom".into(),
+            sidebar_position: "left".into(),
+            input_position: "top".into(),
+            hide_default_welcome: false,
+            modal_title_overrides: [("help".into(), "Aether Shortcuts".into())]
+                .into_iter()
+                .collect(),
+            modal_footer_banner: Some("Powered by {provider}".into()),
+        };
+
+        // Widgets in all 4 slots (header, sidebar, welcome, footer)
+        state.ext_widgets = vec![
+            ExtWidgetItem {
+                ext_name: "aether-ui".into(),
+                id: "hdr".into(),
+                slot: "header".into(),
+                title: None,
+                template: "HDR:{model}".into(),
+                color_hex: Some("#38d39f".into()),
+                order: 1,
+            },
+            ExtWidgetItem {
+                ext_name: "aether-ui".into(),
+                id: "sb".into(),
+                slot: "sidebar".into(),
+                title: Some("EXT WIDGET".into()),
+                template: "SIDE:{lang}".into(),
+                color_hex: Some("#56b6f5".into()),
+                order: 1,
+            },
+            ExtWidgetItem {
+                ext_name: "aether-ui".into(),
+                id: "wel".into(),
+                slot: "welcome".into(),
+                title: Some("WELCOME BOARD".into()),
+                template: "WELEM:{theme}".into(),
+                color_hex: Some("#af91eb".into()),
+                order: 1,
+            },
+            ExtWidgetItem {
+                ext_name: "aether-ui".into(),
+                id: "ftr".into(),
+                slot: "footer".into(),
+                title: Some("STATUS".into()),
+                template: "FTR:{provider}".into(),
+                color_hex: Some("#5cd68a".into()),
+                order: 1,
+            },
+        ];
+
+        // Custom slash command, touch button, keybinding, and extension theme
+        state.ext_commands = vec![ExtCommandItem {
+            ext_name: "aether-ui".into(),
+            name: "/deploy-ui".into(),
+            description: "Deploy extension view".into(),
+            command: None,
+            wasm_module: None,
+            wasm_export: None,
+            open_panel: Some("dash".into()),
+            output_mode: "panel".into(),
+        }];
+        state.ext_touch_buttons = vec![ExtTouchButtonItem {
+            label: "[Deploy]".into(),
+            command: "/deploy-ui".into(),
+            color_hex: Some("#38d39f".into()),
+        }];
+        state.ext_keybindings = vec![ExtKeybindingItem {
+            key: "F6".into(),
+            command: "/deploy-ui".into(),
+            description: "Open deploy dashboard".into(),
+        }];
+        state.ext_theme_names = vec!["aether-neon".into()];
+
+        // 1. Slash autocomplete & palette include extension commands and themes
+        state.input.set("/dep");
+        assert!(state.slash_suggestions().iter().any(|(c, _)| c == "/deploy-ui"));
+        state.input.set("/theme aet");
+        assert!(state.slash_suggestions().iter().any(|(c, _)| c == "/theme aether-neon"));
+        state.input.clear();
+        state.modal_query = "deploy".into();
+        assert!(state.filtered_palette().iter().any(|(c, _)| c == "/deploy-ui"));
+        state.modal_query.clear();
+
+        // 2. Touch bar exposes TouchAction::Custom(0)
+        let area = Rect::new(0, 0, 120, 34);
+        let regions = compute_touch_regions(area, &state);
+        assert!(regions.iter().any(|r| r.action == crate::state::TouchAction::Custom(0)));
+
+        // 3. Render main dashboard & inspect spatial coordinates + all slot text
+        let mut term = Terminal::new(TestBackend::new(120, 34)).expect("term");
+        term.draw(|f| draw(f, &state)).expect("draw");
+        let buf = term.backend().buffer();
+        let row_str = |y: u16| -> String {
+            (0..120)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let all: String = (0..34).map(row_str).collect::<Vec<_>>().join("\n");
+
+        assert!(all.contains("AETHER STUDIO"), "custom brand title missing");
+        assert!(all.contains("ONLINE"), "custom ready status missing");
+        assert!(all.contains("HDR:jin-echo-v1"), "header widget missing");
+        assert!(all.contains("EXT WIDGET") && all.contains("SIDE:en"), "sidebar widget missing");
+        assert!(all.contains("WELCOME BOARD") && all.contains("WELEM:neo-terminal"), "welcome widget missing");
+        assert!(all.contains("STATUS: FTR:local-echo"), "footer widget missing");
+        assert!(all.contains("Ask Aether..."), "custom input placeholder missing");
+        assert!(all.contains("[Deploy]"), "custom touch button missing");
+
+        // Verify spatial swaps: input_position = "top" places Ask Aether in rows 0..=4;
+        // header_position = "bottom" places AETHER STUDIO in bottom 6 rows;
+        // sidebar_position = "left" places Inspector on columns < 36.
+        let top_rows = (0..6).map(row_str).collect::<Vec<_>>().join("\n");
+        let bottom_rows = (28..34).map(row_str).collect::<Vec<_>>().join("\n");
+        assert!(top_rows.contains("Ask Aether..."), "expected input near top");
+        assert!(bottom_rows.contains("AETHER STUDIO"), "expected header near bottom");
+        let left_cols: String = (3..28)
+            .map(|y| (0..34).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(left_cols.contains("Inspector"), "expected sidebar on the left");
+
+        // 4. Help modal shows overridden title, footer banner, and extension keybindings/commands
+        state.modal = ActiveModal::Help;
+        term.draw(|f| draw(f, &state)).expect("draw help");
+        let help_buf: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(help_buf.contains("Aether Shortcuts"), "modal title override missing");
+        assert!(help_buf.contains("Powered by local-echo"), "modal footer banner missing");
+        assert!(help_buf.contains("F6") && help_buf.contains("/deploy-ui"), "extension keybinding/cmd missing in /help");
+    }
 }

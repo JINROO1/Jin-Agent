@@ -1047,4 +1047,71 @@ impl ThemePalette {
             code_number: downgrade_color(self.code_number),
         }
     }
+
+    /// Builds a resolved palette from a trusted extension `[[themes]]` spec,
+    /// falling back to `neo-terminal` defaults for any invalid hex color.
+    pub fn from_hex_colors(
+        bg: &str,
+        panel_bg: &str,
+        border: &str,
+        border_focused: &str,
+        accent: &str,
+        accent_alt: &str,
+        fg: &str,
+        muted: &str,
+        tool_ok: &str,
+        tool_err: &str,
+        thinking: &str,
+        user_bg: &str,
+        transparent_bg: bool,
+        truecolor: bool,
+    ) -> Self {
+        let base = ThemeKind::NeoTerminal.palette();
+        let bg_c = if transparent_bg {
+            Color::Reset
+        } else {
+            parse_hex_rgb(bg).unwrap_or(base.bg)
+        };
+        let mut p = Self {
+            bg: bg_c,
+            panel_bg: if transparent_bg {
+                Color::Reset
+            } else {
+                parse_hex_rgb(panel_bg).unwrap_or(base.panel_bg)
+            },
+            border: parse_hex_rgb(border).unwrap_or(base.border),
+            border_focused: parse_hex_rgb(border_focused).unwrap_or(base.border_focused),
+            fg: parse_hex_rgb(fg).unwrap_or(base.fg),
+            muted: parse_hex_rgb(muted).unwrap_or(base.muted),
+            accent: parse_hex_rgb(accent).unwrap_or(base.accent),
+            accent_alt: parse_hex_rgb(accent_alt).unwrap_or(base.accent_alt),
+            user_tag: parse_hex_rgb(accent_alt).unwrap_or(base.user_tag),
+            assistant_tag: parse_hex_rgb(accent).unwrap_or(base.assistant_tag),
+            user_bg: if transparent_bg {
+                Color::Reset
+            } else {
+                parse_hex_rgb(user_bg).unwrap_or(base.user_bg)
+            },
+            tool_ok: parse_hex_rgb(tool_ok).unwrap_or(base.tool_ok),
+            tool_err: parse_hex_rgb(tool_err).unwrap_or(base.tool_err),
+            thinking: parse_hex_rgb(thinking).unwrap_or(base.thinking),
+            ..base
+        };
+        if !truecolor {
+            p = p.downgrade_to_256();
+        }
+        p
+    }
+}
+
+/// Parses `#RRGGBB` into a `ratatui::style::Color::Rgb`.
+pub fn parse_hex_rgb(raw: &str) -> Option<Color> {
+    let s = raw.trim().strip_prefix('#')?;
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some(Color::Rgb(r, g, b))
 }

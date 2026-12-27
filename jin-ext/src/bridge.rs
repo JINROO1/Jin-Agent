@@ -117,12 +117,20 @@ impl Tool for ExtensionToolAdapter {
     fn description(&self) -> &str { &self.spec.description }
     fn schema(&self) -> Value { self.schema_json.clone() }
     async fn execute(&self, args_json: &str, ctx: &ToolContext) -> Result<ToolResult, CoreError> {
-        {
+        let ext_root = {
             let guard = self.manager.read().map_err(|_| CoreError::Tool { tool: self.spec.name.clone(), message: "extension manager lock poisoned".to_string() })?;
             guard.ensure_trusted(&self.extension_name).map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension '{}' blocked: {e}", self.extension_name) })?;
+            guard.root_dir(&self.extension_name)
+        };
+        let redactor = jin_security::SecretRedactor::new();
+        if let Some(ref wasm_rel) = self.spec.wasm_module {
+            let root = ext_root.ok_or_else(|| CoreError::Tool { tool: self.spec.name.clone(), message: format!("missing root directory for extension '{}'", self.extension_name) })?;
+            let out = run_wasm_tool(&root, wasm_rel, self.spec.wasm_export.as_deref(), self.spec.wasm_fuel, args_json)
+                .map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: e })?;
+            return Ok(ToolResult::text(redactor.redact(&out)));
         }
         let Some(ref command) = self.spec.command else {
-            return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension tool '{}' has no executable command declared", self.spec.name) });
+            return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension tool '{}' has no executable command or wasm_module declared", self.spec.name) });
         };
         let mediator = jin_security::CommandMediator::new().map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: e.to_string() })?;
         mediator.validate_command(command).map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension command blocked by security policy: {e}") })?;
@@ -146,7 +154,6 @@ impl Tool for ExtensionToolAdapter {
             let _ = stdin.shutdown().await;
         }
         let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.map_err(|_| CoreError::Tool { tool: self.spec.name.clone(), message: "extension tool timed out after 30s".to_string() })?.map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension command failed: {e}") })?;
-        let redactor = jin_security::SecretRedactor::new();
         let stdout = redactor.redact(&String::from_utf8_lossy(&out.stdout));
         let stderr = redactor.redact(&String::from_utf8_lossy(&out.stderr));
         if !out.status.success() {
@@ -154,6 +161,151 @@ impl Tool for ExtensionToolAdapter {
         }
         Ok(ToolResult::text(if stdout.is_empty() { stderr } else { stdout }))
     }
+}
+
+/// Safely loads and executes a `.wasm` plugin module located inside `ext_root`.
+pub fn run_wasm_tool(
+    ext_root: &Path,
+    wasm_rel: &str,
+    export_name: Option<&str>,
+    fuel_override: Option<u64>,
+    args_json: &str,
+) -> Result<String, String> {
+    if wasm_rel.trim().is_empty() || wasm_rel.contains("..") || Path::new(wasm_rel).is_absolute() {
+        return Err(format!("invalid wasm_module path '{wasm_rel}'"));
+    }
+    let wasm_path = ext_root.join(wasm_rel);
+    let canon_root = std::fs::canonicalize(ext_root).map_err(|e| format!("extension root error: {e}"))?;
+    let canon_wasm = std::fs::canonicalize(&wasm_path).map_err(|e| format!("missing wasm_module '{}': {e}", wasm_path.display()))?;
+    if !canon_wasm.starts_with(&canon_root) {
+        return Err("wasm_module path escapes extension directory".into());
+    }
+    let bytes = std::fs::read(&canon_wasm).map_err(|e| format!("failed to read wasm_module: {e}"))?;
+    let module = crate::wasm_runtime::WasmModule::parse(&bytes)?;
+    let fuel = fuel_override.unwrap_or(crate::wasm_runtime::DEFAULT_WASM_FUEL);
+    let mut inst = crate::wasm_runtime::WasmInstance::new(module, fuel)?;
+    inst.call_tool_json(export_name.unwrap_or("run"), args_json)
+}
+
+/// Executes a trusted extension UI panel (`[[panels]]`) and returns its redacted display text.
+pub async fn run_trusted_extension_panel(
+    manager: Arc<RwLock<ExtensionManager>>,
+    panel_id: &str,
+    args_json: &str,
+    workdir: &Path,
+) -> Result<(String, String), String> {
+    let (ext_name, spec, root) = {
+        let guard = manager.read().map_err(|_| "extension manager lock poisoned".to_string())?;
+        let found = guard
+            .trusted_panels()
+            .into_iter()
+            .find(|(_, p)| p.id == panel_id)
+            .ok_or_else(|| format!("trusted extension panel '{panel_id}' not found"))?;
+        guard.ensure_trusted(&found.0).map_err(|e| format!("extension '{}' blocked: {e}", found.0))?;
+        let root = guard.root_dir(&found.0);
+        (found.0, found.1, root)
+    };
+    let redactor = jin_security::SecretRedactor::new();
+    if let Some(ref wasm_rel) = spec.wasm_module {
+        let root = root.ok_or_else(|| format!("missing root directory for extension '{ext_name}'"))?;
+        let body = run_wasm_tool(&root, wasm_rel, spec.wasm_export.as_deref(), None, args_json)?;
+        return Ok((spec.title, redactor.redact(&body)));
+    }
+    let Some(ref command) = spec.command else {
+        return Err(format!("extension panel '{}' has no command or wasm_module", spec.id));
+    };
+    let mediator = jin_security::CommandMediator::new().map_err(|e| e.to_string())?;
+    mediator.validate_command(command).map_err(|e| format!("panel command blocked by security policy: {e}"))?;
+    let mut child = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        c
+    }
+    .current_dir(workdir)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|e| format!("failed to spawn panel command: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(args_json.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .map_err(|_| "extension panel timed out after 15s".to_string())?
+        .map_err(|e| format!("extension panel failed: {e}"))?;
+    let text = if out.stdout.is_empty() {
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    } else {
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    Ok((spec.title, redactor.redact(&text)))
+}
+
+/// Executes a trusted extension slash command (`[[commands]]`) or widget script safely.
+pub async fn run_trusted_extension_command(
+    manager: Arc<RwLock<ExtensionManager>>,
+    ext_name: &str,
+    command: Option<&str>,
+    wasm_module: Option<&str>,
+    wasm_export: Option<&str>,
+    args_json: &str,
+    workdir: &Path,
+) -> Result<String, String> {
+    let root = {
+        let guard = manager.read().map_err(|_| "extension manager lock poisoned".to_string())?;
+        guard
+            .ensure_trusted(ext_name)
+            .map_err(|e| format!("extension '{ext_name}' blocked: {e}"))?;
+        guard.root_dir(ext_name)
+    };
+    let redactor = jin_security::SecretRedactor::new();
+    if let Some(wasm_rel) = wasm_module {
+        let r = root.ok_or_else(|| format!("missing root directory for extension '{ext_name}'"))?;
+        let out = run_wasm_tool(&r, wasm_rel, wasm_export, None, args_json)?;
+        return Ok(redactor.redact(&out));
+    }
+    let Some(cmd) = command else {
+        return Ok(String::new());
+    };
+    let mediator = jin_security::CommandMediator::new().map_err(|e| e.to_string())?;
+    mediator
+        .validate_command(cmd)
+        .map_err(|e| format!("extension command blocked by security policy: {e}"))?;
+    let mut child = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    }
+    .current_dir(workdir)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|e| format!("failed to spawn extension command: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(args_json.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .map_err(|_| "extension command timed out after 15s".to_string())?
+        .map_err(|e| format!("extension command failed: {e}"))?;
+    let text = if out.stdout.is_empty() {
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    } else {
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    Ok(redactor.redact(text.trim_end()))
 }
 
 /// Registers every tool declared by `Trusted` extensions into `registry`.

@@ -92,6 +92,8 @@ enum Commands {
     Completions { shell: String },
     /// Manage the bundled jin-bansos free OpenCode/KiloCode proxy, relays & WARP /64 hop
     Bansos { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// Inspect built-in documentation embedded directly inside the Jin binary
+    Docs { topic: Option<String>, #[arg(long)] list: bool },
 }
 
 struct RawModeGuard;
@@ -124,10 +126,44 @@ async fn main() -> Result<()> {
 
     if let Some(ref cmd) = cli.command {
         match cmd {
+            Commands::Docs { topic, list } => {
+                if *list || topic.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    println_safe("Embedded Jin Agent documentation:");
+                    for d in jin_core::list_embedded_docs() {
+                        if !println_safe(&format!("  {:<12} {:<26} {}", d.alias, d.path, d.title)) {
+                            return Ok(());
+                        }
+                    }
+                    return Ok(());
+                }
+                let q = topic.as_deref().unwrap_or("extension");
+                let Some(doc) = jin_core::get_embedded_doc(q) else {
+                    bail!("unknown embedded doc '{q}' (use `jin docs --list`)");
+                };
+                println_safe(doc.content);
+                return Ok(());
+            }
             Commands::Providers => {
                 let mut presets = cfg.all_providers();
                 if !presets.iter().any(|p| p.id == "bansos") && jin_core::bansos::is_extension_installed() {
                     presets.push(jin_core::bansos::default_bansos_provider_preset());
+                }
+                if let Ok(ext_mgr) = load_extension_manager() {
+                    if let Ok(guard) = ext_mgr.read() {
+                        for (_, ep) in guard.trusted_providers() {
+                            if !presets.iter().any(|p| p.id == ep.id) {
+                                presets.push(jin_core::ProviderPreset {
+                                    id: ep.id,
+                                    display_name: "Extension Provider".into(),
+                                    protocol: jin_core::ProviderProtocol::OpenAiCompat,
+                                    base_url: ep.base_url,
+                                    default_model: ep.default_model,
+                                    api_key_env: ep.api_key_env,
+                                    compat: jin_core::ModelCompatFlags::default(),
+                                });
+                            }
+                        }
+                    }
                 }
                 if presets.is_empty() {
                     presets = builtin_provider_presets();
@@ -447,6 +483,7 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         else { Session::new(cli.name.as_deref().unwrap_or("default"), &workdir) };
 
     let mut system_prompt = cfg.effective_system_prompt(&cfg.system_prompt);
+    system_prompt.push_str("\n\nSelf-Documentation: Use the built-in `self_docs` tool (`list` / `read` / `search`) to inspect Jin's embedded documentation (README.md, docs/EXTENSION_GUIDE.md, docs/USER_GUIDE.md, docs/TUI_DESIGN.md) before creating extensions, WASM plugins, custom themes, UI panels, skills, or MCP configs for Jin.");
     let home_dir = JinConfig::default_home_dir();
     let skills_dir = JinConfig::default_skills_dir();
     let _ = ensure_builtin_global_skills(&skills_dir);

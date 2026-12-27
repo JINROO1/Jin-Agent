@@ -146,6 +146,7 @@ impl ToolRegistry {
         reg.register(Arc::new(crate::tools_ext::SymbolOutlineTool));
         reg.register(Arc::new(crate::tools_ext::RunTestsTool));
         reg.register(Arc::new(crate::tools_ext::TermuxApiTool));
+        reg.register(Arc::new(crate::self_docs::SelfDocsTool));
         if let Some(mgr) = subagents {
             for spec in SubagentToolRegistry::specs() {
                 reg.register(Arc::new(SubagentBridgeTool {

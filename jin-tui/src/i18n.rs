@@ -284,6 +284,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::Es, "filter_label") => "Filtro",
         (Lang::En, "provider_title") => "Select Provider (^E key · ^N add · ^D del)",
         (Lang::Es, "provider_title") => "Elegir Proveedor (^E key · ^N nuevo · ^D del)",
+        (Lang::En, "ext_panel_hint") => "Up/Down/PgUp/PgDn scroll · Esc/q close",
+        (Lang::Es, "ext_panel_hint") => "Arriba/Abajo/RePág/AvPág desplazar · Esc/q cerrar",
         (Lang::En, "models_word") => "models",
         (Lang::Es, "models_word") => "modelos",
         (Lang::En, "custom_tag") => " [custom]",

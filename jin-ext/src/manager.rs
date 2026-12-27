@@ -17,6 +17,15 @@ pub struct ExtensionToolSpec {
     /// Optional executable command for external tool execution.
     #[serde(default)]
     pub command: Option<String>,
+    /// Optional relative path to a `.wasm` module inside the extension directory.
+    #[serde(default)]
+    pub wasm_module: Option<String>,
+    /// Optional exported function name inside `wasm_module` (defaults to `"run"`).
+    #[serde(default)]
+    pub wasm_export: Option<String>,
+    /// Optional fuel/step quota for WASM execution (defaults to `1_000_000`).
+    #[serde(default)]
+    pub wasm_fuel: Option<u64>,
     /// JSON schema string or object encoded as TOML table.
     #[serde(default)]
     pub schema: Option<toml::Value>,
@@ -55,9 +64,222 @@ pub struct ExtensionManifest {
     /// Optional LLM providers contributed by this extension.
     #[serde(default)]
     pub providers: Vec<ExtensionProviderSpec>,
-    /// Optional UI theme name provided by this extension.
+    /// Optional UI theme name or relative TOML theme file provided by this extension.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Optional custom UI theme palettes contributed by this extension.
+    #[serde(default)]
+    pub themes: Vec<ExtensionThemeSpec>,
+    /// Optional interactive UI panels/modals contributed by this extension.
+    #[serde(default)]
+    pub panels: Vec<ExtensionPanelSpec>,
+    /// Optional custom slash commands contributed by this extension (`[[commands]]`).
+    #[serde(default)]
+    pub commands: Vec<ExtensionCommandSpec>,
+    /// Optional custom UI widgets injected into header, sidebar, welcome, footer, or status_bar (`[[widgets]]`).
+    #[serde(default)]
+    pub widgets: Vec<ExtensionWidgetSpec>,
+    /// Optional quick-action touch bar buttons (`[[touch_buttons]]`).
+    #[serde(default)]
+    pub touch_buttons: Vec<ExtensionTouchButtonSpec>,
+    /// Optional global TUI keybindings bound to slash commands (`[[keybindings]]`).
+    #[serde(default)]
+    pub keybindings: Vec<ExtensionKeybindingSpec>,
+    /// Optional TUI chrome, layout, and modal overrides (`[ui]`).
+    #[serde(default)]
+    pub ui: Option<ExtensionUiConfigSpec>,
+}
+
+/// Custom UI theme palette declared in `extension.toml` (`[[themes]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionThemeSpec {
+    /// Theme identifier (selectable via `/theme <name>`).
+    pub name: String,
+    /// Main background hex color (e.g. `#0b0f14`).
+    #[serde(default = "default_hex_bg")]
+    pub bg: String,
+    /// Panel/modal background hex color.
+    #[serde(default = "default_hex_panel")]
+    pub panel_bg: String,
+    /// Inactive border hex color.
+    #[serde(default = "default_hex_border")]
+    pub border: String,
+    /// Focused border hex color.
+    #[serde(default = "default_hex_accent")]
+    pub border_focused: String,
+    /// Primary accent hex color.
+    #[serde(default = "default_hex_accent")]
+    pub accent: String,
+    /// Secondary accent hex color.
+    #[serde(default = "default_hex_accent_alt")]
+    pub accent_alt: String,
+    /// Primary foreground text hex color.
+    #[serde(default = "default_hex_fg")]
+    pub fg: String,
+    /// Muted/secondary text hex color.
+    #[serde(default = "default_hex_muted")]
+    pub muted: String,
+    /// Success/ok hex color.
+    #[serde(default = "default_hex_ok")]
+    pub tool_ok: String,
+    /// Error hex color.
+    #[serde(default = "default_hex_err")]
+    pub tool_err: String,
+    /// Thinking/reasoning accent hex color.
+    #[serde(default = "default_hex_thinking")]
+    pub thinking: String,
+    /// User message card background hex color.
+    #[serde(default = "default_hex_user_bg")]
+    pub user_bg: String,
+}
+
+fn default_hex_bg() -> String { "#0b0f14".into() }
+fn default_hex_panel() -> String { "#10161e".into() }
+fn default_hex_border() -> String { "#2a3848".into() }
+fn default_hex_accent() -> String { "#38d39f".into() }
+fn default_hex_accent_alt() -> String { "#56b6f5".into() }
+fn default_hex_fg() -> String { "#dce6f0".into() }
+fn default_hex_muted() -> String { "#6e8094".into() }
+fn default_hex_ok() -> String { "#5cd68a".into() }
+fn default_hex_err() -> String { "#f06666".into() }
+fn default_hex_thinking() -> String { "#af91eb".into() }
+fn default_hex_user_bg() -> String { "#111a26".into() }
+
+/// Custom UI panel/modal declaration in `extension.toml` (`[[panels]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionPanelSpec {
+    /// Unique panel identifier (opened via `/ext panel <id>`).
+    pub id: String,
+    /// Modal header title.
+    pub title: String,
+    /// Optional description shown in listings.
+    #[serde(default)]
+    pub description: String,
+    /// Shell command executed to generate Markdown/text content for the panel.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Optional WASM module executed to generate panel content.
+    #[serde(default)]
+    pub wasm_module: Option<String>,
+    /// Optional WASM exported function (defaults to `"run"`).
+    #[serde(default)]
+    pub wasm_export: Option<String>,
+}
+
+/// Custom TUI slash command declared in `extension.toml` (`[[commands]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionCommandSpec {
+    /// Slash command name (with or without leading `/`, e.g. `/deploy`).
+    pub name: String,
+    /// Short description shown in autocomplete and Command Palette.
+    #[serde(default)]
+    pub description: String,
+    /// Shell command to execute when invoked.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Optional WASM module to execute when invoked.
+    #[serde(default)]
+    pub wasm_module: Option<String>,
+    /// Optional WASM exported function (defaults to `"run"`).
+    #[serde(default)]
+    pub wasm_export: Option<String>,
+    /// Optional extension panel ID to open when invoked.
+    #[serde(default)]
+    pub open_panel: Option<String>,
+    /// How command output is displayed: `"note"` (default), `"toast"`, `"panel"`, or `"prompt"`.
+    #[serde(default = "default_output_mode")]
+    pub output_mode: String,
+}
+
+fn default_output_mode() -> String { "note".into() }
+
+/// Custom UI widget placed into a TUI layout slot (`[[widgets]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionWidgetSpec {
+    /// Unique widget identifier.
+    pub id: String,
+    /// Target UI slot: `"header"`, `"sidebar"`, `"welcome"`, `"footer"`, or `"status_bar"`.
+    pub slot: String,
+    /// Optional heading label.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Static template text supporting `{provider}`, `{model}`, `{branch}`, `{tokens}`, `{workdir}`, `{theme}`, `{lang}`.
+    #[serde(default)]
+    pub text: String,
+    /// Optional shell command producing dynamic widget text.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Optional WASM module producing dynamic widget text.
+    #[serde(default)]
+    pub wasm_module: Option<String>,
+    /// Optional WASM exported function (defaults to `"run"`).
+    #[serde(default)]
+    pub wasm_export: Option<String>,
+    /// Optional hex accent color (`#RRGGBB`).
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Relative sort order within the slot.
+    #[serde(default)]
+    pub order: i32,
+}
+
+/// Custom touch-bar button declared in `extension.toml` (`[[touch_buttons]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionTouchButtonSpec {
+    /// Short button label (e.g. `[Build]`).
+    pub label: String,
+    /// Slash command executed on click/tap (e.g. `/ext panel dash`).
+    pub command: String,
+    /// Optional hex accent color (`#RRGGBB`).
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// Custom global keybinding declared in `extension.toml` (`[[keybindings]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionKeybindingSpec {
+    /// Key chord string (e.g. `Ctrl+B`, `Alt+D`, `F5`).
+    pub key: String,
+    /// Slash command executed when pressed.
+    pub command: String,
+    /// Description shown in `/help`.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Global TUI chrome, layout, and native modal customization (`[ui]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionUiConfigSpec {
+    /// Override brand title in header & welcome screen.
+    #[serde(default)]
+    pub brand_title: Option<String>,
+    /// Override hint line on the welcome screen.
+    #[serde(default)]
+    pub welcome_subtitle: Option<String>,
+    /// Override prompt input placeholder text.
+    #[serde(default)]
+    pub input_placeholder: Option<String>,
+    /// Override idle `"READY"` status label in header.
+    #[serde(default)]
+    pub status_ready: Option<String>,
+    /// Header position: `"top"`, `"bottom"`, or `"hidden"`.
+    #[serde(default)]
+    pub header_position: Option<String>,
+    /// Inspector sidebar position: `"right"` or `"left"`.
+    #[serde(default)]
+    pub sidebar_position: Option<String>,
+    /// Prompt input bar position: `"bottom"` or `"top"`.
+    #[serde(default)]
+    pub input_position: Option<String>,
+    /// Hide the default welcome block so extension `welcome` widgets own the screen.
+    #[serde(default)]
+    pub hide_default_welcome: bool,
+    /// Override titles of native modals keyed by modal name (`help`, `palette`, `provider`, `model`, `theme`, `agent`, `agents`, `diff`, `tree`, `tools_ext`, `login`, `doctor`, `pins`, `templates`, `copy`, `ask`, `plan`, `approval`, `confirm`, `ext_panel`).
+    #[serde(default)]
+    pub modal_title_overrides: HashMap<String, String>,
+    /// Optional status/footer banner injected into native modals.
+    #[serde(default)]
+    pub modal_footer_banner: Option<String>,
 }
 
 /// Loaded extension record paired with its manifest and filesystem root.
@@ -208,6 +430,130 @@ impl ExtensionManager {
             }
         }
         providers
+    }
+
+    /// Returns the filesystem root directory of a loaded extension.
+    pub fn root_dir(&self, name: &str) -> Option<PathBuf> {
+        self.extensions.get(name).map(|e| e.root_dir.clone())
+    }
+
+    /// Returns all theme specifications from extensions in the `Trusted` state.
+    /// Supports both inline `[[themes]]` entries and legacy `theme = "file.toml"` paths.
+    pub fn trusted_themes(&self) -> Vec<(String, ExtensionThemeSpec)> {
+        let mut themes = Vec::new();
+        for (ext, state) in self.list() {
+            if state != ExtensionTrustState::Trusted {
+                continue;
+            }
+            for spec in &ext.manifest.themes {
+                themes.push((ext.manifest.name.clone(), spec.clone()));
+            }
+            if let Some(ref rel) = ext.manifest.theme {
+                if rel.ends_with(".toml") && !rel.contains("..") {
+                    let path = ext.root_dir.join(rel);
+                    if let Ok(raw) = std::fs::read_to_string(&path) {
+                        if let Ok(spec) = toml::from_str::<ExtensionThemeSpec>(&raw) {
+                            themes.push((ext.manifest.name.clone(), spec));
+                        }
+                    }
+                }
+            }
+        }
+        themes
+    }
+
+    /// Returns all panel specifications from extensions in the `Trusted` state.
+    pub fn trusted_panels(&self) -> Vec<(String, ExtensionPanelSpec)> {
+        let mut panels = Vec::new();
+        for (ext, state) in self.list() {
+            if state == ExtensionTrustState::Trusted {
+                for spec in &ext.manifest.panels {
+                    panels.push((ext.manifest.name.clone(), spec.clone()));
+                }
+            }
+        }
+        panels
+    }
+
+    /// Returns all custom slash commands from extensions in the `Trusted` state.
+    pub fn trusted_commands(&self) -> Vec<(String, ExtensionCommandSpec)> {
+        let mut cmds = Vec::new();
+        for (ext, state) in self.list() {
+            if state == ExtensionTrustState::Trusted {
+                for spec in &ext.manifest.commands {
+                    cmds.push((ext.manifest.name.clone(), spec.clone()));
+                }
+            }
+        }
+        cmds
+    }
+
+    /// Returns all UI widgets from extensions in the `Trusted` state sorted by `order`.
+    pub fn trusted_widgets(&self) -> Vec<(String, ExtensionWidgetSpec)> {
+        let mut widgets = Vec::new();
+        for (ext, state) in self.list() {
+            if state == ExtensionTrustState::Trusted {
+                for spec in &ext.manifest.widgets {
+                    widgets.push((ext.manifest.name.clone(), spec.clone()));
+                }
+            }
+        }
+        widgets.sort_by_key(|(_, w)| w.order);
+        widgets
+    }
+
+    /// Returns all touch-bar buttons from extensions in the `Trusted` state.
+    pub fn trusted_touch_buttons(&self) -> Vec<(String, ExtensionTouchButtonSpec)> {
+        let mut btns = Vec::new();
+        for (ext, state) in self.list() {
+            if state == ExtensionTrustState::Trusted {
+                for spec in &ext.manifest.touch_buttons {
+                    btns.push((ext.manifest.name.clone(), spec.clone()));
+                }
+            }
+        }
+        btns
+    }
+
+    /// Returns all global keybindings from extensions in the `Trusted` state.
+    pub fn trusted_keybindings(&self) -> Vec<(String, ExtensionKeybindingSpec)> {
+        let mut keys = Vec::new();
+        for (ext, state) in self.list() {
+            if state == ExtensionTrustState::Trusted {
+                for spec in &ext.manifest.keybindings {
+                    keys.push((ext.manifest.name.clone(), spec.clone()));
+                }
+            }
+        }
+        keys
+    }
+
+    /// Merges `[ui]` chrome/layout/modal overrides across all `Trusted` extensions.
+    pub fn merged_ui_config(&self) -> ExtensionUiConfigSpec {
+        let mut out = ExtensionUiConfigSpec::default();
+        for (ext, state) in self.list() {
+            if state != ExtensionTrustState::Trusted {
+                continue;
+            }
+            let Some(ref ui) = ext.manifest.ui else {
+                continue;
+            };
+            if ui.brand_title.is_some() { out.brand_title = ui.brand_title.clone(); }
+            if ui.welcome_subtitle.is_some() { out.welcome_subtitle = ui.welcome_subtitle.clone(); }
+            if ui.input_placeholder.is_some() { out.input_placeholder = ui.input_placeholder.clone(); }
+            if ui.status_ready.is_some() { out.status_ready = ui.status_ready.clone(); }
+            if ui.header_position.is_some() { out.header_position = ui.header_position.clone(); }
+            if ui.sidebar_position.is_some() { out.sidebar_position = ui.sidebar_position.clone(); }
+            if ui.input_position.is_some() { out.input_position = ui.input_position.clone(); }
+            if ui.hide_default_welcome { out.hide_default_welcome = true; }
+            for (k, v) in &ui.modal_title_overrides {
+                out.modal_title_overrides.insert(k.to_ascii_lowercase(), v.clone());
+            }
+            if ui.modal_footer_banner.is_some() {
+                out.modal_footer_banner = ui.modal_footer_banner.clone();
+            }
+        }
+        out
     }
 
     /// Returns the immutable trust lifecycle audit log.

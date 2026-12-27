@@ -17,6 +17,7 @@ anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true
 jin-core.workspace = true
+jin-ext.workspace = true
 jin-subagent.workspace = true
 
 [dev-dependencies]

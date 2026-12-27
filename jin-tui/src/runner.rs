@@ -505,6 +505,7 @@ pub async fn run_tui_with_options(
         system_prompt_suffix,
     };
     ctx.refresh_catalogs(&mut state);
+    reload_extension_ui_state(&mut state).await;
     ctx.refresh_tool_rows(&mut state).await;
     ctx.refresh_git(&mut state, false);
     refresh_session_tree_cache(&mut state, &ctx);
@@ -834,6 +835,10 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                 state.diff_scroll = state.diff_scroll.saturating_add(3);
                 state.dirty = true;
             }
+            ActiveModal::ExtensionPanel => {
+                state.ext_panel_scroll = state.ext_panel_scroll.saturating_add(3);
+                state.dirty = true;
+            }
             ActiveModal::Tree => {
                 if state.tree_selected + 1 < state.session_tree.len() {
                     state.tree_selected += 1;
@@ -986,10 +991,21 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                         state.dirty = true;
                     }
                     TouchAction::Theme => {
+                        state.custom_theme_palette = None;
+                        state.custom_theme_name = None;
                         update(state, AppEvent::CycleTheme);
                         ctx.persist_ui_prefs(state);
                     }
                     TouchAction::Latest => update(state, AppEvent::JumpLatest),
+                    TouchAction::Custom(idx) => {
+                        if let Some(cmd) = state.ext_touch_buttons.get(idx).map(|b| b.command.clone()) {
+                            if cmd.starts_with('/') {
+                                handle_slash_command(state, &cmd, ctx).await;
+                            } else {
+                                run_direct_shell_command(state, &cmd).await;
+                            }
+                        }
+                    }
                 }
                 return;
             }
@@ -1322,6 +1338,20 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
     if Keybindings::matches(&kb.density, key) {
         update(state, AppEvent::ToggleDensity);
         ctx.persist_ui_prefs(state);
+        return;
+    }
+
+    let custom_ext_cmd = state
+        .ext_keybindings
+        .iter()
+        .find(|ek| Keybindings::matches(&ek.key, key))
+        .map(|ek| ek.command.clone());
+    if let Some(cmd) = custom_ext_cmd {
+        if cmd.starts_with('/') {
+            handle_slash_command(state, &cmd, ctx).await;
+        } else {
+            run_direct_shell_command(state, &cmd).await;
+        }
         return;
     }
 
@@ -2264,6 +2294,8 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 if !list.is_empty() {
                     let idx = s.modal_selected.min(list.len() - 1);
                     s.modal_selected = idx;
+                    s.custom_theme_palette = None;
+                    s.custom_theme_name = None;
                     s.theme = list[idx];
                 }
                 s.dirty = true;
@@ -2549,6 +2581,29 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 _ => {}
             }
         }
+        ActiveModal::ExtensionPanel => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = ActiveModal::None;
+                state.dirty = true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.ext_panel_scroll = state.ext_panel_scroll.saturating_sub(1);
+                state.dirty = true;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.ext_panel_scroll = state.ext_panel_scroll.saturating_add(1);
+                state.dirty = true;
+            }
+            KeyCode::PageUp => {
+                state.ext_panel_scroll = state.ext_panel_scroll.saturating_sub(10);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                state.ext_panel_scroll = state.ext_panel_scroll.saturating_add(10);
+                state.dirty = true;
+            }
+            _ => {}
+        },
         ActiveModal::ToolsExt => match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 state.modal = ActiveModal::None;
@@ -2635,6 +2690,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                         match set_extension_trust_state(&ext.name, next) {
                             Ok(()) => {
                                 state.extension_rows = load_extension_rows();
+                                reload_extension_ui_state(state).await;
                                 state.push_toast(format!("Extension '{}' -> {next}", ext.name), false);
                             }
                             Err(e) => state.push_toast(e, true),
@@ -2646,6 +2702,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 if let Some(ext) = state.extension_rows.get(state.modal_selected).cloned() {
                     if let Ok(()) = set_extension_trust_state(&ext.name, "killed") {
                         state.extension_rows = load_extension_rows();
+                        reload_extension_ui_state(state).await;
                         state.push_toast(format!("Killed extension '{}'", ext.name), false);
                     }
                 }
@@ -4089,11 +4146,44 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             }
         }
         "/ext" => {
-            state.extension_rows = load_extension_rows();
-            state.tools_ext_tab = 1;
-            state.modal_selected = 0;
-            state.modal = ActiveModal::ToolsExt;
-            state.dirty = true;
+            if arg.eq_ignore_ascii_case("refresh") || arg.eq_ignore_ascii_case("reload") {
+                state.extension_rows = load_extension_rows();
+                reload_extension_ui_state(state).await;
+                state.push_toast(
+                    format!(
+                        "Extensions reloaded ({} cmd, {} widget, {} theme)",
+                        state.ext_commands.len(),
+                        state.ext_widgets.len(),
+                        state.ext_theme_names.len()
+                    ),
+                    false,
+                );
+            } else if let Some(panel_id) = arg.strip_prefix("panel ").map(str::trim) {
+                let mgr = load_trusted_ext_manager();
+                match jin_ext::run_trusted_extension_panel(
+                    mgr,
+                    panel_id,
+                    "{}",
+                    state.session.workdir(),
+                )
+                .await
+                {
+                    Ok((title, body)) => {
+                        state.ext_panel_title = title;
+                        state.ext_panel_body = body;
+                        state.ext_panel_scroll = 0;
+                        state.modal = ActiveModal::ExtensionPanel;
+                    }
+                    Err(e) => state.push_toast(format!("Extension panel error: {e}"), true),
+                }
+                state.dirty = true;
+            } else {
+                state.extension_rows = load_extension_rows();
+                state.tools_ext_tab = 1;
+                state.modal_selected = 0;
+                state.modal = ActiveModal::ToolsExt;
+                state.dirty = true;
+            }
         }
         "/mcp" => {
             state.mcp_rows = load_mcp_summaries();
@@ -4114,12 +4204,22 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
         }
         "/theme" => {
             if arg.is_empty() {
+                state.custom_theme_palette = None;
+                state.custom_theme_name = None;
                 state.open_theme_picker();
             } else if let Some(kind) = ThemeKind::from_name(arg) {
                 state.theme = kind;
+                state.custom_theme_palette = None;
+                state.custom_theme_name = None;
                 state.theme_before_preview = None;
                 ctx.persist_ui_prefs(state);
                 state.push_toast(format!("Theme: {}", kind.as_str()), false);
+            } else if let Some(ext_theme) = load_trusted_ext_theme(arg, state.transparent_bg, state.term_caps.truecolor) {
+                state.custom_theme_palette = Some(ext_theme);
+                state.custom_theme_name = Some(arg.to_string());
+                state.theme_before_preview = None;
+                state.push_toast(format!("Extension theme: {arg}"), false);
+                state.dirty = true;
             } else {
                 state.push_toast(
                     format!("Unknown theme '{arg}'. Opening /theme picker..."),
@@ -4863,7 +4963,17 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             }
         }
         other => {
-            state.push_toast(format!("Unknown command: {other}"), true);
+            let norm = other.trim();
+            let matched = state
+                .ext_commands
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(norm))
+                .cloned();
+            if let Some(ext_cmd) = matched {
+                execute_extension_slash_command(state, &ext_cmd, arg, ctx).await;
+            } else {
+                state.push_toast(format!("Unknown command: {other}"), true);
+            }
         }
     }
 }
@@ -5304,4 +5414,253 @@ fn run_external_editor_for_prompt<B: ratatui::backend::Backend + io::Write>(
     let _ = std::fs::remove_file(&tmp_path);
     state.dirty = true;
 }
+
+fn load_trusted_ext_manager() -> Arc<std::sync::RwLock<jin_ext::ExtensionManager>> {
+    let mut mgr = jin_ext::ExtensionManager::new();
+    let _ = mgr.discover_dir(&JinConfig::default_extensions_dir());
+    let trust_path = JinConfig::default_home_dir().join("extensions_trust.toml");
+    if let Ok(store) = jin_ext::ExtensionTrustStore::load_from(&trust_path) {
+        store.apply_to(&mut mgr);
+    }
+    Arc::new(std::sync::RwLock::new(mgr))
+}
+
+fn load_trusted_ext_theme(name: &str, transparent_bg: bool, truecolor: bool) -> Option<crate::themes::ThemePalette> {
+    let mgr = load_trusted_ext_manager();
+    let guard = mgr.read().ok()?;
+    let target = name.trim().to_ascii_lowercase();
+    let (_, spec) = guard
+        .trusted_themes()
+        .into_iter()
+        .find(|(_, t)| t.name.to_ascii_lowercase() == target)?;
+    Some(crate::themes::ThemePalette::from_hex_colors(
+        &spec.bg,
+        &spec.panel_bg,
+        &spec.border,
+        &spec.border_focused,
+        &spec.accent,
+        &spec.accent_alt,
+        &spec.fg,
+        &spec.muted,
+        &spec.tool_ok,
+        &spec.tool_err,
+        &spec.thinking,
+        &spec.user_bg,
+        transparent_bg,
+        truecolor,
+    ))
+}
+
+async fn reload_extension_ui_state(state: &mut AppState) {
+    let mgr = load_trusted_ext_manager();
+    let (ui_cfg, cmds, widgets, touch_btns, keybindings, themes) = {
+        let Ok(guard) = mgr.read() else {
+            return;
+        };
+        (
+            guard.merged_ui_config(),
+            guard.trusted_commands(),
+            guard.trusted_widgets(),
+            guard.trusted_touch_buttons(),
+            guard.trusted_keybindings(),
+            guard.trusted_themes(),
+        )
+    };
+
+    state.ext_ui = crate::state::ExtUiOverrides {
+        brand_title: ui_cfg.brand_title,
+        welcome_subtitle: ui_cfg.welcome_subtitle,
+        input_placeholder: ui_cfg.input_placeholder,
+        status_ready: ui_cfg.status_ready,
+        header_position: ui_cfg.header_position.unwrap_or_else(|| "top".into()),
+        sidebar_position: ui_cfg.sidebar_position.unwrap_or_else(|| "right".into()),
+        input_position: ui_cfg.input_position.unwrap_or_else(|| "bottom".into()),
+        hide_default_welcome: ui_cfg.hide_default_welcome,
+        modal_title_overrides: ui_cfg.modal_title_overrides,
+        modal_footer_banner: ui_cfg.modal_footer_banner,
+    };
+
+    state.ext_commands = cmds
+        .into_iter()
+        .map(|(ext_name, c)| {
+            let trimmed = c.name.trim();
+            let norm = if trimmed.starts_with('/') {
+                trimmed.to_string()
+            } else {
+                format!("/{trimmed}")
+            };
+            crate::state::ExtCommandItem {
+                ext_name,
+                name: norm,
+                description: c.description,
+                command: c.command,
+                wasm_module: c.wasm_module,
+                wasm_export: c.wasm_export,
+                open_panel: c.open_panel,
+                output_mode: c.output_mode,
+            }
+        })
+        .collect();
+
+    state.ext_touch_buttons = touch_btns
+        .into_iter()
+        .map(|(_, b)| crate::state::ExtTouchButtonItem {
+            label: b.label,
+            command: b.command,
+            color_hex: b.color,
+        })
+        .collect();
+
+    state.ext_keybindings = keybindings
+        .into_iter()
+        .map(|(_, k)| crate::state::ExtKeybindingItem {
+            key: k.key,
+            command: k.command,
+            description: k.description,
+        })
+        .collect();
+
+    state.ext_theme_names = themes.into_iter().map(|(_, t)| t.name).collect();
+    if let Some(ref active_custom) = state.custom_theme_name {
+        if !state.ext_theme_names.iter().any(|n| n.eq_ignore_ascii_case(active_custom)) {
+            state.custom_theme_palette = None;
+            state.custom_theme_name = None;
+        }
+    }
+
+    let wd = state.session.workdir().to_path_buf();
+    let args_json = serde_json::json!({
+        "provider": state.provider,
+        "model": state.model,
+        "workdir": wd.display().to_string(),
+    })
+    .to_string();
+
+    let mut evaluated_widgets = Vec::with_capacity(widgets.len());
+    for (ext_name, w) in widgets {
+        let template = if w.command.is_some() || w.wasm_module.is_some() {
+            match jin_ext::run_trusted_extension_command(
+                Arc::clone(&mgr),
+                &ext_name,
+                w.command.as_deref(),
+                w.wasm_module.as_deref(),
+                w.wasm_export.as_deref(),
+                &args_json,
+                &wd,
+            )
+            .await
+            {
+                Ok(out) if !out.trim().is_empty() => out,
+                _ => w.text.clone(),
+            }
+        } else {
+            w.text.clone()
+        };
+        evaluated_widgets.push(crate::state::ExtWidgetItem {
+            ext_name,
+            id: w.id,
+            slot: w.slot,
+            title: w.title,
+            template,
+            color_hex: w.color,
+            order: w.order,
+        });
+    }
+    state.ext_widgets = evaluated_widgets;
+    state.dirty = true;
+}
+
+async fn execute_extension_slash_command(
+    state: &mut AppState,
+    spec: &crate::state::ExtCommandItem,
+    arg: &str,
+    ctx: &mut RuntimeCtx,
+) {
+    let mgr = load_trusted_ext_manager();
+    if let Some(ref panel_id) = spec.open_panel {
+        let args_json = serde_json::json!({ "args": arg }).to_string();
+        match jin_ext::run_trusted_extension_panel(
+            mgr,
+            panel_id,
+            &args_json,
+            state.session.workdir(),
+        )
+        .await
+        {
+            Ok((title, body)) => {
+                state.ext_panel_title = title;
+                state.ext_panel_body = body;
+                state.ext_panel_scroll = 0;
+                state.modal = ActiveModal::ExtensionPanel;
+                state.dirty = true;
+            }
+            Err(e) => state.push_toast(format!("Extension panel error: {e}"), true),
+        }
+        return;
+    }
+
+    let args_json = serde_json::json!({
+        "args": arg,
+        "provider": state.provider,
+        "model": state.model,
+        "workdir": state.session.workdir().display().to_string(),
+    })
+    .to_string();
+
+    match jin_ext::run_trusted_extension_command(
+        mgr,
+        &spec.ext_name,
+        spec.command.as_deref(),
+        spec.wasm_module.as_deref(),
+        spec.wasm_export.as_deref(),
+        &args_json,
+        state.session.workdir(),
+    )
+    .await
+    {
+        Ok(out) => match spec.output_mode.trim().to_ascii_lowercase().as_str() {
+            "toast" => {
+                let msg = if out.trim().is_empty() {
+                    format!("Ran {}", spec.name)
+                } else {
+                    out.lines().next().unwrap_or("").to_string()
+                };
+                state.push_toast(msg, false);
+            }
+            "panel" => {
+                state.ext_panel_title = spec.name.clone();
+                state.ext_panel_body = out;
+                state.ext_panel_scroll = 0;
+                state.modal = ActiveModal::ExtensionPanel;
+                state.dirty = true;
+            }
+            "prompt" => {
+                let cleaned = out.trim().to_string();
+                if cleaned.is_empty() {
+                    state.push_toast(format!("{} returned empty prompt", spec.name), true);
+                } else if state.is_busy {
+                    state.prompt_queue.push_back(cleaned);
+                    state.push_toast(format!("Queued prompt from {}", spec.name), false);
+                } else {
+                    ctx.start_prompt(state, cleaned);
+                }
+            }
+            _ => {
+                let text = if out.trim().is_empty() {
+                    format!("Extension command {} completed.", spec.name)
+                } else {
+                    out
+                };
+                state.session.add_system_message(&text);
+                state.scroll_from_bottom = 0;
+                state.unseen_while_scrolled = 0;
+                state.recompute_search_matches();
+                state.dirty = true;
+            }
+        },
+        Err(e) => state.push_toast(format!("{} error: {e}", spec.name), true),
+    }
+}
+
+
 

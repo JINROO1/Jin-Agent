@@ -1,38 +1,52 @@
-# Diseño de la TUI Neo-Terminal Minimalista (`jin-tui`)
+# Neo-Terminal TUI Design (`jin-tui`)
 
-`jin-tui` implementa una interfaz de terminal basada en la arquitectura Elm sobre `ratatui 0.29` y `crossterm 0.28`, con hilo dedicado de entrada, canales `tokio::sync::mpsc`, **dirty-flag rendering** (ahorro de batería y CPU en Termux/móvil) y `TerminalGuard` RAII que restaura *raw mode*, pantalla alternativa, captura de ratón y *bracketed paste*.
+`jin-tui` implements an Elm-architecture terminal UI built on `ratatui 0.29` and `crossterm 0.28`, featuring a dedicated input thread, `tokio::sync::mpsc` event channels, **dirty-flag rendering** (low CPU/battery usage on Termux/mobile), and an RAII `TerminalGuard` that restores raw mode, alternate screen, mouse capture, and bracketed paste cleanly on exit.
 
-## Arquitectura de módulos
+## Module Architecture
 
-- `themes.rs` — **29 temas** (`neo-terminal`, `dark`, `light`, `high-contrast`, `neon`, `tokyo-night`, `catppuccin`, `gruvbox`, `dracula`, `nord`, `solarized-dark`, `solarized-light`, `monokai-pro`, `one-dark`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest`, `ayu-dark`, `synthwave-84`, `oxocarbon`, `github-dark` y 7 paletas **AMOLED `#000000`**), fondo transparente (`Color::Reset`), contraste corregido para búsquedas (`highlight_fg`) y fallback automático a **256 colores**.
-- `keybindings.rs` — parser y matcher real de atajos configurables desde `~/.jin/agent/keybindings.toml`.
-- `i18n.rs` — textos de la interfaz en **español (`es`)** e **inglés (`en`)**.
-- `input_buf.rs` — editor multilínea seguro con UTF-8 (`Left`/`Right`/`Home`/`End`/`Ctrl+A`/`Ctrl+E`/`Ctrl+W`/`Ctrl+U`, `Shift+Enter`/`Alt+Enter`, autocompletado `@archivo`).
-- `highlight.rs` — Markdown enriquecido (encabezados, negritas, cursivas, código inline, citas, reglas horizontales), resaltado por lenguaje (Rust, Python, JS/TS, Bash, JSON, TOML/YAML), líneas de código en bloques largos y *diffs* verde/rojo.
-- `helpers.rs` — adjuntos, parser de `todo` y `submit_plan`, plantillas, historial persistente, límites de contexto reales por modelo, estimación de coste en USD, snapshot de Git, diagnóstico `/doctor`, sugerencias `@archivo`, extensiones/MCP y detección de comandos riesgosos.
-- `state.rs` — `AppState`, **22 modales** (`ActiveModal`, incluyendo `AddProvider`, `AgentProfiles` y `AgentEditor`), `AddProviderFormState`, `AgentEditorState` (reutilizando `InputBuffer` para el recuadro multilínea de prompts), estado de descubrimiento de modelos por proveedor, cola de prompts, `unseen_while_scrolled`, métricas `tok/s`, *pins* y reducer puro `update()`.
-- `ui.rs` — renderizado adaptable (`>= 90` cols con *Inspector* lateral configurable, `60..89` cols sin sidebar, `< 60` cols modo compacto Termux vertical), barra táctil opcional (`[Menu]`/`[Stop]`, `[Tools]`, `[Copy]`, `[Theme]`, `[v]`), badges de API key / `[custom]` en `/provider`, vista de árbol y previsualización en `AgentProfiles`, recuadro multilínea con cursor y scroll en `AgentEditor`, y cálculo exacto `compute_transcript_max_scroll()`.
-- `runner.rs` — loop asíncrono con cancelación por `Esc`, doble `Ctrl+C` para salir, `TuiAskHandler` interactivo, desbloqueo de proveedores preconfigurados con descubrimiento `/models` en segundo plano (`ProviderModelsResult`), persistencia en caliente de `config.toml` (`[[custom_providers]]`, `active_agent`, `[[custom_agents]]`), rollback real de archivos en `/undo`, acciones `k`/`s`/`c` en `/agents`, `Ctrl+V`/`Ctrl+Y`/`Ctrl+S`/`Ctrl+X`/`Ctrl+Z` en el editor de prompts y todos los comandos `/`.
+- `themes.rs` — **29 built-in themes** (`neo-terminal`, `dark`, `light`, `high-contrast`, `neon`, `tokyo-night`, `catppuccin`, `gruvbox`, `dracula`, `nord`, `solarized-dark`, `solarized-light`, `monokai-pro`, `one-dark`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest`, `ayu-dark`, `synthwave-84`, `oxocarbon`, `github-dark`, and **7 pure `#000000` AMOLED palettes**), **plus custom `[[themes]]` overrides contributed by trusted extensions**, transparent background mode (`Color::Reset`), contrast-safe search highlights, and 256-color fallback.
+- `keybindings.rs` — Configurable shortcut parser/matcher loaded from `~/.jin/agent/keybindings.toml`.
+- `i18n.rs` — Complete live localization in **English (`en`, default)** and **Spanish (`es`)** via `/lang en | es`, covering the header, welcome screen, Inspector sidebar, suggestions, touch bar, and all **23 modals**.
+- `input_buf.rs` — UTF-8 safe multiline editor (`Left`/`Right`/`Home`/`End`/`Ctrl+A`/`Ctrl+E`/`Ctrl+W`/`Ctrl+U`, `Shift+Enter`/`Alt+Enter`, `@file` autocomplete, copy/paste, and selection).
+- `highlight.rs` — Rich Markdown rendering, syntax highlighting (Rust, Python, JS/TS, Bash, JSON, TOML/YAML), line numbers for long code blocks, and colored unified diffs.
+- `helpers.rs` — Attachments, `todo`/`submit_plan` parsers, templates, persistent history, model context limits, USD cost estimates, Git snapshots, `/doctor` checks, extensions/MCP loaders, and risk detection.
+- `state.rs` — Central `AppState`, `ActiveModal` (23 modals including `ExtensionPanel`), `AgentEditorState`, `AddProviderFormState`, slash command catalog (**57 built-in commands + dynamic extension `[[commands]]`**), extension UI overrides (`ExtUiOverrides`, `ExtWidgetItem`, `ExtCommandItem`, `ExtTouchButtonItem`, `ExtKeybindingItem`), and theme/provider/model filters.
+- `ui.rs` — Stateless rendering layer with wide, narrow, and compact (`< 60` cols) Termux layouts, **dynamic `VSlot` arrangement** (`header_position`, `sidebar_position`, `input_position`), extension `[[widgets]]` rendering in `header`/`sidebar`/`welcome`/`footer`/`status_bar`, custom `[[touch_buttons]]`, and `modal_popup_block()` applying `modal_title_overrides` and `modal_footer_banner` across all **23 native modals**.
+- `runner.rs` — Event loop, mouse handling, async streaming bridge, `/provider` + `/login` + live `/models`, `/agent` multiline editor, `/ext` + `/ext refresh` + `/ext panel <id>`, live trust/kill-switch UI hot-reload, extension `[[commands]]` output routing (`note|toast|panel|prompt`), global `[[keybindings]]`, and `/theme` live preview.
 
-## Comandos Slash principales
+## Extension-Driven UI Customization Architecture
 
-`/help`, `/theme`, `/model`, `/provider [add]`, `/login`, `/tree`, `/rename`, `/compact`, `/search`, `/latest`, `/focus`, `/sidebar`, `/tools [manage]`, `/thinking`, `/lang [en|es]`, `/copy`, `/retry`, `/undo`, `/export [md|json]`, `/diff`, `/templates`, `/agent [new|sub <id>|use <id|default>|list]`, `/agents`, `/ext`, `/mcp`, `/attach <ruta>`, `/pin`, `/pins`, `/doctor`, `/bansos`, `/density`, `/bell`, `/touchbar`, `/transparent`, `/ascii`, `/clear`, `/quit`.
+Trusted extensions (`ExtensionTrustState::Trusted` via `jin-ext`) can customize every visible element of `jin-tui` cleanly without forking the binary:
 
-## Atajos configurables (`~/.jin/agent/keybindings.toml`)
+- **Layout Rearrangement (`compute_main_layout` & `compute_touch_regions`)**: `[ui]` supports `header_position` (`top|bottom|hidden`), `sidebar_position` (`right|left`), `input_position` (`bottom|top`), and `hide_default_welcome`. Mouse hit-testing derives directly from the same layout calculation so sidebar, transcript, and touch-bar clicks remain exact in any arrangement.
+- **Chrome & Text Overrides**: `[ui]` lets trusted extensions customize `brand_title`, `welcome_subtitle`, `input_placeholder`, and idle `status_ready`.
+- **Template & Command Widgets (`[[widgets]]`)**: Render custom styled text or command/WASM output inside `header`, `sidebar`, `welcome`, and `footer`/`status_bar` slots with live `{provider}`, `{model}`, `{branch}`, `{tokens}`, `{workdir}`, `{theme}`, and `{lang}` interpolation.
+- **Commands, Touch Bar & Global Keys**: `[[commands]]` integrates into `/` autocomplete, Command Palette, and `/help`; `[[touch_buttons]]` injects custom hex-colored buttons into the touch bar (`TouchAction::Custom(usize)`); `[[keybindings]]` binds global key chords and auto-registers them in `/help`.
+- **All 23 Native Modals**: `modal_popup_block()` maps every `ActiveModal` variant to its canonical `modal_key()` so `[ui.modal_title_overrides]` and `[ui.modal_footer_banner]` customize any native dialog consistently.
+- **Hot-Reload & Kill-Switch**: `/ext refresh` (or toggling trust/kill inside `/ext`) immediately invokes `reload_extension_ui_state()`, stripping killed or untrusted extension overrides at runtime.
 
-```toml
-quit = "ctrl+c"
-cancel = "esc"
-toggle_sidebar = "ctrl+b"
-cycle_theme = "ctrl+t"
-toggle_focus = "ctrl+f"
-toggle_tools = "ctrl+o"
-copy_code = "ctrl+y"
-palette = "ctrl+k"
-reverse_search = "ctrl+r"
-diff = "ctrl+d"
-help = "f1"
-tree = "ctrl+g"
-density = "alt+d"
-jump_latest = "end"
-```
+## All 23 Modals
+
+1. `Help` — Shortcuts and slash-command reference (`Ctrl+?` / `/help`)
+2. `Tree` — Session tree navigator (`/tree`)
+3. `CommandPalette` — Fuzzy command palette (`Ctrl+K` / `Ctrl+P`)
+4. `ReverseSearch` — Reverse prompt history search (`Ctrl+R`)
+5. `ProviderPicker` — Searchable presets + custom + trusted extension providers (`/provider`)
+6. `ModelPicker` — Searchable model picker with live remote `/models` discovery (`/model`)
+7. `ThemePicker` — Live-preview theme picker for 29 built-in, AMOLED, and extension themes (`/theme`)
+8. `Login` — Masked API key entry (`/login`)
+9. `AddProvider` — Custom provider wizard (`Ctrl+N` / `/provider add`)
+10. `Diff` — Unified Git diff viewer (`/diff`)
+11. `Agents` — Active subagent inspector (`/agents`)
+12. `AgentProfiles` — Custom agents & linked subagents manager (`/agent`)
+13. `AgentEditor` — Multiline system prompt editor (`Ctrl+Y`/`Ctrl+V`/`Ctrl+S`)
+14. `ToolsExt` — Tools, Extensions, and MCP manager (`/tools manage`, `/ext`, `/mcp`)
+15. `ExtensionPanel` — Interactive scrollable modal rendered by a trusted extension `[[panels]]` entry (`/ext panel <id>`)
+16. `Templates` — Reusable prompt templates (`/templates`)
+17. `CopyPicker` — Selective code-block / reply copy picker (`/copy`)
+18. `Doctor` — Environment diagnostics (`/doctor`)
+19. `Pins` — Pinned message jump list (`/pins`)
+20. `Ask` — Interactive agent question prompt
+21. `PlanApproval` — Plan review and approval dialog
+22. `Approval` — Sensitive tool/command approval dialog
+23. `Confirm` — General confirmation dialog

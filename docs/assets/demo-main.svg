@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 650" width="1200" height="650" role="img" aria-label="Mockup animado del espacio de trabajo Neo-Terminal de Jin Agent con streaming, subagentes, diffs en color e inspector lateral">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 650" width="1200" height="650" role="img" aria-label="Animated mockup of the Jin Agent Neo-Terminal workspace with live streaming, subagents, colored diffs, and Inspector sidebar">
   <defs>
     <linearGradient id="winBg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#0d131a"/>
@@ -13,7 +13,6 @@
     </clipPath>
     <style>
       .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-      .sans { font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; }
       .cursor { animation: blink 1s steps(1, end) infinite; }
       .statusDot { animation: statusPulse 12s ease-in-out infinite; }
       .step1 { animation: reveal1 12s ease-out infinite; }
@@ -48,11 +47,9 @@
   </defs>
 
   <g clip-path="url(#winClip)">
-    <!-- Outer window frame -->
     <rect x="0" y="0" width="1200" height="650" rx="16" fill="url(#winBg)"/>
     <rect x="1" y="1" width="1198" height="648" rx="16" fill="none" stroke="#2a3848" stroke-width="1.5"/>
 
-    <!-- Window title bar -->
     <rect x="0" y="0" width="1200" height="40" fill="#10161e"/>
     <line x1="0" y1="40" x2="1200" y2="40" stroke="#2a3848" stroke-width="1"/>
     <circle cx="22" cy="20" r="6" fill="#f06666"/>
@@ -60,153 +57,137 @@
     <circle cx="62" cy="20" r="6" fill="#5cd68a"/>
     <text x="600" y="25" text-anchor="middle" class="mono" font-size="12.5" fill="#8ca0b5">jin — /workspace/jin-agent  ·  neo-terminal</text>
     <rect x="1084" y="9" width="98" height="22" rx="6" fill="#132620" stroke="#38d39f" stroke-opacity="0.5"/>
-    <text x="1133" y="24" text-anchor="middle" class="mono" font-size="10.5" fill="#38d39f" font-weight="700">IDIOMA: ES</text>
+    <text x="1133" y="24" text-anchor="middle" class="mono" font-size="10.5" fill="#38d39f" font-weight="700">LANG: EN</text>
 
-    <!-- Jin TUI Top Status Header -->
     <rect x="14" y="52" width="1172" height="36" rx="8" fill="#10161e" stroke="#2a3848" stroke-width="1"/>
     <text x="28" y="75" class="mono" font-size="13.5" font-weight="700" fill="#38d39f">◆ Jin</text>
     <circle class="statusDot" cx="92" cy="70" r="4.5" fill="#38d39f"/>
-    <text x="104" y="75" class="mono" font-size="12" fill="#dce6f0" font-weight="700">EN VIVO</text>
-    <text x="174" y="75" class="mono" font-size="12" fill="#46596d">│</text>
-    <text x="192" y="75" class="mono" font-size="12" fill="#56b6f5">anthropic</text>
-    <text x="262" y="75" class="mono" font-size="12" fill="#6e8094">/</text>
-    <text x="275" y="75" class="mono" font-size="12" fill="#dce6f0">claude-sonnet-4</text>
-    <text x="404" y="75" class="mono" font-size="12" fill="#46596d">│</text>
-    <text x="422" y="75" class="mono" font-size="12" fill="#f0c24b">★ architect</text>
-    <text x="520" y="75" class="mono" font-size="12" fill="#46596d">│</text>
-    <text x="538" y="75" class="mono" font-size="12" fill="#9fb2c5">ctx 18.4k / 200k</text>
-    <text x="1166" y="75" text-anchor="end" class="mono" font-size="11.5" fill="#38d39f">92 tok/s · streaming SSE</text>
+    <text x="104" y="75" class="mono" font-size="12" fill="#dce6f0" font-weight="700">LIVE</text>
+    <text x="148" y="75" class="mono" font-size="12" fill="#46596d">│</text>
+    <text x="166" y="75" class="mono" font-size="12" fill="#56b6f5">anthropic</text>
+    <text x="236" y="75" class="mono" font-size="12" fill="#6e8094">/</text>
+    <text x="249" y="75" class="mono" font-size="12" fill="#dce6f0">claude-sonnet-4</text>
+    <text x="378" y="75" class="mono" font-size="12" fill="#46596d">│</text>
+    <text x="396" y="75" class="mono" font-size="12" fill="#f0c24b">★ architect</text>
+    <text x="494" y="75" class="mono" font-size="12" fill="#46596d">│</text>
+    <text x="512" y="75" class="mono" font-size="12" fill="#9fb2c5">ctx 18.4k / 200k</text>
+    <text x="1166" y="75" text-anchor="end" class="mono" font-size="11.5" fill="#38d39f">92 tok/s · SSE streaming</text>
 
-    <!-- Main Transcript Panel -->
     <rect x="14" y="100" width="844" height="466" rx="10" fill="#0b0f14" stroke="#2a3848" stroke-width="1"/>
-    <text x="30" y="122" class="mono" font-size="10.5" fill="#5e7286" letter-spacing="0.8">SESIÓN ACTIVA · TRANSCRIPCIÓN EN TIEMPO REAL</text>
+    <text x="30" y="122" class="mono" font-size="10.5" fill="#5e7286" letter-spacing="0.8">ACTIVE SESSION · REAL-TIME TRANSCRIPT</text>
     <line x1="28" y1="130" x2="844" y2="130" stroke="#1b2531" stroke-width="1"/>
 
-    <!-- Step 1: User Prompt -->
     <g class="step1">
       <rect x="28" y="142" width="816" height="54" rx="8" fill="#111a26" stroke="#25364a" stroke-width="1"/>
       <rect x="28" y="142" width="4" height="54" rx="2" fill="#56b6f5"/>
-      <text x="46" y="163" class="mono" font-size="11" font-weight="700" fill="#56b6f5">TÚ</text>
-      <text x="46" y="184" class="mono" font-size="13" fill="#e6eff7">Corrige los warnings de runner.rs, revisa con el subagente reviewer y aplica /lang es</text>
+      <text x="46" y="163" class="mono" font-size="11" font-weight="700" fill="#56b6f5">YOU</text>
+      <text x="46" y="184" class="mono" font-size="13" fill="#e6eff7">Create a sandboxed WASM extension for yourself with a custom theme and panel</text>
     </g>
 
-    <!-- Step 2: Thinking block -->
     <g class="step2">
       <rect x="28" y="208" width="816" height="42" rx="8" fill="#12111d" stroke="#2e2747" stroke-width="1"/>
       <circle class="thinkDot" cx="46" cy="229" r="4" fill="#af91eb"/>
-      <text x="58" y="233" class="mono" font-size="12" fill="#c7b2f5">pensando · inspeccionando firmas en jin-tui/src/runner.rs y coordinando subagente…</text>
+      <text x="58" y="233" class="mono" font-size="12" fill="#c7b2f5">thinking · reading embedded self_docs (EXTENSION_GUIDE.md) before scaffolding…</text>
     </g>
 
-    <!-- Step 3: Tool card 1 (read_file) -->
     <g class="step3">
       <rect x="28" y="262" width="816" height="44" rx="8" fill="#0f171f" stroke="#2a3848" stroke-width="1"/>
       <rect x="40" y="273" width="22" height="22" rx="5" fill="#132b23"/>
       <text x="51" y="288" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#5cd68a">✓</text>
-      <text x="72" y="288" class="mono" font-size="12.5" font-weight="700" fill="#dce6f0">read</text>
-      <text x="116" y="288" class="mono" font-size="12" fill="#7c91a6">jin-tui/src/runner.rs (lines 2925–2998, 4415–4440)</text>
-      <text x="828" y="288" text-anchor="end" class="mono" font-size="11.5" fill="#5cd68a">42 ms</text>
+      <text x="72" y="288" class="mono" font-size="12.5" font-weight="700" fill="#dce6f0">self_docs</text>
+      <text x="158" y="288" class="mono" font-size="12" fill="#7c91a6">read docs/EXTENSION_GUIDE.md (embedded in binary)</text>
+      <text x="828" y="288" text-anchor="end" class="mono" font-size="11.5" fill="#5cd68a">2 ms</text>
     </g>
 
-    <!-- Step 4: Tool card 2 (subagent spawn) -->
     <g class="step4">
       <rect x="28" y="316" width="816" height="52" rx="8" fill="#0f191a" stroke="#2b4c47" stroke-width="1"/>
       <rect x="40" y="330" width="22" height="22" rx="5" fill="#132b23"/>
       <text x="51" y="345" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#38d39f">★</text>
       <text x="72" y="338" class="mono" font-size="12.5" font-weight="700" fill="#38d39f">subagent</text>
-      <text x="148" y="338" class="mono" font-size="12" fill="#dce6f0">reviewer → audita Clone / String &amp; claves i18n</text>
+      <text x="148" y="338" class="mono" font-size="12" fill="#dce6f0">reviewer → verifies manifest schema, WASM fuel &amp; SHA-256</text>
       <rect x="72" y="349" width="210" height="5" rx="2.5" fill="#1d2b36"/>
       <rect class="subBar" x="72" y="349" width="210" height="5" rx="2.5" fill="#38d39f"/>
-      <text x="296" y="356" class="mono" font-size="10.5" fill="#8ca0b5">0 problemas críticos · 2 sugerencias aplicadas</text>
+      <text x="296" y="356" class="mono" font-size="10.5" fill="#8ca0b5">0 critical issues · kill-switch verified</text>
       <text x="828" y="338" text-anchor="end" class="mono" font-size="11.5" fill="#38d39f">OK</text>
     </g>
 
-    <!-- Step 5: Inline Colored Diff -->
     <g class="step5">
       <rect x="28" y="380" width="816" height="114" rx="8" fill="#0e141b" stroke="#2a3848" stroke-width="1"/>
       <rect x="28" y="380" width="816" height="24" rx="8" fill="#131c26"/>
       <rect x="28" y="394" width="816" height="10" fill="#131c26"/>
-      <text x="42" y="396" class="mono" font-size="11" font-weight="700" fill="#56b6f5">diff · jin-tui/src/runner.rs</text>
-      <text x="828" y="396" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">+2 −2</text>
+      <text x="42" y="396" class="mono" font-size="11" font-weight="700" fill="#56b6f5">diff · ~/.jin/agent/extensions/metrics/extension.toml</text>
+      <text x="828" y="396" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">+4 −0</text>
 
-      <rect x="30" y="408" width="812" height="20" fill="#2b1417"/>
-      <text x="42" y="422" class="mono" font-size="11.5" fill="#f06666">-  let row = rows.get(idx).copied();</text>
+      <rect x="30" y="408" width="812" height="20" fill="#11291f"/>
+      <text x="42" y="422" class="mono" font-size="11.5" fill="#5cd68a">+  [[tools]] name = "metrics_wasm"  wasm_module = "metrics.wasm"  wasm_export = "run"</text>
 
       <rect x="30" y="428" width="812" height="20" fill="#11291f"/>
-      <text x="42" y="442" class="mono" font-size="11.5" fill="#5cd68a">+  let row = rows.get(idx).cloned();</text>
+      <text x="42" y="442" class="mono" font-size="11.5" fill="#5cd68a">+  [[themes]] name = "ext-ocean"    bg = "#07111a"  accent = "#38bdf8"</text>
 
-      <rect x="30" y="448" width="812" height="20" fill="#2b1417"/>
-      <text x="42" y="462" class="mono" font-size="11.5" fill="#f06666">-  state.push_system_note(tr(lang, "lang_usage"));</text>
+      <rect x="30" y="448" width="812" height="20" fill="#11291f"/>
+      <text x="42" y="462" class="mono" font-size="11.5" fill="#5cd68a">+  [[panels]] id = "metrics_view"   title = "Metrics Panel"  wasm_module = "metrics.wasm"</text>
 
       <rect x="30" y="468" width="812" height="20" fill="#11291f"/>
-      <text x="42" y="482" class="mono" font-size="11.5" fill="#5cd68a">+  state.push_system_note(tr(lang, "lang_usage").to_string());</text>
+      <text x="42" y="482" class="mono" font-size="11.5" fill="#5cd68a">+  [[providers]] id = "my-llm"      base_url = "https://llm.local/v1"</text>
     </g>
 
-    <!-- Step 6: Assistant Streaming Reply -->
     <g class="step6">
       <rect x="28" y="506" width="816" height="48" rx="8" fill="#0d1715" stroke="#22453b" stroke-width="1"/>
       <text x="44" y="527" class="mono" font-size="11" font-weight="700" fill="#38d39f">◆ JIN</text>
-      <text x="44" y="545" class="mono" font-size="12.5" fill="#dce6f0">Listo. Los 4 errores fueron corregidos y toda la TUI responde al instante con /lang es.</text>
+      <text x="44" y="545" class="mono" font-size="12.5" fill="#dce6f0">Done! Run /ext to trust it, /theme ext-ocean to apply, and /ext panel metrics_view.</text>
       <rect class="cursor" x="720" y="532" width="7" height="16" rx="1.5" fill="#38d39f"/>
     </g>
 
-    <!-- Right Inspector Sidebar (real jin-tui sidebar!) -->
     <rect x="870" y="100" width="316" height="466" rx="10" fill="#10161e" stroke="#2a3848" stroke-width="1"/>
     <text x="888" y="124" class="mono" font-size="11" font-weight="700" fill="#38d39f" letter-spacing="0.8">INSPECTOR</text>
     <circle class="livePulse" cx="1166" cy="120" r="3.5" fill="#38d39f"/>
     <line x1="886" y1="133" x2="1170" y2="133" stroke="#223040" stroke-width="1"/>
 
-    <!-- Context meter -->
-    <text x="888" y="156" class="mono" font-size="11" fill="#8ca0b5">Contexto</text>
+    <text x="888" y="156" class="mono" font-size="11" fill="#8ca0b5">Context</text>
     <text x="1168" y="156" text-anchor="end" class="mono" font-size="11" fill="#dce6f0">18.4k / 200k</text>
     <rect x="888" y="166" width="280" height="9" rx="4.5" fill="#18222d"/>
     <rect class="ctxBar" x="888" y="166" width="124" height="9" rx="4.5" fill="url(#ctxGrad)"/>
 
-    <!-- Changed files -->
-    <text x="888" y="204" class="mono" font-size="11" font-weight="700" fill="#56b6f5">Archivos cambiados</text>
+    <text x="888" y="204" class="mono" font-size="11" font-weight="700" fill="#56b6f5">Changed files</text>
     <rect x="888" y="214" width="280" height="24" rx="5" fill="#0c1218"/>
-    <text x="898" y="230" class="mono" font-size="11.5" fill="#dce6f0">jin-tui/src/runner.rs</text>
-    <text x="1158" y="230" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">+2 −2</text>
+    <text x="898" y="230" class="mono" font-size="11.5" fill="#dce6f0">extension.toml</text>
+    <text x="1158" y="230" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">+4</text>
 
     <rect x="888" y="242" width="280" height="24" rx="5" fill="#0c1218"/>
-    <text x="898" y="258" class="mono" font-size="11.5" fill="#dce6f0">jin-tui/src/i18n.rs</text>
-    <text x="1158" y="258" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">ES/EN</text>
+    <text x="898" y="258" class="mono" font-size="11.5" fill="#dce6f0">metrics.wasm</text>
+    <text x="1158" y="258" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">WASM</text>
 
     <rect x="888" y="270" width="280" height="24" rx="5" fill="#0c1218"/>
-    <text x="898" y="286" class="mono" font-size="11.5" fill="#dce6f0">jin-tui/src/ui.rs</text>
-    <text x="1158" y="286" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">22 mod</text>
+    <text x="898" y="286" class="mono" font-size="11.5" fill="#dce6f0">SKILL.md</text>
+    <text x="1158" y="286" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">global</text>
 
-    <!-- Tasks -->
-    <text x="888" y="324" class="mono" font-size="11" font-weight="700" fill="#f0c24b">Tareas  [2/3]</text>
-    <text x="888" y="346" class="mono" font-size="11.5" fill="#5cd68a">✓ Corregir tipos en runner.rs</text>
-    <text x="888" y="366" class="taskGlow mono" font-size="11.5" fill="#5cd68a">✓ Auditar con subagente reviewer</text>
-    <text x="888" y="386" class="mono" font-size="11.5" fill="#8ca0b5">○ Ejecutar tests de jin-tui</text>
+    <text x="888" y="324" class="mono" font-size="11" font-weight="700" fill="#f0c24b">Tasks  [2/3]</text>
+    <text x="888" y="346" class="mono" font-size="11.5" fill="#5cd68a">✓ Read embedded self_docs</text>
+    <text x="888" y="366" class="taskGlow mono" font-size="11.5" fill="#5cd68a">✓ Scaffold WASM + theme + panel</text>
+    <text x="888" y="386" class="mono" font-size="11.5" fill="#8ca0b5">○ Trust &amp; verify in /ext</text>
 
-    <!-- Active subagents -->
-    <text x="888" y="422" class="mono" font-size="11" font-weight="700" fill="#af91eb">Subagentes vinculados</text>
+    <text x="888" y="422" class="mono" font-size="11" font-weight="700" fill="#af91eb">Linked subagents</text>
     <rect x="888" y="432" width="280" height="32" rx="6" fill="#131922" stroke="#243242"/>
     <circle cx="904" cy="448" r="3.5" fill="#5cd68a"/>
     <text x="916" y="452" class="mono" font-size="11.5" fill="#dce6f0">reviewer</text>
-    <text x="1158" y="452" text-anchor="end" class="mono" font-size="10.5" fill="#5cd68a">listo</text>
+    <text x="1158" y="452" text-anchor="end" class="mono" font-size="10.5" fill="#5cd68a">ready</text>
 
     <rect x="888" y="470" width="280" height="32" rx="6" fill="#131922" stroke="#243242"/>
     <circle class="livePulse" cx="904" cy="486" r="3.5" fill="#f08a4b"/>
     <text x="916" y="490" class="mono" font-size="11.5" fill="#dce6f0">tester</text>
-    <text x="1158" y="490" text-anchor="end" class="mono" font-size="10.5" fill="#f08a4b">espera</text>
+    <text x="1158" y="490" text-anchor="end" class="mono" font-size="10.5" fill="#f08a4b">idle</text>
 
-    <!-- Language & theme badges -->
     <rect x="888" y="518" width="134" height="32" rx="6" fill="#112620" stroke="#38d39f" stroke-opacity="0.4"/>
-    <text x="955" y="538" text-anchor="middle" class="mono" font-size="11" fill="#38d39f">/lang es ✓</text>
+    <text x="955" y="538" text-anchor="middle" class="mono" font-size="11" fill="#38d39f">/lang en ✓</text>
     <rect x="1034" y="518" width="134" height="32" rx="6" fill="#13202d" stroke="#56b6f5" stroke-opacity="0.4"/>
     <text x="1101" y="538" text-anchor="middle" class="mono" font-size="11" fill="#56b6f5">Ctrl+I panel</text>
 
-    <!-- Bottom Input Bar -->
     <rect x="14" y="578" width="1172" height="40" rx="9" fill="#10161e" stroke="#38d39f" stroke-width="1.4"/>
     <text x="32" y="603" class="mono" font-size="15" font-weight="700" fill="#38d39f">❯</text>
-    <text x="54" y="603" class="mono" font-size="13" fill="#dce6f0">/agent sub architect</text>
-    <rect class="cursor" x="220" y="590" width="8" height="17" rx="1.5" fill="#38d39f"/>
-    <text x="1166" y="602" text-anchor="end" class="mono" font-size="11" fill="#6e8094">Enter enviar · Ctrl+K paleta · /provider · /theme · Esc cancela</text>
+    <text x="54" y="603" class="mono" font-size="13" fill="#dce6f0">/ext panel metrics_view</text>
+    <rect class="cursor" x="242" y="590" width="8" height="17" rx="1.5" fill="#38d39f"/>
+    <text x="1166" y="602" text-anchor="end" class="mono" font-size="11" fill="#6e8094">Enter send · Ctrl+K palette · /provider · /agent · /lang es · Esc cancel</text>
 
-    <!-- Subtle footer -->
-    <text x="600" y="636" text-anchor="middle" class="mono" font-size="10.5" fill="#54667a">Mockup vectorial animado · paleta real neo-terminal (jin-tui/src/themes.rs)</text>
+    <text x="600" y="636" text-anchor="middle" class="mono" font-size="10.5" fill="#54667a">Animated vector mockup · real neo-terminal palette (jin-tui/src/themes.rs)</text>
   </g>
 </svg>

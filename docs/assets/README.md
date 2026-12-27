@@ -1,31 +1,21 @@
-# Recursos visuales (`docs/assets/`)
+# Visual Assets (`docs/assets/`)
 
-Esta carpeta contiene **mockups vectoriales animados** (SVG puro con CSS `@keyframes` y SMIL, sin JavaScript, compatibles directamente con README de GitHub) basados en los colores reales de `jin-tui/src/themes.rs` y la estructura de `jin-tui/src/ui.rs`:
+All visual assets in this folder are **100% local SVGs** (zero external badge/CDN requests, so they render reliably on mobile, VPNs, private repos, and offline).
 
-- `banner.svg` — Hero banner animado con el logotipo `◆ Jin Agent`, cursor parpadeante, halos suaves y métricas reales del workspace.
-- `demo-main.svg` — Mockup animado del espacio de trabajo Neo-Terminal: cabecera en vivo, bloque de pensamiento, ejecución de herramientas y subagente, diff en color e inspector lateral en español (`/lang es`).
-- `demo-providers-agents.svg` — Showcase dual animado de **`/provider`** (`Enter` → `/login` + descubrimiento `/models` en vivo + `Ctrl+N` custom) y **`/agent`** (flujo animado hacia subagentes vinculados + recuadro multilínea con `Ctrl+Y`/`Ctrl+V`/`Ctrl+S`).
-- `demo-themes.svg` — Galería animada de 8 temas reales (incluyendo `amoled-cyan`, `amoled-emerald` y `amoled-violet` `#000000`).
+- `badges/` — Local SVG badges (`version.svg`, `rust.svg`, `platforms.svg`, `license.svg`, `ext.svg`).
+- `banner.svg` — Animated Neo-Terminal hero banner with workspace metrics.
+- `demo-main.svg` — Animated workspace mockup showing live SSE streaming, embedded `self_docs`, subagent progress, colored diffs, and the Inspector sidebar.
+- `demo-providers-agents.svg` — Dual animated showcase of `/provider` (`/login` + live `/models` + custom/extension providers) and `/agent` (multiline prompt editor + linked subagents).
+- `demo-themes.svg` — Animated gallery of built-in themes, pure `#000000` AMOLED palettes, and custom extension `[[themes]]`.
 
-> **Nota:** estos SVGs son mockups vectoriales ilustrativos, no capturas tomadas de una terminal real.
+> **Note:** the SVGs above are animated vector mockups based on `jin-tui/src/themes.rs` and `jin-tui/src/ui.rs`, not OS-captured terminal screenshots.
 
-## Cómo añadir capturas reales del agente
+## Capturing Live Terminal GIFs
 
-Cuando compiles `jin` en tu equipo o en Termux:
+After building `jin` locally:
 
-1. **GIF animado automático con [VHS](https://github.com/charmbracelet/vhs)**:
-   ```bash
-   cargo build --release -p jin-cli
-   export PATH="$PWD/target/release:$PATH"
-   vhs docs/assets/capture.tape
-   ```
-   Esto genera `docs/assets/jin-demo.gif`.
-
-2. **Grabación de terminal con `asciinema`**:
-   ```bash
-   asciinema rec docs/assets/jin-demo.cast
-   ```
-
-3. **Capturas PNG estáticas**:
-   - Toma capturas reales de `/provider`, `/model`, `/agent` (con el recuadro multilínea), `/lang es` y del modo compacto en Termux (`< 60` cols).
-   - Guárdalas aquí (`docs/assets/provider.png`, `docs/assets/agent-editor.png`, `docs/assets/termux.png`) y actualiza la sección **Vistas animadas** de `README.md`.
+```bash
+cargo build --release -p jin-cli
+export PATH="$PWD/target/release:$PATH"
+vhs docs/assets/capture.tape
+```

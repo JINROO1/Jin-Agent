@@ -11,7 +11,7 @@ use crate::i18n::{tr, tr_cmd_desc, Lang};
 use crate::state::{
     ActiveModal, AppState, InputQuickAction, TouchAction, TouchRegion, TranscriptSelection, UiCache,
 };
-use crate::themes::ThemePalette;
+use crate::themes::{parse_hex_rgb, ThemePalette};
 use jin_core::{JinConfig, Role};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -28,9 +28,7 @@ pub const COMPACT_WIDTH_BREAKPOINT: u16 = 60;
 /// Renders the entire interface from immutable [`AppState`] (updating layout hitboxes).
 pub fn draw(frame: &mut Frame, state: &AppState) {
     let area = frame.area();
-    let palette = state
-        .theme
-        .resolved_palette(state.transparent_bg, state.term_caps.truecolor);
+    let palette = state.active_palette();
     let border_type = if state.ascii_mode {
         BorderType::Plain
     } else {
@@ -67,6 +65,9 @@ pub fn draw(frame: &mut Frame, state: &AppState) {
         render_attachment_chips(frame, chips_area, state, &palette);
     }
     render_input(frame, layout.input, state, &palette, border_type);
+    if let Some(footer_area) = layout.ext_footer {
+        render_ext_footer(frame, footer_area, state, &palette);
+    }
     if let Some(tb_area) = layout.touch_bar {
         render_touch_bar(frame, tb_area, state, &palette);
     }
@@ -83,7 +84,9 @@ pub fn compute_touch_regions(area: Rect, state: &AppState) -> Vec<TouchRegion> {
     if !state.show_touch_bar || area.height < 9 || area.width < 32 {
         return Vec::new();
     }
-    let bar = Rect::new(area.x, area.y + area.height.saturating_sub(1), area.width, 1);
+    let Some(bar) = compute_main_layout(area, state).touch_bar else {
+        return Vec::new();
+    };
     compute_touch_regions_for_bar(bar, state)
 }
 
@@ -100,7 +103,7 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
     } else {
         "[Sel]"
     };
-    let labels: Vec<(&str, TouchAction)> = if tight {
+    let mut labels: Vec<(&str, TouchAction)> = if tight {
         vec![
             (if state.is_busy { "[Stp]" } else { "[Mnu]" }, TouchAction::StopOrPalette),
             ("[Tls]", TouchAction::Tools),
@@ -119,6 +122,11 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
             ("[v]", TouchAction::Latest),
         ]
     };
+    for (idx, btn) in state.ext_touch_buttons.iter().enumerate() {
+        if !btn.label.trim().is_empty() {
+            labels.push((btn.label.as_str(), TouchAction::Custom(idx)));
+        }
+    }
     let gap = if tight { 1 } else { 2 };
     let mut x = area.x + 1;
     let mut out = Vec::new();
@@ -141,9 +149,7 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
 /// Computes the cached UI hitboxes and wrapped plain-text snapshot for frame hit-testing.
 pub fn compute_ui_cache(area: Rect, state: &AppState) -> UiCache {
     let layout = compute_main_layout(area, state);
-    let palette = state
-        .theme
-        .resolved_palette(state.transparent_bg, state.term_caps.truecolor);
+    let palette = state.active_palette();
 
     // Transcript calculations
     let t_area = layout.transcript;
@@ -242,6 +248,10 @@ pub fn compute_ui_cache(area: Rect, state: &AppState) -> UiCache {
         }
         if sec.show_subagents {
             constraints.push(Constraint::Min(3));
+        }
+        if !state.ext_widgets_for("sidebar").is_empty() {
+            let h = (state.ext_widgets_for("sidebar").len() as u16 * 2 + 1).min(8);
+            constraints.push(Constraint::Length(h));
         }
         if !constraints.is_empty() {
             let chunks = Layout::default()
@@ -405,14 +415,26 @@ fn render_header(
         format!(" {} {phase}{iter}{elapsed}", state.spinner_glyph())
     } else {
         let dot = if state.ascii_mode { "*" } else { "●" };
-        format!(" {dot} {}", tr(state.language, "ready"))
+        let ready_lbl = state
+            .ext_ui
+            .status_ready
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| tr(state.language, "ready"));
+        format!(" {dot} {ready_lbl}")
     };
     let status_color = if state.is_busy {
         palette.accent_alt
     } else {
         palette.accent
     };
-    let brand = if state.ascii_mode { "jin" } else { "◆ Jin" };
+    let brand_custom = state
+        .ext_ui
+        .brand_title
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    let brand = brand_custom.unwrap_or(if state.ascii_mode { "jin" } else { "◆ Jin" });
+    let header_widgets = state.ext_widgets_for("header");
     let tokens = state.active_context_tokens();
     let tok_compact = format_tokens_compact(tokens);
     let lim_compact = format_tokens_compact(state.context_limit.max(1));
@@ -422,7 +444,7 @@ fn render_header(
         let model_max = if ultra_narrow { 11 } else { 16 };
         let mut spans = vec![
             Span::styled(
-                if ultra_narrow {
+                if ultra_narrow && brand_custom.is_none() {
                     if state.ascii_mode { " * ".to_string() } else { " ◆ ".to_string() }
                 } else {
                     format!(" {brand} ")
@@ -455,6 +477,14 @@ fn render_header(
                     Style::default().fg(palette.accent),
                 ));
             }
+            for w in header_widgets.iter().take(2) {
+                let txt = state.render_widget_template(&w.template);
+                let txt = txt.lines().next().unwrap_or("").trim();
+                if !txt.is_empty() {
+                    let fg = widget_accent_color(w.color_hex.as_deref(), palette.accent_alt);
+                    spans.push(Span::styled(format!(" · {txt}"), Style::default().fg(fg)));
+                }
+            }
         }
         spans.push(Span::styled(
             if ultra_narrow && !state.is_busy {
@@ -473,9 +503,14 @@ fn render_header(
         return;
     }
 
+    let brand_full = if brand_custom.is_some() {
+        format!(" {brand} ")
+    } else {
+        format!(" {brand} Agent ")
+    };
     let mut spans = vec![
         Span::styled(
-            format!(" {brand} Agent "),
+            brand_full,
             Style::default()
                 .fg(palette.accent)
                 .add_modifier(Modifier::BOLD),
@@ -523,6 +558,14 @@ fn render_header(
             Style::default().fg(palette.accent),
         ));
     }
+    for w in header_widgets.iter().take(4) {
+        let txt = state.render_widget_template(&w.template);
+        let txt = txt.lines().next().unwrap_or("").trim();
+        if !txt.is_empty() {
+            let fg = widget_accent_color(w.color_hex.as_deref(), palette.accent_alt);
+            spans.push(Span::styled(format!("· {txt} "), Style::default().fg(fg)));
+        }
+    }
     spans.push(Span::styled(
         format!("{status_lbl} "),
         Style::default()
@@ -545,19 +588,38 @@ struct MainLayout {
     suggestions: Option<Rect>,
     chips: Option<Rect>,
     input: Rect,
+    ext_footer: Option<Rect>,
     touch_bar: Option<Rect>,
     is_compact_header: bool,
     suggestions_list: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy)]
+enum VSlot {
+    Header,
+    Body,
+    Suggestions,
+    Chips,
+    Input,
+    ExtFooter,
+    TouchBar,
+}
+
 fn compute_main_layout(area: Rect, state: &AppState) -> MainLayout {
-    let show_header = !state.focus_mode && area.height >= 8;
+    let header_pos = state.ext_ui.header_position.trim().to_ascii_lowercase();
+    let show_header = !state.focus_mode && area.height >= 8 && header_pos != "hidden";
+    let header_bottom = header_pos == "bottom";
+    let input_top = state.ext_ui.input_position.trim().eq_ignore_ascii_case("top");
+    let sidebar_left = state.ext_ui.sidebar_position.trim().eq_ignore_ascii_case("left");
+
     let is_compact_header = area.width < COMPACT_WIDTH_BREAKPOINT || state.compact_density;
     let header_h = if is_compact_header { 1 } else { 3 };
     let suggestions_list = state.slash_suggestions();
     let show_suggestions =
         state.modal == ActiveModal::None && !suggestions_list.is_empty() && area.height >= 10;
     let show_chips = !state.attachments.is_empty() && area.height >= 9;
+    let show_ext_footer =
+        !state.focus_mode && !state.ext_widgets_for("footer").is_empty() && area.height >= 10;
     let show_touch_bar = state.show_touch_bar && area.height >= 9 && area.width >= 32;
 
     let inner_input_w = area.width.saturating_sub(4).max(10);
@@ -566,72 +628,91 @@ fn compute_main_layout(area: Rect, state: &AppState) -> MainLayout {
     let input_wrapped_lines = input_layout.rows.len().clamp(1, 5) as u16;
     let input_h = (input_wrapped_lines + 2).min(area.height / 2).max(3);
 
-    let mut constraints = Vec::new();
-    if show_header {
-        constraints.push(Constraint::Length(header_h));
+    let mut slots: Vec<(VSlot, Constraint)> = Vec::new();
+    if show_header && !header_bottom {
+        slots.push((VSlot::Header, Constraint::Length(header_h)));
     }
-    constraints.push(Constraint::Min(4));
-    if show_suggestions {
-        constraints.push(Constraint::Length(suggestions_list.len().min(6) as u16 + 2));
+    if input_top {
+        if show_chips {
+            slots.push((VSlot::Chips, Constraint::Length(1)));
+        }
+        slots.push((VSlot::Input, Constraint::Length(input_h)));
+        if show_suggestions {
+            slots.push((
+                VSlot::Suggestions,
+                Constraint::Length(suggestions_list.len().min(6) as u16 + 2),
+            ));
+        }
     }
-    if show_chips {
-        constraints.push(Constraint::Length(1));
+    slots.push((VSlot::Body, Constraint::Min(4)));
+    if !input_top {
+        if show_suggestions {
+            slots.push((
+                VSlot::Suggestions,
+                Constraint::Length(suggestions_list.len().min(6) as u16 + 2),
+            ));
+        }
+        if show_chips {
+            slots.push((VSlot::Chips, Constraint::Length(1)));
+        }
+        slots.push((VSlot::Input, Constraint::Length(input_h)));
     }
-    constraints.push(Constraint::Length(input_h));
+    if show_ext_footer {
+        slots.push((VSlot::ExtFooter, Constraint::Length(1)));
+    }
+    if show_header && header_bottom {
+        slots.push((VSlot::Header, Constraint::Length(header_h)));
+    }
     if show_touch_bar {
-        constraints.push(Constraint::Length(1));
+        slots.push((VSlot::TouchBar, Constraint::Length(1)));
     }
 
+    let constraints: Vec<Constraint> = slots.iter().map(|(_, c)| *c).collect();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints(constraints)
         .split(area);
 
-    let mut idx = 0usize;
-    let header = if show_header {
-        let r = chunks[idx];
-        idx += 1;
-        Some(r)
-    } else {
-        None
-    };
+    let mut header = None;
+    let mut body_area = area;
+    let mut suggestions = None;
+    let mut chips = None;
+    let mut input = area;
+    let mut ext_footer = None;
+    let mut touch_bar = None;
 
-    let body_area = chunks[idx];
-    idx += 1;
+    for (idx, (slot, _)) in slots.iter().enumerate() {
+        let r = chunks[idx];
+        match slot {
+            VSlot::Header => header = Some(r),
+            VSlot::Body => body_area = r,
+            VSlot::Suggestions => suggestions = Some(r),
+            VSlot::Chips => chips = Some(r),
+            VSlot::Input => input = r,
+            VSlot::ExtFooter => ext_footer = Some(r),
+            VSlot::TouchBar => touch_bar = Some(r),
+        }
+    }
 
     let show_sidebar =
         !state.focus_mode && state.sidebar_visible && area.width >= SIDEBAR_BREAKPOINT;
     let (transcript, sidebar) = if show_sidebar {
         let sb_w = state.sidebar_width.clamp(22, 42).min(body_area.width / 3);
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(40), Constraint::Length(sb_w)])
-            .split(body_area);
-        (cols[0], Some(cols[1]))
+        if sidebar_left {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(sb_w), Constraint::Min(40)])
+                .split(body_area);
+            (cols[1], Some(cols[0]))
+        } else {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(40), Constraint::Length(sb_w)])
+                .split(body_area);
+            (cols[0], Some(cols[1]))
+        }
     } else {
         (body_area, None)
-    };
-
-    let suggestions = if show_suggestions {
-        let r = chunks[idx];
-        idx += 1;
-        Some(r)
-    } else {
-        None
-    };
-    let chips = if show_chips {
-        let r = chunks[idx];
-        idx += 1;
-        Some(r)
-    } else {
-        None
-    };
-    let input = chunks[idx];
-    idx += 1;
-    let touch_bar = if show_touch_bar {
-        Some(chunks[idx])
-    } else {
-        None
     };
 
     MainLayout {
@@ -641,6 +722,7 @@ fn compute_main_layout(area: Rect, state: &AppState) -> MainLayout {
         suggestions,
         chips,
         input,
+        ext_footer,
         touch_bar,
         is_compact_header,
         suggestions_list,
@@ -784,9 +866,7 @@ pub fn wrap_styled_lines<'a>(lines: Vec<Line<'a>>, max_width: usize) -> Vec<Line
 pub fn compute_transcript_max_scroll(area: Rect, state: &AppState) -> u16 {
     let layout = compute_main_layout(area, state);
     let t_area = layout.transcript;
-    let palette = state
-        .theme
-        .resolved_palette(state.transparent_bg, state.term_caps.truecolor);
+    let palette = state.active_palette();
     let lines = build_transcript_lines(t_area, state, &palette);
     let inner_width = t_area.width.saturating_sub(2).max(1) as usize;
     let inner_height = t_area.height.saturating_sub(2) as usize;
@@ -1375,102 +1455,136 @@ fn build_transcript_lines<'a>(
 }
 
 fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<Line<'a>>) {
-    let brand = if state.ascii_mode { "*" } else { "◆" };
-    lines.push(Line::from(Span::styled(
-        format!("  {brand} {}", tr(state.language, "welcome_title")),
-        Style::default()
-            .fg(palette.accent)
-            .add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(Span::styled(
-        format!("  {}", tr(state.language, "welcome_hint")),
-        Style::default().fg(palette.muted),
-    )));
-    lines.push(Line::from(""));
-
-    let wd = state.session.workdir().display().to_string();
-    let eco = state
-        .project_ecosystem
-        .as_deref()
-        .unwrap_or("generic");
-    let ctx_label = format_tokens_compact(state.context_limit);
-    let free_tag = if state.is_free_model { tr(state.language, "free_tag") } else { "" };
-
-    lines.push(Line::from(vec![
-        Span::styled(tr(state.language, "welcome_dir"), Style::default().fg(palette.muted)),
-        Span::styled(wd.clone(), Style::default().fg(palette.fg)),
-        Span::styled(format!("  [{eco}]"), Style::default().fg(palette.thinking)),
-    ]));
-    if let Some(ref br) = state.git_branch {
-        let dirty = if state.git_dirty_count > 0 {
-            format!(" ({} {})", state.git_dirty_count, tr(state.language, "modified_word"))
-        } else {
-            tr(state.language, "clean_paren").into()
-        };
-        lines.push(Line::from(vec![
-            Span::styled(tr(state.language, "welcome_git"), Style::default().fg(palette.muted)),
-            Span::styled(br.clone(), Style::default().fg(palette.fg)),
-            Span::styled(dirty, Style::default().fg(palette.muted)),
-        ]));
-    }
-    lines.push(Line::from(vec![
-        Span::styled(tr(state.language, "welcome_model"), Style::default().fg(palette.muted)),
-        Span::styled(
-            format!("{} / {}", state.provider, state.model),
-            Style::default().fg(palette.accent_alt),
-        ),
-        Span::styled(
-            format!(" · {ctx_label} ctx{free_tag}"),
-            Style::default().fg(palette.muted),
-        ),
-    ]));
-    if let Some(ref vcmd) = state.project_verifier_cmd {
-        lines.push(Line::from(vec![
-            Span::styled(tr(state.language, "welcome_verify"), Style::default().fg(palette.muted)),
-            Span::styled(vcmd.clone(), Style::default().fg(palette.tool_ok)),
-        ]));
-    }
-    if !state.has_api_key {
-        lines.push(Line::from(""));
-        let warn = if state.ascii_mode { "!" } else { "⚠" };
+    let welcome_widgets = state.ext_widgets_for("welcome");
+    if !state.ext_ui.hide_default_welcome {
+        let brand = if state.ascii_mode { "*" } else { "◆" };
+        let title_str = state
+            .ext_ui
+            .brand_title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|b| format!("  {brand} {b}"))
+            .unwrap_or_else(|| format!("  {brand} {}", tr(state.language, "welcome_title")));
         lines.push(Line::from(Span::styled(
-            format!("  {warn} {}", tr(state.language, "missing_key")),
+            title_str,
             Style::default()
-                .fg(palette.tool_err)
+                .fg(palette.accent)
                 .add_modifier(Modifier::BOLD),
         )));
-    }
-
-    let recent_here: Vec<_> = state
-        .session_tree
-        .iter()
-        .filter(|s| s.workdir == wd && s.id != state.session.id.to_string())
-        .take(4)
-        .collect();
-    if !recent_here.is_empty() {
-        lines.push(Line::from(""));
+        let sub_str = state
+            .ext_ui
+            .welcome_subtitle
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| tr(state.language, "welcome_hint"));
         lines.push(Line::from(Span::styled(
-            tr(state.language, "recent_sessions"),
-            Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
+            format!("  {sub_str}"),
+            Style::default().fg(palette.muted),
         )));
-        for (i, s) in recent_here.iter().enumerate() {
-            let short_id: String = s.id.chars().take(8).collect();
+        lines.push(Line::from(""));
+
+        let wd = state.session.workdir().display().to_string();
+        let eco = state
+            .project_ecosystem
+            .as_deref()
+            .unwrap_or("generic");
+        let ctx_label = format_tokens_compact(state.context_limit);
+        let free_tag = if state.is_free_model { tr(state.language, "free_tag") } else { "" };
+
+        lines.push(Line::from(vec![
+            Span::styled(tr(state.language, "welcome_dir"), Style::default().fg(palette.muted)),
+            Span::styled(wd.clone(), Style::default().fg(palette.fg)),
+            Span::styled(format!("  [{eco}]"), Style::default().fg(palette.thinking)),
+        ]));
+        if let Some(ref br) = state.git_branch {
+            let dirty = if state.git_dirty_count > 0 {
+                format!(" ({} {})", state.git_dirty_count, tr(state.language, "modified_word"))
+            } else {
+                tr(state.language, "clean_paren").into()
+            };
             lines.push(Line::from(vec![
-                Span::styled(format!("  [{}] ", i + 1), Style::default().fg(palette.accent_alt)),
-                Span::styled(s.name.clone(), Style::default().fg(palette.fg)),
-                Span::styled(
-                    format!(" · {short_id} ({} msgs)", s.message_count),
-                    Style::default().fg(palette.muted),
-                ),
+                Span::styled(tr(state.language, "welcome_git"), Style::default().fg(palette.muted)),
+                Span::styled(br.clone(), Style::default().fg(palette.fg)),
+                Span::styled(dirty, Style::default().fg(palette.muted)),
             ]));
         }
+        lines.push(Line::from(vec![
+            Span::styled(tr(state.language, "welcome_model"), Style::default().fg(palette.muted)),
+            Span::styled(
+                format!("{} / {}", state.provider, state.model),
+                Style::default().fg(palette.accent_alt),
+            ),
+            Span::styled(
+                format!(" · {ctx_label} ctx{free_tag}"),
+                Style::default().fg(palette.muted),
+            ),
+        ]));
+        if let Some(ref vcmd) = state.project_verifier_cmd {
+            lines.push(Line::from(vec![
+                Span::styled(tr(state.language, "welcome_verify"), Style::default().fg(palette.muted)),
+                Span::styled(vcmd.clone(), Style::default().fg(palette.tool_ok)),
+            ]));
+        }
+        if !state.has_api_key {
+            lines.push(Line::from(""));
+            let warn = if state.ascii_mode { "!" } else { "⚠" };
+            lines.push(Line::from(Span::styled(
+                format!("  {warn} {}", tr(state.language, "missing_key")),
+                Style::default()
+                    .fg(palette.tool_err)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        }
+
+        let recent_here: Vec<_> = state
+            .session_tree
+            .iter()
+            .filter(|s| s.workdir == wd && s.id != state.session.id.to_string())
+            .take(4)
+            .collect();
+        if !recent_here.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                tr(state.language, "recent_sessions"),
+                Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
+            )));
+            for (i, s) in recent_here.iter().enumerate() {
+                let short_id: String = s.id.chars().take(8).collect();
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  [{}] ", i + 1), Style::default().fg(palette.accent_alt)),
+                    Span::styled(s.name.clone(), Style::default().fg(palette.fg)),
+                    Span::styled(
+                        format!(" · {short_id} ({} msgs)", s.message_count),
+                        Style::default().fg(palette.muted),
+                    ),
+                ]));
+            }
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            tr(state.language, "welcome_quick"),
+            Style::default().fg(palette.muted),
+        )));
     }
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        tr(state.language, "welcome_quick"),
-        Style::default().fg(palette.muted),
-    )));
+    for w in welcome_widgets {
+        let fg = widget_accent_color(w.color_hex.as_deref(), palette.accent);
+        lines.push(Line::from(""));
+        if let Some(ref title) = w.title {
+            lines.push(Line::from(Span::styled(
+                format!("  {title}"),
+                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+            )));
+        }
+        let body = state.render_widget_template(&w.template);
+        for l in body.lines() {
+            lines.push(Line::from(Span::styled(
+                format!("  {l}"),
+                Style::default().fg(palette.fg),
+            )));
+        }
+    }
 }
 
 fn render_markdown_block<'a>(
@@ -1566,8 +1680,13 @@ fn render_sidebar(
     if sec.show_todos && !state.todo_items.is_empty() {
         constraints.push(Constraint::Length((state.todo_items.len().min(6) + 2) as u16));
     }
+    let sb_widgets = state.ext_widgets_for("sidebar");
     if sec.show_subagents {
         constraints.push(Constraint::Min(3));
+    }
+    if !sb_widgets.is_empty() {
+        let h = (sb_widgets.len() as u16 * 2 + 1).min(8);
+        constraints.push(Constraint::Length(h));
     }
     if constraints.is_empty() {
         return;
@@ -1779,6 +1898,28 @@ fn render_sidebar(
             }
         }
         frame.render_widget(Paragraph::new(sub_lines), chunks[ci]);
+        ci += 1;
+    }
+
+    if !sb_widgets.is_empty() && ci < chunks.len() {
+        let mut wlines = Vec::new();
+        for w in sb_widgets {
+            let fg = widget_accent_color(w.color_hex.as_deref(), palette.accent_alt);
+            if let Some(ref title) = w.title {
+                wlines.push(Line::from(Span::styled(
+                    title.clone(),
+                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                )));
+            }
+            let body = state.render_widget_template(&w.template);
+            for raw in body.lines().take(3) {
+                wlines.push(Line::from(Span::styled(
+                    format!(" {raw}"),
+                    Style::default().fg(palette.fg),
+                )));
+            }
+        }
+        frame.render_widget(Paragraph::new(wlines).wrap(Wrap { trim: true }), chunks[ci]);
     }
 }
 
@@ -1947,7 +2088,12 @@ fn render_input(
     let prefix = if state.ascii_mode { "> " } else { "› " };
 
     if state.input.is_empty() {
-        let placeholder = tr(state.language, "input_placeholder");
+        let placeholder = state
+            .ext_ui
+            .input_placeholder
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| tr(state.language, "input_placeholder"));
         let p_line = Line::from(vec![
             Span::styled(prefix, Style::default().fg(palette.accent)),
             Span::styled(
@@ -2022,6 +2168,30 @@ fn render_input(
     }
 }
 
+fn render_ext_footer(frame: &mut Frame, area: Rect, state: &AppState, palette: &ThemePalette) {
+    let widgets = state.ext_widgets_for("footer");
+    let mut spans: Vec<Span<'_>> = vec![Span::raw(" ")];
+    for (idx, w) in widgets.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled("  │  ", Style::default().fg(palette.border)));
+        }
+        let fg = widget_accent_color(w.color_hex.as_deref(), palette.accent);
+        if let Some(ref title) = w.title {
+            spans.push(Span::styled(
+                format!("{title}: "),
+                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+            ));
+        }
+        let rendered = state.render_widget_template(&w.template);
+        let one_line = rendered.lines().next().unwrap_or("").trim().to_string();
+        spans.push(Span::styled(one_line, Style::default().fg(palette.fg)));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(palette.panel_bg)),
+        area,
+    );
+}
+
 fn render_touch_bar(frame: &mut Frame, area: Rect, state: &AppState, palette: &ThemePalette) {
     let regions = compute_touch_regions_for_bar(area, state);
     let mut spans = Vec::new();
@@ -2034,33 +2204,49 @@ fn render_touch_bar(frame: &mut Frame, area: Rect, state: &AppState, palette: &T
             ));
         }
         let tight = area.width < 44;
-        let lbl = match r.action {
-            TouchAction::StopOrPalette => {
+        let (lbl, custom_color): (&str, Option<&str>) = match r.action {
+            TouchAction::StopOrPalette => (
                 if state.is_busy {
                     if tight { "[Stp]" } else { tr(state.language, "tb_stop") }
                 } else if tight {
                     "[Mnu]"
                 } else {
                     tr(state.language, "tb_menu")
-                }
-            }
-            TouchAction::Tools => if tight { "[Tls]" } else { tr(state.language, "tb_tools") },
-            TouchAction::Copy => if tight { "[Cpy]" } else { tr(state.language, "tb_copy") },
-            TouchAction::Select => {
+                },
+                None,
+            ),
+            TouchAction::Tools => (if tight { "[Tls]" } else { tr(state.language, "tb_tools") }, None),
+            TouchAction::Copy => (if tight { "[Cpy]" } else { tr(state.language, "tb_copy") }, None),
+            TouchAction::Select => (
                 if state.selection_mode {
                     if tight { "[S*]" } else { "[Sel*]" }
                 } else {
                     "[Sel]"
+                },
+                None,
+            ),
+            TouchAction::Theme => (if tight { "[Thm]" } else { tr(state.language, "tb_theme") }, None),
+            TouchAction::Latest => ("[v]", None),
+            TouchAction::Custom(idx) => {
+                if let Some(btn) = state.ext_touch_buttons.get(idx) {
+                    (btn.label.as_str(), btn.color_hex.as_deref())
+                } else {
+                    ("", None)
                 }
             }
-            TouchAction::Theme => if tight { "[Thm]" } else { tr(state.language, "tb_theme") },
-            TouchAction::Latest => "[v]",
         };
         let mut st = Style::default().bg(palette.panel_bg);
         if r.action == TouchAction::Select && state.selection_mode {
             st = st.bg(palette.highlight_bg).fg(palette.highlight_fg).add_modifier(Modifier::BOLD);
         } else {
-            st = st.fg(palette.accent).add_modifier(Modifier::BOLD);
+            let fg = if custom_color.is_some() {
+                widget_accent_color(custom_color, palette.accent_alt)
+            } else if matches!(r.action, TouchAction::Custom(_)) {
+                palette.accent_alt
+            } else {
+                palette.accent
+            };
+            st = st.fg(fg).add_modifier(Modifier::BOLD);
         }
         spans.push(Span::styled(lbl, st));
         cur_x = r.x1;
@@ -2094,6 +2280,7 @@ fn render_active_modal(
         ActiveModal::AgentProfiles => render_agent_profiles_modal(frame, area, state, palette, border_type),
         ActiveModal::AgentEditor => render_agent_editor_modal(frame, area, state, palette, border_type),
         ActiveModal::ToolsExt => render_tools_ext_modal(frame, area, state, palette, border_type),
+        ActiveModal::ExtensionPanel => render_extension_panel_modal(frame, area, state, palette, border_type),
         ActiveModal::Templates => render_templates_modal(frame, area, state, palette, border_type),
         ActiveModal::CopyPicker => render_copy_modal(frame, area, state, palette, border_type),
         ActiveModal::Doctor => render_doctor_modal(frame, area, state, palette, border_type),
@@ -2102,6 +2289,58 @@ fn render_active_modal(
         ActiveModal::PlanApproval => render_plan_modal(frame, area, state, palette, border_type),
         ActiveModal::Approval => render_approval_modal(frame, area, state, palette, border_type),
         ActiveModal::Confirm => render_confirm_modal(frame, area, state, palette, border_type),
+    }
+}
+
+fn render_extension_panel_modal(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    p: &ThemePalette,
+    bt: BorderType,
+) {
+    let popup = centered_rect(86, 76, area);
+    frame.render_widget(Clear, popup);
+    let hint = tr(state.language, "ext_panel_hint");
+    let title = format!(" {} ({hint}) ", state.ext_panel_title);
+    let widget = Paragraph::new(state.ext_panel_body.as_str())
+        .wrap(Wrap { trim: false })
+        .scroll((state.ext_panel_scroll, 0))
+        .style(Style::default().fg(p.fg).bg(p.panel_bg))
+        .block(modal_popup_block(state, title, p, bt));
+    frame.render_widget(widget, popup);
+}
+
+fn widget_accent_color(hex: Option<&str>, fallback: Color) -> Color {
+    hex.and_then(parse_hex_rgb).unwrap_or(fallback)
+}
+
+fn modal_key(modal: &ActiveModal) -> &'static str {
+    match modal {
+        ActiveModal::None => "none",
+        ActiveModal::Help => "help",
+        ActiveModal::Tree => "tree",
+        ActiveModal::CommandPalette => "palette",
+        ActiveModal::ReverseSearch => "reverse_search",
+        ActiveModal::ProviderPicker => "provider",
+        ActiveModal::ModelPicker => "model",
+        ActiveModal::ThemePicker => "theme",
+        ActiveModal::Login => "login",
+        ActiveModal::AddProvider => "add_provider",
+        ActiveModal::Diff => "diff",
+        ActiveModal::Agents => "agents",
+        ActiveModal::AgentProfiles => "agent",
+        ActiveModal::AgentEditor => "agent_editor",
+        ActiveModal::ToolsExt => "tools_ext",
+        ActiveModal::ExtensionPanel => "ext_panel",
+        ActiveModal::Templates => "templates",
+        ActiveModal::CopyPicker => "copy",
+        ActiveModal::Doctor => "doctor",
+        ActiveModal::Pins => "pins",
+        ActiveModal::Ask => "ask",
+        ActiveModal::PlanApproval => "plan",
+        ActiveModal::Approval => "approval",
+        ActiveModal::Confirm => "confirm",
     }
 }
 
@@ -2114,12 +2353,41 @@ fn popup_block<'a>(title: String, palette: &ThemePalette, border_type: BorderTyp
         .style(Style::default().bg(palette.panel_bg).fg(palette.fg))
 }
 
+fn modal_popup_block<'a>(
+    state: &AppState,
+    default_title: String,
+    palette: &ThemePalette,
+    border_type: BorderType,
+) -> Block<'a> {
+    let key = modal_key(&state.modal);
+    let title = state
+        .ext_ui
+        .modal_title_overrides
+        .get(key)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" {s} "))
+        .unwrap_or(default_title);
+    let mut block = popup_block(title, palette, border_type);
+    if let Some(ref banner) = state.ext_ui.modal_footer_banner {
+        let trimmed = banner.trim();
+        if !trimmed.is_empty() {
+            let rendered = state.render_widget_template(trimmed);
+            block = block.title_bottom(Line::from(Span::styled(
+                format!(" {rendered} "),
+                Style::default().fg(palette.muted),
+            )));
+        }
+    }
+    block
+}
+
 fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(76, 74, area);
     frame.render_widget(Clear, popup);
     let kb = &state.keybindings;
     let l = state.language;
-    let lines = vec![
+    let mut lines = vec![
         Line::from(Span::styled(tr(l, "shortcuts_heading"), Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
         Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.quit, tr(l, "hk_quit"), kb.cancel, tr(l, "hk_cancel"))),
         Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.palette, tr(l, "hk_palette"), kb.reverse_search, tr(l, "hk_reverse"))),
@@ -2136,12 +2404,32 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         Line::from("  /model · /provider · /login · /search · /retry · /undo · /diff · /agent · /agents"),
         Line::from("  /templates · /ext · /mcp · /attach · /pin · /pins · /copy · /doctor"),
         Line::from("  /bansos · /lang · /density · /bell · /touchbar · /transparent · /ascii"),
-        Line::from(""),
-        Line::from(Span::styled(tr(state.language, "close_hint"), Style::default().fg(p.muted))),
     ];
+    if !state.ext_keybindings.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "  Extension keybindings",
+            Style::default().fg(p.accent_alt).add_modifier(Modifier::BOLD),
+        )));
+        for ek in &state.ext_keybindings {
+            lines.push(Line::from(format!("  {:<10} {} ({})", ek.key, ek.command, ek.description)));
+        }
+    }
+    if !state.ext_commands.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "  Extension commands",
+            Style::default().fg(p.accent_alt).add_modifier(Modifier::BOLD),
+        )));
+        for ec in &state.ext_commands {
+            lines.push(Line::from(format!("  {:<14} {}", ec.name, ec.description)));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(tr(state.language, "close_hint"), Style::default().fg(p.muted))));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(format!(" {} ", tr(state.language, "help_title")), p, bt))
+            .block(modal_popup_block(state, format!(" {} ", tr(state.language, "help_title")), p, bt))
             .wrap(Wrap { trim: false }),
         popup,
     );
@@ -2212,7 +2500,7 @@ fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
             })
             .collect()
     };
-    frame.render_widget(List::new(items).block(popup_block(title, p, bt)), popup);
+    frame.render_widget(List::new(items).block(modal_popup_block(state, title, p, bt)), popup);
 }
 
 fn render_palette_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
@@ -2238,7 +2526,7 @@ fn render_palette_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &The
     }
     let title = title_with_pos(tr(state.language, "palette_title"), total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -2265,7 +2553,7 @@ fn render_reverse_search_modal(frame: &mut Frame, area: Rect, state: &AppState, 
     }
     let title = title_with_pos(tr(state.language, "history_title"), total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -2335,7 +2623,7 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
         visible_rows,
     );
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -2401,7 +2689,7 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         visible_rows,
     );
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -2463,7 +2751,7 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         visible_rows,
     );
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -2504,7 +2792,7 @@ fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(tr(l, "login_title").into(), p, bt))
+            .block(modal_popup_block(state, tr(l, "login_title").into(), p, bt))
             .wrap(Wrap { trim: false }),
         popup,
     );
@@ -2583,7 +2871,7 @@ fn render_add_provider_modal(
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(tr(l, "add_provider_title").into(), p, bt))
+            .block(modal_popup_block(state, tr(l, "add_provider_title").into(), p, bt))
             .wrap(Wrap { trim: false }),
         popup,
     );
@@ -2616,13 +2904,13 @@ fn render_diff_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         frame.render_widget(
             Paragraph::new(lines)
                 .scroll((state.diff_scroll, 0))
-                .block(popup_block(title, p, bt)),
+                .block(modal_popup_block(state, title, p, bt)),
             popup,
         );
         return;
     }
 
-    let block = popup_block(title, p, bt);
+    let block = modal_popup_block(state, title, p, bt);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -2706,7 +2994,7 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
             popup.height.saturating_sub(2).max(1) as usize,
         )
     };
-    let block = popup_block(title, p, bt);
+    let block = modal_popup_block(state, title, p, bt);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -2810,7 +3098,7 @@ fn render_agent_profiles_modal(
         sel,
         popup.height.saturating_sub(6).max(1) as usize,
     );
-    let block = popup_block(title, p, bt);
+    let block = modal_popup_block(state, title, p, bt);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -2916,7 +3204,7 @@ fn render_agent_editor_modal(
     let Some(ref ed) = state.agent_editor else {
         frame.render_widget(
             Paragraph::new(tr(l, "agent_editor_none"))
-                .block(popup_block(tr(l, "agent_editor_title_fallback").into(), p, bt)),
+                .block(modal_popup_block(state, tr(l, "agent_editor_title_fallback").into(), p, bt)),
             popup,
         );
         return;
@@ -2935,7 +3223,7 @@ fn render_agent_editor_modal(
         tr(l, "new_agent_heading").to_string()
     };
 
-    let block = popup_block(heading, p, bt);
+    let block = modal_popup_block(state, heading, p, bt);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -3150,7 +3438,7 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
         visible_rows,
     );
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -3179,7 +3467,7 @@ fn render_templates_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
         .collect();
     let title = title_with_pos(tr(state.language, "templates_title"), total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -3212,7 +3500,7 @@ fn render_copy_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     };
     let title = title_with_pos(tr(state.language, "copy_title"), total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -3235,7 +3523,7 @@ fn render_doctor_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(tr(state.language, "doctor_title").into(), p, bt)),
+            .block(modal_popup_block(state, tr(state.language, "doctor_title").into(), p, bt)),
         popup,
     );
 }
@@ -3269,7 +3557,7 @@ fn render_pins_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     };
     let title = title_with_pos(tr(state.language, "pins_title"), total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
+        List::new(items).block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -3310,7 +3598,7 @@ fn render_ask_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePa
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(title, p, bt)),
+            .block(modal_popup_block(state, title, p, bt)),
         popup,
     );
 }
@@ -3351,7 +3639,7 @@ fn render_plan_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(tr(state.language, "plan_title").into(), p, bt)),
+            .block(modal_popup_block(state, tr(state.language, "plan_title").into(), p, bt)),
         popup,
     );
 }
@@ -3413,7 +3701,7 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(tr(l, "approval_title").into(), p, bt)),
+            .block(modal_popup_block(state, tr(l, "approval_title").into(), p, bt)),
         popup,
     );
 }
@@ -3440,7 +3728,7 @@ fn render_confirm_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &The
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(format!(" {} ", tr(state.language, "confirm_title")), p, bt)),
+            .block(modal_popup_block(state, format!(" {} ", tr(state.language, "confirm_title")), p, bt)),
         popup,
     );
 }

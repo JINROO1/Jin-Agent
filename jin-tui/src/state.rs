@@ -116,6 +116,8 @@ pub enum ActiveModal {
     AgentEditor,
     /// Extensions / MCP / Tools manager (`/ext`, `/mcp`, `/tools manage`).
     ToolsExt,
+    /// Scrollable modal rendered by a trusted extension `[[panels]]` entry (`/ext panel <id>`).
+    ExtensionPanel,
     /// Reusable prompt templates (`/templates`).
     Templates,
     /// Selective code-block / reply copy picker (`/copy`).
@@ -377,6 +379,112 @@ pub enum TouchAction {
     Theme,
     /// Jump to latest message.
     Latest,
+    /// Custom touch-bar button declared by a trusted extension (`AppState::ext_touch_buttons[idx]`).
+    Custom(usize),
+}
+
+/// Global TUI chrome, layout, and native modal overrides loaded from trusted `[ui]` blocks.
+#[derive(Debug, Clone)]
+pub struct ExtUiOverrides {
+    /// Optional brand title replacement in header & welcome screen.
+    pub brand_title: Option<String>,
+    /// Optional welcome screen subtitle override.
+    pub welcome_subtitle: Option<String>,
+    /// Optional prompt box placeholder text override.
+    pub input_placeholder: Option<String>,
+    /// Optional idle header status label override (replaces `ready`).
+    pub status_ready: Option<String>,
+    /// Header placement (`"top"`, `"bottom"`, `"hidden"`).
+    pub header_position: String,
+    /// Sidebar placement (`"right"`, `"left"`).
+    pub sidebar_position: String,
+    /// Input box placement (`"bottom"`, `"top"`).
+    pub input_position: String,
+    /// Suppress built-in welcome rows when `true`.
+    pub hide_default_welcome: bool,
+    /// Native modal title overrides keyed by modal slug (`help`, `palette`, `provider`, etc.).
+    pub modal_title_overrides: HashMap<String, String>,
+    /// Optional footer banner rendered at the bottom of open modals.
+    pub modal_footer_banner: Option<String>,
+}
+
+impl Default for ExtUiOverrides {
+    fn default() -> Self {
+        Self {
+            brand_title: None,
+            welcome_subtitle: None,
+            input_placeholder: None,
+            status_ready: None,
+            header_position: "top".into(),
+            sidebar_position: "right".into(),
+            input_position: "bottom".into(),
+            hide_default_welcome: false,
+            modal_title_overrides: HashMap::new(),
+            modal_footer_banner: None,
+        }
+    }
+}
+
+/// Custom UI widget registered by a trusted extension (`[[widgets]]`).
+#[derive(Debug, Clone)]
+pub struct ExtWidgetItem {
+    /// Owning extension name.
+    pub ext_name: String,
+    /// Widget identifier.
+    pub id: String,
+    /// Slot name (`header`, `sidebar`, `welcome`, `footer`, `status_bar`).
+    pub slot: String,
+    /// Optional heading.
+    pub title: Option<String>,
+    /// Pre-evaluated or template text supporting `{provider}`, `{model}`, etc.
+    pub template: String,
+    /// Optional `#RRGGBB` color accent.
+    pub color_hex: Option<String>,
+    /// Display sort priority.
+    pub order: i32,
+}
+
+/// Custom `/` slash command registered by a trusted extension (`[[commands]]`).
+#[derive(Debug, Clone)]
+pub struct ExtCommandItem {
+    /// Owning extension name.
+    pub ext_name: String,
+    /// Normalized command name with leading `/`.
+    pub name: String,
+    /// Description shown in autocomplete & command palette.
+    pub description: String,
+    /// Optional shell command.
+    pub command: Option<String>,
+    /// Optional WASM module path.
+    pub wasm_module: Option<String>,
+    /// Optional WASM exported function name.
+    pub wasm_export: Option<String>,
+    /// Optional panel ID to open when invoked.
+    pub open_panel: Option<String>,
+    /// Output rendering mode (`note`, `toast`, `panel`, `prompt`).
+    pub output_mode: String,
+}
+
+/// Custom tactile button appended to the touch bar by a trusted extension (`[[touch_buttons]]`).
+#[derive(Debug, Clone)]
+pub struct ExtTouchButtonItem {
+    /// Visible label (e.g. `[Deploy]`).
+    pub label: String,
+    /// Slash command invoked on click/tap.
+    pub command: String,
+    /// Optional `#RRGGBB` color.
+    pub color_hex: Option<String>,
+}
+
+/// Custom global keybinding bound by a trusted extension (`[[keybindings]]`).
+#[derive(Debug, Clone)]
+pub struct ExtKeybindingItem {
+    /// Key chord string (e.g. `Ctrl+B`, `F5`).
+    pub key: String,
+    /// Slash command executed when pressed.
+    pub command: String,
+    /// Short description shown in `/help`.
+    pub description: String,
 }
 
 /// Interactive quick-action button rendered directly on the input border.
@@ -700,6 +808,28 @@ pub struct AppState {
     pub tool_rows: Vec<(String, String, bool)>,
     /// Discovered extension rows.
     pub extension_rows: Vec<ExtRow>,
+    /// Active custom theme palette loaded from a trusted extension `[[themes]]` entry.
+    pub custom_theme_palette: Option<crate::themes::ThemePalette>,
+    /// Active custom extension theme name (if any).
+    pub custom_theme_name: Option<String>,
+    /// Active extension panel title (`/ext panel <id>`).
+    pub ext_panel_title: String,
+    /// Active extension panel output text.
+    pub ext_panel_body: String,
+    /// Active extension panel scroll offset.
+    pub ext_panel_scroll: u16,
+    /// Trusted extension global UI/layout/modal overrides (`[ui]`).
+    pub ext_ui: ExtUiOverrides,
+    /// Trusted extension widgets placed in header/sidebar/welcome/footer slots (`[[widgets]]`).
+    pub ext_widgets: Vec<ExtWidgetItem>,
+    /// Trusted extension custom `/` slash commands (`[[commands]]`).
+    pub ext_commands: Vec<ExtCommandItem>,
+    /// Trusted extension custom touch-bar buttons (`[[touch_buttons]]`).
+    pub ext_touch_buttons: Vec<ExtTouchButtonItem>,
+    /// Trusted extension global keybindings (`[[keybindings]]`).
+    pub ext_keybindings: Vec<ExtKeybindingItem>,
+    /// Trusted extension custom theme names (`[[themes]]`).
+    pub ext_theme_names: Vec<String>,
     /// Configured MCP server summaries.
     pub mcp_rows: Vec<String>,
     /// Reusable prompt templates.
@@ -890,6 +1020,17 @@ impl AppState {
             model_picker_provider: None,
             tool_rows: Vec::new(),
             extension_rows: Vec::new(),
+            custom_theme_palette: None,
+            custom_theme_name: None,
+            ext_panel_title: String::new(),
+            ext_panel_body: String::new(),
+            ext_panel_scroll: 0,
+            ext_ui: ExtUiOverrides::default(),
+            ext_widgets: Vec::new(),
+            ext_commands: Vec::new(),
+            ext_touch_buttons: Vec::new(),
+            ext_keybindings: Vec::new(),
+            ext_theme_names: Vec::new(),
             mcp_rows: Vec::new(),
             templates: Vec::new(),
             copy_entries: Vec::new(),
@@ -1132,12 +1273,20 @@ impl AppState {
             let cmd = &text[..space_pos];
             let arg = text[space_pos + 1..].to_ascii_lowercase();
             return match cmd {
-                "/theme" => ThemeKind::ALL
-                    .iter()
-                    .map(|t| t.as_str())
-                    .filter(|n| n.starts_with(&arg))
-                    .map(|n| (format!("/theme {n}"), "theme".into()))
-                    .collect(),
+                "/theme" => {
+                    let mut out: Vec<(String, String)> = ThemeKind::ALL
+                        .iter()
+                        .map(|t| t.as_str())
+                        .filter(|n| n.starts_with(&arg))
+                        .map(|n| (format!("/theme {n}"), "theme".into()))
+                        .collect();
+                    for n in &self.ext_theme_names {
+                        if n.to_ascii_lowercase().starts_with(&arg) {
+                            out.push((format!("/theme {n}"), "extension theme".into()));
+                        }
+                    }
+                    out
+                }
                 "/lang" => ["en", "es"]
                     .iter()
                     .filter(|n| n.starts_with(&arg))
@@ -1236,22 +1385,85 @@ impl AppState {
             };
         }
         let needle = text.to_ascii_lowercase();
-        SLASH_COMMANDS
+        let mut out: Vec<(String, String)> = SLASH_COMMANDS
             .iter()
             .filter(|(cmd, _)| cmd.starts_with(&needle))
             .map(|(cmd, desc)| ((*cmd).to_string(), (*desc).to_string()))
-            .collect()
+            .collect();
+        for ext_cmd in &self.ext_commands {
+            let lc = ext_cmd.name.to_ascii_lowercase();
+            if lc.starts_with(&needle) && !out.iter().any(|(c, _)| c == &ext_cmd.name) {
+                let desc = if ext_cmd.description.trim().is_empty() {
+                    format!("extension: {}", ext_cmd.ext_name)
+                } else {
+                    ext_cmd.description.clone()
+                };
+                out.push((ext_cmd.name.clone(), desc));
+            }
+        }
+        out
     }
 
     /// Returns filtered command palette rows matching `modal_query`.
     pub fn filtered_palette(&self) -> Vec<(String, String)> {
-        SLASH_COMMANDS
+        let mut out: Vec<(String, String)> = SLASH_COMMANDS
             .iter()
             .filter(|(cmd, desc)| {
                 fuzzy_match(cmd, &self.modal_query) || fuzzy_match(desc, &self.modal_query)
             })
             .map(|(c, d)| ((*c).to_string(), (*d).to_string()))
-            .collect()
+            .collect();
+        for ext_cmd in &self.ext_commands {
+            let desc = if ext_cmd.description.trim().is_empty() {
+                format!("extension: {}", ext_cmd.ext_name)
+            } else {
+                ext_cmd.description.clone()
+            };
+            if (fuzzy_match(&ext_cmd.name, &self.modal_query)
+                || fuzzy_match(&desc, &self.modal_query))
+                && !out.iter().any(|(c, _)| c == &ext_cmd.name)
+            {
+                out.push((ext_cmd.name.clone(), desc));
+            }
+        }
+        out
+    }
+
+    /// Returns trusted extension widgets sorted by `order` for the given slot.
+    pub fn ext_widgets_for(&self, slot: &str) -> Vec<&ExtWidgetItem> {
+        let mut list: Vec<&ExtWidgetItem> = self
+            .ext_widgets
+            .iter()
+            .filter(|w| {
+                let s = w.slot.trim().to_ascii_lowercase();
+                if slot == "footer" || slot == "status_bar" {
+                    s == "footer" || s == "status_bar"
+                } else {
+                    s == slot
+                }
+            })
+            .collect();
+        list.sort_by_key(|w| w.order);
+        list
+    }
+
+    /// Substitutes live runtime placeholders in an extension widget template.
+    pub fn render_widget_template(&self, template: &str) -> String {
+        let branch = self.git_branch.as_deref().unwrap_or("-");
+        let tokens = crate::helpers::format_tokens_compact(self.active_context_tokens());
+        let theme = self
+            .custom_theme_name
+            .as_deref()
+            .unwrap_or_else(|| self.theme.as_str());
+        let wd = self.session.workdir().display().to_string();
+        template
+            .replace("{provider}", &self.provider)
+            .replace("{model}", &self.model)
+            .replace("{branch}", branch)
+            .replace("{tokens}", &tokens)
+            .replace("{workdir}", &wd)
+            .replace("{theme}", theme)
+            .replace("{lang}", self.language.as_str())
     }
 
     /// Returns sessions matching `tree_filter` inside the unified `/sessions` / `/tree` modal.
@@ -1290,6 +1502,19 @@ impl AppState {
     }
 
     /// Returns themes matching `modal_query`.
+    /// Returns the resolved color palette honoring trusted extension theme overrides.
+    pub fn active_palette(&self) -> crate::themes::ThemePalette {
+        if let Some(p) = self.custom_theme_palette {
+            return if self.term_caps.truecolor {
+                p
+            } else {
+                p.downgrade_to_256()
+            };
+        }
+        self.theme
+            .resolved_palette(self.transparent_bg, self.term_caps.truecolor)
+    }
+
     pub fn filtered_themes(&self) -> Vec<ThemeKind> {
         let q = self.modal_query.trim().to_ascii_lowercase();
         let mut out: Vec<ThemeKind> = ThemeKind::ALL
