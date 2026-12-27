@@ -25,8 +25,8 @@ pub use state::{
 };
 pub use themes::{TerminalCaps, ThemeKind, ThemePalette};
 pub use ui::{
-    compute_touch_regions, compute_transcript_max_scroll, draw, list_window, wrap_styled_lines,
-    COMPACT_WIDTH_BREAKPOINT, SIDEBAR_BREAKPOINT,
+    compute_touch_regions, compute_transcript_max_scroll, compute_ui_cache, draw, list_window,
+    wrap_styled_lines, COMPACT_WIDTH_BREAKPOINT, SIDEBAR_BREAKPOINT,
 };
 
 #[cfg(test)]
@@ -700,17 +700,31 @@ mod tests {
     fn theme_picker_22_themes_narrow_termux_fuzzy_files_diff_agents_and_streaming_tail() {
         use crate::helpers::{find_workspace_conflicts, parse_diff_files, suggest_at_mentions};
 
-        // 1. All 22 themes + light/dark categorization + live preview open/filter.
-        assert_eq!(ThemeKind::ALL.len(), 22);
+        // 1. All 29 themes (including 7 pure #000000 AMOLED themes) + light/dark categorization + live preview open/filter.
+        assert_eq!(ThemeKind::ALL.len(), 29);
         assert!(ThemeKind::SolarizedLight.is_light());
         assert!(ThemeKind::RosePineDawn.is_light());
         assert!(!ThemeKind::TokyoNight.is_light());
+        assert!(!ThemeKind::AmoledCyan.is_light());
+        assert_eq!(ThemeKind::AmoledCyan.palette().bg, ratatui::style::Color::Rgb(0, 0, 0));
 
         let mut state = sample_state();
         state.open_theme_picker();
         assert_eq!(state.modal, ActiveModal::ThemePicker);
         assert_eq!(state.theme_before_preview, Some(ThemeKind::NeoTerminal));
-        assert_eq!(state.filtered_themes().len(), 22);
+        assert_eq!(state.filtered_themes().len(), 29);
+        state.modal_query = "amoled".into();
+        let amoled = state.filtered_themes();
+        let amoled_exact: Vec<_> = amoled
+            .iter()
+            .copied()
+            .filter(|t| t.as_str().starts_with("amoled-"))
+            .collect();
+        assert_eq!(amoled_exact.len(), 7);
+        assert!(amoled[..7].iter().all(|t| t.as_str().starts_with("amoled-")));
+        for t in &amoled_exact {
+            assert_eq!(t.palette().bg, ratatui::style::Color::Rgb(0, 0, 0));
+        }
         state.modal_query = "rose".into();
         let rose = state.filtered_themes();
         assert!(rose.contains(&ThemeKind::RosePine));
@@ -853,5 +867,123 @@ mod tests {
         );
         assert!(wrapped.len() >= 3);
         assert!(wrapped.iter().all(|l| l.width() <= 12));
+    }
+
+    #[test]
+    fn test_input_visual_cursor_selection_drafts_and_amoled_themes() {
+        use crate::state::{TranscriptPos, TranscriptSelection};
+        use ratatui::style::Color;
+
+        // 1. Input buffer undo/redo, word navigation, and visual wrapping layout
+        let mut input = InputBuffer::new();
+        assert!(input.is_empty());
+        input.insert_str("hola mundo rustico");
+        assert_eq!(input.as_str(), "hola mundo rustico");
+
+        input.undo();
+        assert_eq!(input.as_str(), "");
+        input.redo();
+        assert_eq!(input.as_str(), "hola mundo rustico");
+
+        // Word navigation
+        input.move_word_left();
+        let cur_word = input.cursor();
+        assert!(cur_word < "hola mundo rustico".len());
+        input.move_word_right();
+        assert_eq!(input.cursor(), "hola mundo rustico".len());
+
+        // Visual layout wrapping & cursor placement
+        let layout = input.wrap_layout("> ", 12);
+        assert!(layout.rows.len() >= 2);
+        assert_eq!(layout.cursor_row, layout.rows.len() - 1);
+
+        // Visual click placement
+        input.set_cursor_visual("> ", 12, 0, 3);
+        assert!(input.cursor() <= 5);
+
+        // Visual multiline Up/Down
+        let mut multiline = InputBuffer::new();
+        multiline.insert_str("first line text\nsecond line text\nthird line text");
+        assert_eq!(multiline.cursor(), "first line text\nsecond line text\nthird line text".len());
+        let moved_up = multiline.move_visual_up("> ", 40);
+        assert!(moved_up);
+        let moved_up_again = multiline.move_visual_up("> ", 40);
+        assert!(moved_up_again);
+        let at_top = multiline.move_visual_up("> ", 40);
+        assert!(!at_top, "should be at top row");
+        let moved_down = multiline.move_visual_down("> ", 40);
+        assert!(moved_down);
+
+        // 2. Transcript selection & text extraction
+        let mut state = sample_state();
+        state.ui_cache.wrapped_transcript_plain = vec![
+            "▸ you  12:00".to_string(),
+            "  ▌ Show a Rust function".to_string(),
+            "◈ jin  jin-echo-v1 · 12:00".to_string(),
+            "  fn greet() -> &'static str {".to_string(),
+            "      \"hello\"".to_string(),
+            "  }".to_string(),
+        ];
+        let sel = TranscriptSelection {
+            anchor: TranscriptPos { row: 3, col: 2 },
+            head: TranscriptPos { row: 4, col: 13 },
+            dragging: false,
+        };
+        assert!(!sel.is_empty());
+        let (s_pos, e_pos) = sel.ordered();
+        assert_eq!(s_pos.row, 3);
+        assert_eq!(e_pos.row, 4);
+
+        state.transcript_selection = Some(sel);
+        let extracted = state.extract_selected_transcript_text();
+        assert!(extracted.is_some());
+        let txt = extracted.unwrap();
+        assert!(txt.contains("fn greet()"));
+        assert!(txt.contains("\"hello\""));
+
+        // Clear selection
+        state.clear_transcript_selection();
+        assert!(state.transcript_selection.is_none());
+        assert!(!state.selection_mode);
+
+        // 3. Draft persistence across session switches
+        let session_id = state.session.id.to_string();
+        state.input.set("draft for session alpha".to_string());
+        state.save_current_draft();
+        assert_eq!(state.drafts.get(&session_id).map(|s| s.as_str()), Some("draft for session alpha"));
+
+        state.input.clear();
+        assert_eq!(state.input.as_str(), "");
+        state.restore_draft_for(&session_id);
+        assert_eq!(state.input.as_str(), "draft for session alpha");
+
+        // 4. 7 Pure AMOLED themes
+        let amoled_themes = [
+            ThemeKind::AmoledCyan,
+            ThemeKind::AmoledEmerald,
+            ThemeKind::AmoledCrimson,
+            ThemeKind::AmoledViolet,
+            ThemeKind::AmoledAmber,
+            ThemeKind::AmoledNord,
+            ThemeKind::AmoledMono,
+        ];
+        for t in &amoled_themes {
+            assert!(t.as_str().starts_with("amoled-"));
+            let pal = t.resolved_palette(false, true);
+            assert_eq!(pal.bg, Color::Rgb(0, 0, 0), "theme {:?} must be pitch black #000000", t);
+        }
+        assert_eq!(ThemeKind::ALL.len(), 29);
+
+        // 5. Headless draw with selection mode, dim placeholder, and AMOLED theme
+        state.theme = ThemeKind::AmoledCyan;
+        state.input.clear();
+        state.selection_mode = true;
+        state.show_touch_bar = true;
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("term");
+        let area = Rect::new(0, 0, 80, 24);
+        state.ui_cache = compute_ui_cache(area, &state);
+        term.draw(|f| draw(f, &state)).expect("draw with selection mode");
+        let buf: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(buf.contains("[Sel*]") || buf.contains("[S*]"));
     }
 }

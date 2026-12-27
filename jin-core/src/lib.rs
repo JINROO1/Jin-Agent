@@ -42,9 +42,10 @@ pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSc
 pub use resilience::{
     build_http_client, extract_model_context_window, fetch_provider_models,
     fetch_provider_models_with_meta, fuzzy_tool_name, is_read_only_tool, is_termux,
-    prune_sessions, repair_tool_call_json, route_model, run_hooks, termux_clipboard_set,
-    termux_notify, termux_wake_lock, validate_json_schema_subset, HookConfig, HookEvent,
-    LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
+    prune_sessions, repair_tool_call_json, route_model, run_hooks, termux_clipboard_get,
+    termux_clipboard_set, termux_notify, termux_wake_lock, validate_json_schema_subset,
+    HookConfig, HookEvent, LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats,
+    CONFIG_SCHEMA_VERSION,
 };
 pub use session::{ImageAttachment, Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
 pub use subagent_runner::{AgentSubagentRunner, SubagentAgentTemplate};
@@ -718,5 +719,48 @@ fn run() {
         .with_permission_rules(Arc::new(std::sync::RwLock::new(rules)));
         let report = agent.compact_smart().await;
         assert!(report.folded_messages >= 1 || report.projected_tool_results >= 1);
+    }
+
+    #[tokio::test]
+    async fn unlimited_iterations_zero_completes_multi_step_turn_and_migrates_legacy_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 2\ndefault_provider = \"local-echo\"\ndefault_model = \"jin-echo-v1\"\nmax_tool_iterations = 50\ncompaction_threshold = 100000\ncompaction_keep_recent = 6\ntemperature = 0.4\nthinking_level = \"medium\"\ntheme = \"neo-terminal\"\nsystem_prompt = \"Jin\"\nmemory_backend = \"local\"\n",
+        )
+        .expect("write legacy cfg");
+        let migrated = JinConfig::load_from(&cfg_path).expect("load migrated");
+        assert_eq!(migrated.max_tool_iterations, 0);
+        assert_eq!(migrated.schema_version, CONFIG_SCHEMA_VERSION);
+
+        // Explicit positive limit stays respected in config.
+        let explicit_path = tmp.path().join("explicit.toml");
+        std::fs::write(
+            &explicit_path,
+            "schema_version = 2\ndefault_provider = \"local-echo\"\ndefault_model = \"jin-echo-v1\"\nmax_tool_iterations = 12\ncompaction_threshold = 100000\ncompaction_keep_recent = 6\ntemperature = 0.4\nthinking_level = \"medium\"\ntheme = \"neo-terminal\"\nsystem_prompt = \"Jin\"\nmemory_backend = \"local\"\n",
+        )
+        .expect("write explicit cfg");
+        let explicit = JinConfig::load_from(&explicit_path).expect("load explicit");
+        assert_eq!(explicit.max_tool_iterations, 12);
+
+        let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
+        let reg = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
+        let agent_cfg = AgentConfig {
+            provider: "local-echo".into(),
+            model: "jin-echo-v1".into(),
+            max_tool_iterations: 0,
+            ..Default::default()
+        };
+        let mut agent = Agent::new(
+            agent_cfg,
+            Session::ephemeral("unlim", tmp.path()),
+            reg,
+            Arc::new(ProviderRegistry::from_config(&migrated)),
+            Arc::new(CapabilityGate::new().expect("gate")),
+        );
+        let (tx, _rx) = mpsc::channel(32);
+        let out = agent.run_prompt("/tool-demo list", tx, None).await.expect("unlimited turn succeeds");
+        assert!(out.contains("Tool execution completed"));
     }
 }

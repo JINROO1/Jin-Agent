@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Current configuration schema version for versioned migrations.
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 /// Sliding-window RPM rate limiter per provider.
 #[derive(Debug, Clone)]
@@ -588,6 +588,34 @@ pub fn termux_clipboard_set(text: &str) -> Result<(), String> {
     } else {
         Err("termux-clipboard-set exited with error".into())
     }
+}
+
+/// Reads plain text from the Termux or system clipboard (`termux-clipboard-get`, `wl-paste`, `xclip`, `xsel`, `pbpaste`).
+pub fn termux_clipboard_get() -> Result<String, String> {
+    let candidates: &[(&str, &[&str])] = if is_termux() {
+        &[("termux-clipboard-get", &[])]
+    } else {
+        &[
+            ("termux-clipboard-get", &[]),
+            ("wl-paste", &["--no-newline"]),
+            ("xclip", &["-selection", "clipboard", "-o"]),
+            ("xsel", &["--clipboard", "--output"]),
+            ("pbpaste", &[]),
+        ]
+    };
+    for (bin, args) in candidates {
+        if let Ok(out) = Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+        }
+    }
+    Err("no clipboard reader available (install termux-api, wl-clipboard, or xclip)".into())
 }
 
 /// Displays a native Android notification via `termux-notification`.

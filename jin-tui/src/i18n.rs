@@ -105,6 +105,12 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::Es, "confirm_title") => "Confirmar Acción",
         (Lang::En, "confirm_hint") => "Press Y to allow · N / Esc to deny",
         (Lang::Es, "confirm_hint") => "Pulsa Y/S para permitir · N / Esc para denegar",
+        (Lang::En, "input_placeholder") => "Ask anything… (@file, /cmd, Alt+Enter=newline)",
+        (Lang::Es, "input_placeholder") => "Escribe aquí… (@archivo, /cmd, Alt+Enter=salto)",
+        (Lang::En, "selection_start") => "Selection mode: tap start then end of text (Esc cancel)",
+        (Lang::Es, "selection_start") => "Modo selección: toca inicio y fin del texto (Esc cancela)",
+        (Lang::En, "selection_end") => "Start set — tap end of text to copy",
+        (Lang::Es, "selection_end") => "Inicio marcado — toca el final del texto para copiar",
         _ => "ok",
     }
 }

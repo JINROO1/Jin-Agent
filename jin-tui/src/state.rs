@@ -8,11 +8,13 @@ use crate::helpers::{
 };
 use crate::highlight::{extract_code_blocks, extract_last_code_block};
 use crate::i18n::{tr, Lang};
-use crate::input_buf::InputBuffer;
+use crate::input_buf::{InputBuffer, WrappedInputLayout};
 use crate::keybindings::Keybindings;
 use crate::themes::{TerminalCaps, ThemeKind};
 use jin_core::{AgentEvent, JinConfig, Role, Session, ThinkingLevel};
 use jin_subagent::SubagentEvent;
+use ratatui::layout::Rect;
+use ratatui::text::Span;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -225,12 +227,25 @@ pub enum TouchAction {
     StopOrPalette,
     /// Expand/collapse tool cards.
     Tools,
+    /// Toggle touch/keyboard text selection mode inside the transcript.
+    Select,
     /// Open copy picker / copy last code.
     Copy,
     /// Cycle theme.
     Theme,
     /// Jump to latest message.
     Latest,
+}
+
+/// Interactive quick-action button rendered directly on the input border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputQuickAction {
+    /// Insert newline (`[↵]`).
+    Newline,
+    /// Paste clipboard text (`[📋]`).
+    Paste,
+    /// Submit prompt (`[➤]`).
+    Send,
 }
 
 /// Clickable/tappable hit area computed during rendering.
@@ -244,6 +259,74 @@ pub struct TouchRegion {
     pub y: u16,
     /// Action dispatched on click/tap.
     pub action: TouchAction,
+}
+
+/// 0-based visual coordinate inside the wrapped transcript (`row`, `col`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TranscriptPos {
+    /// Absolute wrapped visual line index inside transcript.
+    pub row: usize,
+    /// 0-based display column inside that wrapped visual line.
+    pub col: u16,
+}
+
+/// Active mouse or two-tap text selection range inside the chat transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscriptSelection {
+    /// Selection anchor coordinate (mouse down / first tap).
+    pub anchor: TranscriptPos,
+    /// Selection head coordinate (current drag / second tap).
+    pub head: TranscriptPos,
+    /// True while mouse left button is held down during drag.
+    pub dragging: bool,
+}
+
+impl TranscriptSelection {
+    /// Returns ordered `(start, end)` visual positions.
+    pub fn ordered(self) -> (TranscriptPos, TranscriptPos) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    /// Returns `true` when start == end (zero width).
+    pub fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// Cached geometry & wrapped plain-text snapshot from the active frame for accurate
+/// click-to-cursor placement, free transcript selection, scrollbar drags, and clickable rows.
+#[derive(Debug, Clone, Default)]
+pub struct UiCache {
+    /// Inner drawable area of the transcript pane.
+    pub transcript_inner: Rect,
+    /// Interactive vertical scrollbar area along the transcript border (when scrollable).
+    pub scrollbar_rect: Option<Rect>,
+    /// Maximum scroll lines for the transcript.
+    pub transcript_max_scroll: u16,
+    /// Current scroll offset from top of wrapped transcript lines.
+    pub transcript_scroll_y: u16,
+    /// Plain-text characters of every wrapped transcript line for exact selection extraction.
+    pub wrapped_transcript_plain: Vec<String>,
+    /// Absolute wrapped transcript row indices corresponding to clickable tool/thinking toggles.
+    pub tool_toggle_rows: Vec<usize>,
+    /// Inner drawable area of the prompt input box.
+    pub input_inner: Rect,
+    /// Exact wrapped layout of the current prompt input buffer.
+    pub input_layout: WrappedInputLayout,
+    /// Clickable quick buttons on the prompt input border (`[↵]`, `[📋]`, `[➤]`).
+    pub input_quick_buttons: Vec<(Rect, InputQuickAction)>,
+    /// Clickable file entries in the Inspector `Changed files` list (`(row_rect, path)`).
+    pub sidebar_file_rects: Vec<(Rect, String)>,
+    /// Clickable list item region when an interactive list modal is open.
+    pub modal_list_rect: Option<Rect>,
+    /// First item index currently visible in `modal_list_rect`.
+    pub modal_list_start: usize,
+    /// Total item count in the open list modal.
+    pub modal_list_len: usize,
 }
 
 /// Pending interactive `ask` tool dialog state.
@@ -377,6 +460,10 @@ pub struct AppState {
     pub sidebar_sections: SidebarSections,
     /// UTF-8 safe multiline bottom input buffer.
     pub input: InputBuffer,
+    /// Internal vertical scroll offset for long (>5 line) prompts.
+    pub input_scroll_y: u16,
+    /// Unsubmitted prompt drafts keyed by `session.id`.
+    pub drafts: HashMap<String, String>,
     /// Submitted prompt history (persisted in `~/.jin/agent/history`).
     pub history: Vec<String>,
     /// History browsing index (`None` when editing fresh input).
@@ -519,6 +606,12 @@ pub struct AppState {
     pub subagent_records: Vec<SubagentSummary>,
     /// Clickable hitboxes for the bottom touch bar.
     pub touch_regions: Vec<TouchRegion>,
+    /// Active mouse/two-tap selection inside the chat transcript.
+    pub transcript_selection: Option<TranscriptSelection>,
+    /// Two-tap Termux text selection mode (`[Sel]` / `Alt+S`).
+    pub selection_mode: bool,
+    /// Cached frame geometry & wrapped transcript lines for mouse/touch hit-testing.
+    pub ui_cache: UiCache,
     /// Estimated session cost in USD.
     pub estimated_cost_usd: f64,
     /// Equivalent commercial API spend saved using free/local models.
@@ -584,6 +677,8 @@ impl AppState {
             sidebar_width: 28,
             sidebar_sections: SidebarSections::default(),
             input: InputBuffer::new(),
+            input_scroll_y: 0,
+            drafts: HashMap::new(),
             history: Vec::new(),
             history_idx: None,
             prompt_queue: VecDeque::new(),
@@ -661,6 +756,9 @@ impl AppState {
             subagent_statuses: Vec::new(),
             subagent_records: Vec::new(),
             touch_regions: Vec::new(),
+            transcript_selection: None,
+            selection_mode: false,
+            ui_cache: UiCache::default(),
             estimated_cost_usd: cost,
             estimated_savings_usd: savings,
             bansos_indicator: jin_core::bansos::status_bar_text(),
@@ -1019,18 +1117,31 @@ impl AppState {
     /// Returns themes matching `modal_query`.
     pub fn filtered_themes(&self) -> Vec<ThemeKind> {
         let q = self.modal_query.trim().to_ascii_lowercase();
-        ThemeKind::ALL
+        let mut out: Vec<ThemeKind> = ThemeKind::ALL
             .iter()
             .copied()
             .filter(|t| {
                 q.is_empty()
                     || t.as_str().contains(&q)
+                    || t.description().to_ascii_lowercase().contains(&q)
                     || fuzzy_match(t.as_str(), &q)
                     || fuzzy_match(t.description(), &q)
                     || (q == "light" && t.is_light())
                     || (q == "dark" && !t.is_light())
             })
-            .collect()
+            .collect();
+        if !q.is_empty() {
+            out.sort_by_key(|t| {
+                if t.as_str().contains(&q) {
+                    0u8
+                } else if t.description().to_ascii_lowercase().contains(&q) {
+                    1
+                } else {
+                    2
+                }
+            });
+        }
+        out
     }
 
     /// Opens the live-preview theme picker, pre-selecting the current active theme.
@@ -1170,6 +1281,105 @@ impl AppState {
             })
             .collect()
     }
+
+    /// Saves the active unsubmitted input draft under the current session ID before switching.
+    pub fn save_current_draft(&mut self) {
+        let key = self.session.id.to_string();
+        let text = self.input.as_str().to_string();
+        if text.is_empty() {
+            self.drafts.remove(&key);
+        } else {
+            self.drafts.insert(key, text);
+        }
+    }
+
+    /// Restores any saved unsubmitted draft for `session_id` into `self.input`.
+    pub fn restore_draft_for(&mut self, session_id: &str) {
+        self.history_idx = None;
+        self.input_scroll_y = 0;
+        if let Some(draft) = self.drafts.get(session_id).cloned() {
+            self.input.set(draft);
+        } else {
+            self.input.clear();
+        }
+        self.dirty = true;
+    }
+
+    /// Clears any active transcript highlight and exits two-tap selection mode.
+    pub fn clear_transcript_selection(&mut self) {
+        if self.transcript_selection.take().is_some() || self.selection_mode {
+            self.selection_mode = false;
+            self.dirty = true;
+        }
+    }
+
+    /// Adjusts `input_scroll_y` so the active input cursor row stays visible in the prompt box.
+    pub fn ensure_input_cursor_visible(&mut self, visible_rows: usize) {
+        let vis = visible_rows.max(1);
+        let cur = self.ui_cache.input_layout.cursor_row;
+        let scroll = self.input_scroll_y as usize;
+        if cur < scroll {
+            self.input_scroll_y = cur as u16;
+        } else if cur >= scroll + vis {
+            self.input_scroll_y = (cur + 1 - vis) as u16;
+        }
+        let max_scroll = self.ui_cache.input_layout.rows.len().saturating_sub(vis);
+        if (self.input_scroll_y as usize) > max_scroll {
+            self.input_scroll_y = max_scroll as u16;
+        }
+    }
+
+    /// Extracts plain text covered by `transcript_selection` from `ui_cache.wrapped_transcript_plain`.
+    pub fn extract_selected_transcript_text(&self) -> Option<String> {
+        let sel = self.transcript_selection?;
+        if sel.is_empty() || self.ui_cache.wrapped_transcript_plain.is_empty() {
+            return None;
+        }
+        let (start, end) = sel.ordered();
+        let last_idx = self.ui_cache.wrapped_transcript_plain.len().saturating_sub(1);
+        let r0 = start.row.min(last_idx);
+        let r1 = end.row.min(last_idx);
+        let mut out_lines = Vec::new();
+        for r in r0..=r1 {
+            let line = &self.ui_cache.wrapped_transcript_plain[r];
+            let c_from = if r == r0 { start.col } else { 0 };
+            let c_to = if r == r1 { end.col } else { u16::MAX };
+            let slice = slice_plain_by_display_cols(line, c_from, c_to);
+            out_lines.push(slice.trim_end().to_string());
+        }
+        let joined = out_lines.join("\n");
+        if joined.trim().is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    }
+}
+
+fn slice_plain_by_display_cols(line: &str, col_from: u16, col_to: u16) -> String {
+    if col_to <= col_from {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut col: u16 = 0;
+    for ch in line.chars() {
+        let w = if ch.is_ascii() {
+            if ch.is_control() { 0 } else { 1 }
+        } else {
+            let mut buf = [0u8; 4];
+            let s: &str = &*ch.encode_utf8(&mut buf);
+            Span::raw(s).width() as u16
+        };
+        let end_col = col.saturating_add(w);
+        if end_col > col_from && col < col_to {
+            out.push(ch);
+        }
+        col = end_col;
+        if col >= col_to {
+            break;
+        }
+    }
+    out
 }
 
 /// High-level events fed into the Elm [`update`] reducer.

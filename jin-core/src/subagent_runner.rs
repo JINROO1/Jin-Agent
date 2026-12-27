@@ -115,7 +115,7 @@ impl SubagentRunner for AgentSubagentRunner {
         let cfg = AgentConfig {
             model: self.template.model.clone(),
             provider: self.template.provider.clone(),
-            max_tool_iterations: self.template.max_tool_iterations.min(25),
+            max_tool_iterations: self.template.max_tool_iterations,
             temperature: self.template.temperature,
             thinking_level: self.template.thinking_level,
             system_prompt: format!(

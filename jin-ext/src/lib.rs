@@ -30,7 +30,10 @@ pub use mcp_server::{
     install_extension_source, serve_mcp_stdio, serve_mcp_stdio_with_gate,
     validate_wasm_module_bytes, WasmPluginManifest,
 };
-pub use skills::{parse_skill_file, SkillLoader, SkillPackage};
+pub use skills::{
+    activate_global_skills, ensure_builtin_global_skills, parse_skill_file, SkillLoader,
+    SkillPackage, BUILTIN_SENIOR_SKILL_NAME,
+};
 
 #[cfg(test)]
 mod tests {
@@ -110,6 +113,29 @@ mod tests {
         let prompt = loader.active_prompt_section();
         assert!(prompt.contains("### rust-review") && prompt.contains("Check for unwrap()"));
         assert_eq!(loader.get("rust-review").map(|s| s.tags.clone()), Some(vec!["rust".to_string(), "audit".to_string()]));
+    }
+
+    #[test]
+    fn builtin_senior_skill_installs_globally_and_respects_user_customization() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let installed = ensure_builtin_global_skills(tmp.path()).expect("install");
+        assert_eq!(installed.len(), 1);
+        let skill_path = tmp.path().join(BUILTIN_SENIOR_SKILL_NAME).join("SKILL.md");
+        assert!(skill_path.is_file());
+
+        let mut loader = SkillLoader::new();
+        loader.load_dir(tmp.path()).expect("load");
+        let active = activate_global_skills(&mut loader);
+        assert_eq!(active, vec![BUILTIN_SENIOR_SKILL_NAME.to_string()]);
+        let prompt = loader.active_prompt_section();
+        assert!(prompt.contains("Senior Engineering Workflow"));
+        assert!(prompt.contains("Mandatory Build -> Verify -> Critique -> Fix Loop"));
+
+        // User-customized SKILL.md (without `builtin-managed: true`) must never be overwritten.
+        std::fs::write(&skill_path, "---\nname: senior-workflow\ntags: [global]\n---\n\nCustom rules.\n").expect("custom write");
+        let second = ensure_builtin_global_skills(tmp.path()).expect("second check");
+        assert!(second.is_empty());
+        assert!(std::fs::read_to_string(&skill_path).expect("read").contains("Custom rules."));
     }
 
     #[tokio::test]

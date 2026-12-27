@@ -18,8 +18,9 @@ use jin_core::{
     SubagentAgentTemplate, ThinkingLevel, ToolRegistry,
 };
 use jin_ext::{
-    install_extension_source, load_mcp_configs, register_mcp_server, register_trusted_extensions,
-    CodemodeRunner, CodemodeTool, ExtensionManager, ExtensionTrustStore, SkillLoader,
+    activate_global_skills, ensure_builtin_global_skills, install_extension_source,
+    load_mcp_configs, register_mcp_server, register_trusted_extensions, CodemodeRunner,
+    CodemodeTool, ExtensionManager, ExtensionTrustStore, SkillLoader,
 };
 use jin_rpc::{run_stdio_rpc, serve_rpc, RpcClient, RpcRuntime, AUTH_TOKEN_ENV};
 use jin_security::{compute_dir_sha256, CapabilityGate, KeyringStore};
@@ -173,11 +174,16 @@ async fn main() -> Result<()> {
             Commands::Skills => {
                 let mut loader = SkillLoader::new();
                 let dir = JinConfig::default_skills_dir();
+                let _ = ensure_builtin_global_skills(&dir);
                 loader.load_dir(&dir)?;
+                let _ = activate_global_skills(&mut loader);
                 let list = loader.list();
                 if list.is_empty() { println_safe(&format!("No skills found in {}", dir.display())); }
                 else if println_safe(&format!("Discovered skills ({}):", list.len())) {
-                    for s in list { if !println_safe(&format!("  {:<20} {}", s.name, s.description)) { break; } }
+                    for s in list {
+                        let status = if loader.is_active(&s.name) { "[active]" } else { "        " };
+                        if !println_safe(&format!("  {:<20} {} {}", s.name, status, s.description)) { break; }
+                    }
                 }
                 return Ok(());
             }
@@ -272,6 +278,19 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    let mut tui_cfg = cfg.clone();
+    if let Some(max_it) = cli.max_iterations {
+        tui_cfg.max_tool_iterations = max_it;
+    }
+    let prompt_suffix = {
+        let base_len = tui_cfg.system_prompt.len();
+        let full = agent.system_prompt();
+        if full.len() > base_len {
+            Some(full[base_len..].to_string())
+        } else {
+            None
+        }
+    };
     let theme = ThemeKind::from_name(cli.theme.as_deref().unwrap_or(&cfg.theme)).unwrap_or(ThemeKind::NeoTerminal);
     let keybindings = Keybindings::load_from(&JinConfig::default_home_dir().join("keybindings.toml"));
     run_tui_with_options(
@@ -280,9 +299,10 @@ async fn main() -> Result<()> {
         theme,
         keybindings,
         TuiLaunchOptions {
-            config: Some(cfg),
+            config: Some(tui_cfg),
             config_path: Some(config_path),
             subagent_rx,
+            system_prompt_suffix: prompt_suffix,
         },
     )
     .await
@@ -428,6 +448,8 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
 
     let mut system_prompt = cfg.system_prompt.clone();
     let home_dir = JinConfig::default_home_dir();
+    let skills_dir = JinConfig::default_skills_dir();
+    let _ = ensure_builtin_global_skills(&skills_dir);
     let instr_files = load_hierarchical_instructions(Some(&home_dir), &workdir);
     let instr_section = format_instructions_prompt(&instr_files);
     if !instr_section.is_empty() {
@@ -435,9 +457,13 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         system_prompt.push_str(&instr_section);
     }
     let mut skills = SkillLoader::new();
-    let _ = skills.load_dir(&JinConfig::default_skills_dir());
+    let _ = skills.load_dir(&skills_dir);
+    let _ = activate_global_skills(&mut skills);
     let active_skills_section = skills.active_prompt_section();
-    if !active_skills_section.is_empty() { system_prompt.push_str("\n\n"); system_prompt.push_str(&active_skills_section); }
+    if !active_skills_section.is_empty() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&active_skills_section);
+    }
 
     let compat = cfg.model_compat(&provider, &model);
     let agent_cfg = AgentConfig {
@@ -449,7 +475,6 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
     };
 
     let memory = Arc::new(MemoryBank::new(JinConfig::default_memory_dir(), cfg.cass_endpoint.clone()));
-    let skills_dir = JinConfig::default_skills_dir();
     let tools = Arc::new(ToolRegistry::with_builtins(Arc::clone(&memory), skills_dir.clone(), None));
     let codemode_pool = Arc::new(ToolRegistry::with_builtins(Arc::clone(&memory), skills_dir.clone(), None));
     let ext_mgr = load_extension_manager()?;

@@ -13,10 +13,10 @@ use crate::i18n::{tr, Lang};
 use crate::keybindings::Keybindings;
 use crate::state::{
     update, ActiveModal, AppEvent, AppState, ApprovalModalState, AskPromptState, ConfirmState,
-    SessionTreeEntry, TouchAction,
+    InputQuickAction, SessionTreeEntry, TouchAction, TranscriptPos, TranscriptSelection,
 };
 use crate::themes::ThemeKind;
-use crate::ui::{compute_touch_regions, compute_transcript_max_scroll, draw};
+use crate::ui::{compute_touch_regions, compute_transcript_max_scroll, compute_ui_cache, draw};
 use anyhow::Result;
 use async_trait::async_trait;
 use base64::Engine;
@@ -144,6 +144,8 @@ pub struct TuiLaunchOptions {
     pub config_path: Option<PathBuf>,
     /// Optional background subagent wakeup receiver.
     pub subagent_rx: Option<mpsc::Receiver<jin_subagent::SubagentEvent>>,
+    /// Global skills + hierarchical instruction suffix preserved across `/mode` switches.
+    pub system_prompt_suffix: Option<String>,
 }
 
 struct RuntimeCtx {
@@ -156,6 +158,7 @@ struct RuntimeCtx {
     cancel_tx: Option<watch::Sender<bool>>,
     pending_ask_reply: Option<oneshot::Sender<Result<String, CoreError>>>,
     pending_approval_reply: Option<oneshot::Sender<ApprovalDecision>>,
+    system_prompt_suffix: String,
 }
 
 impl RuntimeCtx {
@@ -323,6 +326,7 @@ pub async fn run_tui_with_wakeups(
             config: None,
             config_path: None,
             subagent_rx,
+            system_prompt_suffix: None,
         },
     )
     .await
@@ -394,6 +398,7 @@ pub async fn run_tui_with_options(
     let (term_tx, mut term_rx) = mpsc::channel::<TermEvent>(128);
     let (agent_tx, mut agent_rx) = mpsc::channel::<AgentEvent>(256);
 
+    let system_prompt_suffix = options.system_prompt_suffix.unwrap_or_default();
     let mut ctx = RuntimeCtx {
         agent,
         session_manager,
@@ -404,6 +409,7 @@ pub async fn run_tui_with_options(
         cancel_tx: None,
         pending_ask_reply: None,
         pending_approval_reply: None,
+        system_prompt_suffix,
     };
     ctx.refresh_catalogs(&mut state);
     ctx.refresh_tool_rows(&mut state).await;
@@ -614,6 +620,8 @@ pub async fn run_tui_with_options(
                 let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
                 state.touch_regions = compute_touch_regions(area, &state);
                 state.last_max_scroll = compute_transcript_max_scroll(area, &state);
+                state.ui_cache = compute_ui_cache(area, &state);
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
             }
             terminal.draw(|f| draw(f, &state))?;
             state.dirty = false;
@@ -758,6 +766,31 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
             _ => update(state, AppEvent::Scroll(-4)),
         },
         MouseEventKind::Down(_) => {
+            // 1. Modal list item click
+            if state.modal != ActiveModal::None {
+                if let Some(rect) = state.ui_cache.modal_list_rect {
+                    if m.column >= rect.x
+                        && m.column < rect.x + rect.width
+                        && m.row >= rect.y
+                        && m.row < rect.y + rect.height
+                    {
+                        let r = (m.row - rect.y) as usize;
+                        let idx = state.ui_cache.modal_list_start + r;
+                        if idx < state.ui_cache.modal_list_len {
+                            state.modal_selected = idx;
+                            if state.modal == ActiveModal::ThemePicker {
+                                if let Some(t) = state.filtered_themes().get(idx).copied() {
+                                    state.theme = t;
+                                }
+                            }
+                            state.dirty = true;
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 2. Touch bar regions
             let hit = state
                 .touch_regions
                 .iter()
@@ -777,11 +810,195 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                     }
                     TouchAction::Tools => update(state, AppEvent::ToggleTools),
                     TouchAction::Copy => open_copy_picker(state),
+                    TouchAction::Select => {
+                        state.selection_mode = !state.selection_mode;
+                        if state.selection_mode {
+                            state.push_toast(tr(state.language, "selection_start"), false);
+                        } else {
+                            state.clear_transcript_selection();
+                        }
+                        state.dirty = true;
+                    }
                     TouchAction::Theme => {
                         update(state, AppEvent::CycleTheme);
                         ctx.persist_ui_prefs(state);
                     }
                     TouchAction::Latest => update(state, AppEvent::JumpLatest),
+                }
+                return;
+            }
+
+            // 3. Prompt input quick buttons: [↵], [📋], [➤]
+            for (rect, action) in &state.ui_cache.input_quick_buttons {
+                if m.column >= rect.x
+                    && m.column < rect.x + rect.width
+                    && m.row >= rect.y
+                    && m.row < rect.y + rect.height
+                {
+                    match action {
+                        InputQuickAction::Newline => {
+                            state.input.insert_newline();
+                            state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                            state.dirty = true;
+                            return;
+                        }
+                        InputQuickAction::Paste => {
+                            if let Ok(clip) = jin_core::termux_clipboard_get() {
+                                if !clip.is_empty() {
+                                    state.input.insert_str(&clip);
+                                    state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                                    state.dirty = true;
+                                }
+                            }
+                            return;
+                        }
+                        InputQuickAction::Send => {
+                            let text = state.input.as_str().trim().to_string();
+                            if !text.is_empty() {
+                                state.input.clear();
+                                state.history_idx = None;
+                                state.input_scroll_y = 0;
+                                ctx.start_prompt(state, text);
+                                state.dirty = true;
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 4. Transcript scrollbar jump
+            if let Some(rect) = state.ui_cache.scrollbar_rect {
+                if m.column == rect.x && m.row >= rect.y && m.row < rect.y + rect.height {
+                    let rel_y = (m.row - rect.y) as f64;
+                    let total_h = rect.height.max(1) as f64;
+                    let ratio = (rel_y / total_h).clamp(0.0, 1.0);
+                    let target_scroll_y = (ratio * state.ui_cache.transcript_max_scroll as f64).round() as u16;
+                    state.scroll_from_bottom = state.ui_cache.transcript_max_scroll.saturating_sub(target_scroll_y);
+                    state.dirty = true;
+                    return;
+                }
+            }
+
+            // 5. Sidebar Changed files click -> open /diff
+            for (rect, path) in &state.ui_cache.sidebar_file_rects {
+                if m.column >= rect.x
+                    && m.column < rect.x + rect.width
+                    && m.row >= rect.y
+                    && m.row < rect.y + rect.height
+                {
+                    if let Some(pos) = state.diff_files.iter().position(|(p, _)| p == path) {
+                        state.diff_selected_file = pos;
+                    }
+                    state.modal = ActiveModal::Diff;
+                    state.diff_scroll = 0;
+                    state.dirty = true;
+                    return;
+                }
+            }
+
+            // 6. Prompt input visual cursor placement
+            let inp = state.ui_cache.input_inner;
+            if inp.width > 0
+                && inp.height > 0
+                && m.column >= inp.x
+                && m.column < inp.x + inp.width
+                && m.row >= inp.y
+                && m.row < inp.y + inp.height
+            {
+                let prefix = if state.ascii_mode { "> " } else { "› " };
+                let visual_row = (m.row - inp.y) as usize + state.input_scroll_y as usize;
+                let visual_col = m.column.saturating_sub(inp.x);
+                state.input.set_cursor_visual(prefix, inp.width, visual_row, visual_col);
+                state.dirty = true;
+                return;
+            }
+
+            // 7. Transcript text click / selection / tool toggle
+            let tr_inner = state.ui_cache.transcript_inner;
+            if tr_inner.width > 0
+                && tr_inner.height > 0
+                && m.column >= tr_inner.x
+                && m.column < tr_inner.x + tr_inner.width
+                && m.row >= tr_inner.y
+                && m.row < tr_inner.y + tr_inner.height
+            {
+                let rel_row = (m.row - tr_inner.y) as usize;
+                let abs_row = state.ui_cache.transcript_scroll_y as usize + rel_row;
+                let rel_col = m.column - tr_inner.x;
+                let pos = TranscriptPos { row: abs_row, col: rel_col };
+
+                if state.selection_mode {
+                    if let Some(mut sel) = state.transcript_selection.take() {
+                        sel.head = pos;
+                        sel.dragging = false;
+                        state.transcript_selection = Some(sel);
+                        if let Some(text) = state.extract_selected_transcript_text() {
+                            let _ = copy_osc52(&text);
+                            let _ = jin_core::termux_clipboard_set(&text);
+                            let count = text.chars().count();
+                            state.push_toast(
+                                tr(state.language, "selection_end").replace("{n}", &count.to_string()),
+                                false,
+                            );
+                        }
+                        state.selection_mode = false;
+                    } else {
+                        state.transcript_selection = Some(TranscriptSelection {
+                            anchor: pos,
+                            head: pos,
+                            dragging: false,
+                        });
+                        state.push_toast(tr(state.language, "selection_start"), false);
+                    }
+                    state.dirty = true;
+                    return;
+                }
+
+                if state.ui_cache.tool_toggle_rows.contains(&abs_row) {
+                    update(state, AppEvent::ToggleTools);
+                    return;
+                }
+
+                state.transcript_selection = Some(TranscriptSelection {
+                    anchor: pos,
+                    head: pos,
+                    dragging: true,
+                });
+                state.dirty = true;
+            }
+        }
+        MouseEventKind::Drag(_) => {
+            if let Some(ref mut sel) = state.transcript_selection {
+                if sel.dragging {
+                    let tr_inner = state.ui_cache.transcript_inner;
+                    if tr_inner.width > 0 && tr_inner.height > 0 {
+                        let clamped_row = m.row.clamp(tr_inner.y, tr_inner.y + tr_inner.height.saturating_sub(1));
+                        let clamped_col = m.column.clamp(tr_inner.x, tr_inner.x + tr_inner.width.saturating_sub(1));
+                        let abs_row = state.ui_cache.transcript_scroll_y as usize + (clamped_row - tr_inner.y) as usize;
+                        let rel_col = clamped_col - tr_inner.x;
+                        sel.head = TranscriptPos { row: abs_row, col: rel_col };
+                        state.dirty = true;
+                    }
+                }
+            }
+        }
+        MouseEventKind::Up(_) => {
+            if let Some(ref mut sel) = state.transcript_selection {
+                if sel.dragging {
+                    sel.dragging = false;
+                    if sel.is_empty() {
+                        state.transcript_selection = None;
+                    } else if let Some(text) = state.extract_selected_transcript_text() {
+                        let _ = copy_osc52(&text);
+                        let _ = jin_core::termux_clipboard_set(&text);
+                        let count = text.chars().count();
+                        state.push_toast(
+                            tr(state.language, "selection_end").replace("{n}", &count.to_string()),
+                            false,
+                        );
+                    }
+                    state.dirty = true;
                 }
             }
         }
@@ -839,6 +1056,45 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
     // Active modal takes precedence for regular keys.
     if state.modal != ActiveModal::None {
         handle_modal_key(state, key, ctx).await;
+        return;
+    }
+
+    // Two-tap selection mode toggle (`Alt+S`).
+    if key.modifiers.contains(KeyModifiers::ALT)
+        && (key.code == KeyCode::Char('s') || key.code == KeyCode::Char('S'))
+    {
+        state.selection_mode = !state.selection_mode;
+        if state.selection_mode {
+            state.push_toast(tr(state.language, "selection_start"), false);
+        } else {
+            state.clear_transcript_selection();
+        }
+        state.dirty = true;
+        return;
+    }
+
+    // Dismiss active transcript selection with Esc.
+    if key.code == KeyCode::Esc && (state.transcript_selection.is_some() || state.selection_mode) {
+        state.clear_transcript_selection();
+        return;
+    }
+
+    // Copy selected transcript text via Ctrl+C or 'c' (when input is empty).
+    if state.transcript_selection.is_some()
+        && ((key.modifiers.contains(KeyModifiers::CONTROL)
+            && (key.code == KeyCode::Char('c') || key.code == KeyCode::Char('C')))
+            || (state.input.is_empty() && key.code == KeyCode::Char('c')))
+    {
+        if let Some(text) = state.extract_selected_transcript_text() {
+            let _ = copy_osc52(&text);
+            let _ = jin_core::termux_clipboard_set(&text);
+            let count = text.chars().count();
+            state.push_toast(
+                tr(state.language, "selection_end").replace("{n}", &count.to_string()),
+                false,
+            );
+            state.clear_transcript_selection();
+        }
         return;
     }
 
@@ -974,21 +1230,49 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
         match key.code {
             KeyCode::Char('a') => {
                 state.input.move_home();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
                 return;
             }
             KeyCode::Char('e') => {
                 state.input.move_end();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
                 return;
             }
             KeyCode::Char('w') => {
                 state.input.delete_word_back();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
                 return;
             }
             KeyCode::Char('u') => {
                 state.input.kill_to_line_start();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                state.dirty = true;
+                return;
+            }
+            KeyCode::Char('z') => {
+                state.input.undo();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                state.dirty = true;
+                return;
+            }
+            KeyCode::Char('y') => {
+                state.input.redo();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                state.dirty = true;
+                return;
+            }
+            KeyCode::Left => {
+                state.input.move_word_left();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                state.dirty = true;
+                return;
+            }
+            KeyCode::Right => {
+                state.input.move_word_right();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
                 return;
             }
@@ -1013,6 +1297,7 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
             || key.modifiers.contains(KeyModifiers::SHIFT))
     {
         state.input.insert_newline();
+        state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
         state.dirty = true;
         return;
     }
@@ -1024,29 +1309,39 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
                 update(state, AppEvent::JumpLatest);
             } else {
                 state.input.move_end();
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
             }
         }
         KeyCode::Home => {
             state.input.move_home();
+            state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
             state.dirty = true;
         }
         KeyCode::Left => {
             state.input.move_left();
+            state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
             state.dirty = true;
         }
         KeyCode::Right => {
             state.input.move_right();
+            state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
             state.dirty = true;
         }
         KeyCode::Delete => {
             state.input.delete_forward();
+            state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
             state.dirty = true;
         }
         KeyCode::PageUp => update(state, AppEvent::Scroll(10)),
         KeyCode::PageDown => update(state, AppEvent::Scroll(-10)),
         KeyCode::Up => {
-            if !suggestions.is_empty() {
+            let prefix = if state.ascii_mode { "> " } else { "› " };
+            let inner_w = state.ui_cache.input_inner.width.max(10);
+            if state.input.move_visual_up(prefix, inner_w) {
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                state.dirty = true;
+            } else if !suggestions.is_empty() {
                 state.suggestion_idx = state.suggestion_idx.saturating_sub(1);
                 state.dirty = true;
             } else if !state.history.is_empty() {
@@ -1056,11 +1351,17 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
                 };
                 state.history_idx = Some(next_idx);
                 state.input.set(state.history[next_idx].clone());
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
             }
         }
         KeyCode::Down => {
-            if !suggestions.is_empty() {
+            let prefix = if state.ascii_mode { "> " } else { "› " };
+            let inner_w = state.ui_cache.input_inner.width.max(10);
+            if state.input.move_visual_down(prefix, inner_w) {
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
+                state.dirty = true;
+            } else if !suggestions.is_empty() {
                 let max = suggestions.len().saturating_sub(1);
                 if state.suggestion_idx < max {
                     state.suggestion_idx += 1;
@@ -1074,6 +1375,7 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
                     state.history_idx = None;
                     state.input.clear();
                 }
+                state.ensure_input_cursor_visible(state.ui_cache.input_inner.height as usize);
                 state.dirty = true;
             }
         }
@@ -1387,6 +1689,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     if let (Some(entry), Some(mgr)) = (selected_entry, &ctx.session_manager) {
                         match mgr.load_by_id_or_path(&entry.id) {
                             Ok(loaded) => {
+                                state.save_current_draft();
                                 let name = loaded.name.clone();
                                 {
                                     let mut guard = ctx.agent.lock().await;
@@ -1394,6 +1697,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                                     guard.set_session(loaded.clone());
                                 }
                                 state.session = loaded;
+                                state.restore_draft_for(&state.session.id.to_string());
                                 state.streaming_text.clear();
                                 state.streaming_thinking.clear();
                                 state.scroll_from_bottom = 0;
@@ -1418,10 +1722,12 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                         let fork_name = format!("{}-fork", entry.name);
                         match mgr.fork_to_workdir(&entry.id, &fork_name, &workdir) {
                             Ok(forked) => {
+                                state.save_current_draft();
                                 let mut guard = ctx.agent.lock().await;
                                 guard.save_now();
                                 guard.set_session(forked.clone());
                                 state.session = forked;
+                                state.restore_draft_for(&state.session.id.to_string());
                                 state.scroll_from_bottom = 0;
                                 state.recompute_search_matches();
                                 state.refresh_metrics();
@@ -2445,6 +2751,7 @@ fn push_system_note(state: &mut AppState, text: String) {
 }
 
 async fn create_new_session(state: &mut AppState, ctx: &RuntimeCtx, raw_name: &str) {
+    state.save_current_draft();
     let workdir = state.session.workdir().to_path_buf();
     let name = if raw_name.trim().is_empty() {
         "new session".to_string()
@@ -2463,6 +2770,7 @@ async fn create_new_session(state: &mut AppState, ctx: &RuntimeCtx, raw_name: &s
         guard.save_now();
     }
     state.session = next;
+    state.restore_draft_for(&state.session.id.to_string());
     state.streaming_text.clear();
     state.streaming_thinking.clear();
     state.running_tool = None;
@@ -3081,6 +3389,7 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             };
             match target {
                 Ok(loaded) => {
+                    state.save_current_draft();
                     let name = loaded.name.clone();
                     {
                         let mut guard = ctx.agent.lock().await;
@@ -3088,6 +3397,7 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                         guard.set_session(loaded.clone());
                     }
                     state.session = loaded;
+                    state.restore_draft_for(&state.session.id.to_string());
                     state.streaming_text.clear();
                     state.streaming_thinking.clear();
                     state.scroll_from_bottom = 0;
@@ -3101,6 +3411,7 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             }
         }
         "/fork" => {
+            state.save_current_draft();
             let fork_name = if arg.is_empty() {
                 format!("{}-fork", state.session.name)
             } else {
@@ -3115,6 +3426,7 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 guard.save_now();
             }
             state.session = forked;
+            state.restore_draft_for(&state.session.id.to_string());
             state.scroll_from_bottom = 0;
             state.refresh_metrics();
             refresh_session_tree_cache(state, ctx);
@@ -3261,7 +3573,12 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 state.push_toast("Unknown mode (default|chat|code|plan|review)", true);
                 return;
             };
-            ctx.agent.lock().await.set_system_prompt(prompt.to_string());
+            let full_prompt = if ctx.system_prompt_suffix.is_empty() {
+                prompt.to_string()
+            } else {
+                format!("{prompt}{}", ctx.system_prompt_suffix)
+            };
+            ctx.agent.lock().await.set_system_prompt(full_prompt);
             state.active_mode = lower.clone();
             state.push_toast(format!("Mode: {lower}"), false);
         }

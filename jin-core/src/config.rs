@@ -149,7 +149,8 @@ pub struct JinConfig {
     pub default_provider: String,
     /// Active model ID.
     pub default_model: String,
-    /// Maximum tool-execution iterations per prompt (default 50).
+    /// Maximum tool-execution iterations per prompt (`0` = unlimited until completion).
+    #[serde(default)]
     pub max_tool_iterations: usize,
     /// Token count threshold triggering context compaction.
     pub compaction_threshold: usize,
@@ -250,7 +251,7 @@ impl Default for JinConfig {
             schema_version: default_schema_version(),
             default_provider: "anthropic".to_string(),
             default_model: "claude-sonnet-4-20250514".to_string(),
-            max_tool_iterations: 50,
+            max_tool_iterations: 0,
             compaction_threshold: 100_000,
             compaction_keep_recent: 6,
             temperature: 0.4,
@@ -309,8 +310,15 @@ impl JinConfig {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path)?;
-        toml::from_str::<Self>(&raw)
-            .map_err(|e| CoreError::Config(format!("failed to parse {}: {e}", path.display())))
+        let mut cfg = toml::from_str::<Self>(&raw)
+            .map_err(|e| CoreError::Config(format!("failed to parse {}: {e}", path.display())))?;
+        if cfg.schema_version < crate::resilience::CONFIG_SCHEMA_VERSION {
+            if cfg.max_tool_iterations == 50 {
+                cfg.max_tool_iterations = 0;
+            }
+            cfg.schema_version = crate::resilience::CONFIG_SCHEMA_VERSION;
+        }
+        Ok(cfg)
     }
 
     /// Persists configuration atomically as TOML with owner-only (`0600`) permissions on Unix.

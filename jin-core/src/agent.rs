@@ -50,7 +50,7 @@ impl Default for AgentConfig {
         Self {
             model: "claude-sonnet-4-20250514".to_string(),
             provider: "anthropic".to_string(),
-            max_tool_iterations: 50,
+            max_tool_iterations: 0,
             temperature: 0.4,
             thinking_level: ThinkingLevel::Medium,
             system_prompt: "You are Jin Agent, a fast, precise software engineering agent written in Rust.".to_string(),
@@ -422,7 +422,7 @@ impl Agent {
                 return Err(CoreError::Cancelled);
             }
             iteration += 1;
-            if iteration > self.config.max_tool_iterations {
+            if self.config.max_tool_iterations > 0 && iteration > self.config.max_tool_iterations {
                 let err = CoreError::MaxIterations(self.config.max_tool_iterations);
                 let _ = tx.send(AgentEvent::Error { message: err.to_string() }).await;
                 self.checkpoints.commit_turn();

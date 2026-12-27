@@ -8,7 +8,9 @@ use crate::highlight::{
     styled_search_spans, CodeLang,
 };
 use crate::i18n::tr;
-use crate::state::{ActiveModal, AppState, TouchAction, TouchRegion};
+use crate::state::{
+    ActiveModal, AppState, InputQuickAction, TouchAction, TouchRegion, TranscriptSelection, UiCache,
+};
 use crate::themes::ThemePalette;
 use jin_core::{JinConfig, Role};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -90,11 +92,19 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
     }
     let y = area.y;
     let tight = area.width < 44;
+    let sel_label = if state.selection_mode {
+        if tight { "[S*]" } else { "[Sel*]" }
+    } else if tight {
+        "[Sel]"
+    } else {
+        "[Sel]"
+    };
     let labels: Vec<(&str, TouchAction)> = if tight {
         vec![
             (if state.is_busy { "[Stp]" } else { "[Mnu]" }, TouchAction::StopOrPalette),
             ("[Tls]", TouchAction::Tools),
             ("[Cpy]", TouchAction::Copy),
+            (sel_label, TouchAction::Select),
             ("[Thm]", TouchAction::Theme),
             ("[v]", TouchAction::Latest),
         ]
@@ -103,6 +113,7 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
             (if state.is_busy { "[Stop]" } else { "[Menu]" }, TouchAction::StopOrPalette),
             ("[Tools]", TouchAction::Tools),
             ("[Copy]", TouchAction::Copy),
+            (sel_label, TouchAction::Select),
             ("[Theme]", TouchAction::Theme),
             ("[v]", TouchAction::Latest),
         ]
@@ -126,6 +137,242 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
     out
 }
 
+/// Computes the cached UI hitboxes and wrapped plain-text snapshot for frame hit-testing.
+pub fn compute_ui_cache(area: Rect, state: &AppState) -> UiCache {
+    let layout = compute_main_layout(area, state);
+    let palette = state
+        .theme
+        .resolved_palette(state.transparent_bg, state.term_caps.truecolor);
+
+    // Transcript calculations
+    let t_area = layout.transcript;
+    let transcript_inner = Rect::new(
+        t_area.x.saturating_add(1),
+        t_area.y.saturating_add(1),
+        t_area.width.saturating_sub(2),
+        t_area.height.saturating_sub(2),
+    );
+    let lines = build_transcript_lines(t_area, state, &palette);
+    let wrapped = wrap_styled_lines(lines, transcript_inner.width.max(1) as usize);
+    let transcript_max_scroll = wrapped
+        .len()
+        .saturating_sub(transcript_inner.height as usize)
+        .min(u16::MAX as usize) as u16;
+    let scroll_from_bottom = state.scroll_from_bottom.min(transcript_max_scroll);
+    let transcript_scroll_y = transcript_max_scroll.saturating_sub(scroll_from_bottom);
+
+    let scrollbar_rect = if transcript_max_scroll > 0 && t_area.width >= 3 && transcript_inner.height > 0 {
+        Some(Rect::new(
+            t_area.x + t_area.width.saturating_sub(1),
+            transcript_inner.y,
+            1,
+            transcript_inner.height,
+        ))
+    } else {
+        None
+    };
+
+    let mut wrapped_transcript_plain = Vec::with_capacity(wrapped.len());
+    let mut tool_toggle_rows = Vec::new();
+    for (idx, line) in wrapped.iter().enumerate() {
+        let mut text = String::new();
+        for sp in &line.spans {
+            text.push_str(sp.content.as_ref());
+        }
+        if text.contains("Ctrl+O")
+            || text.contains("thinking (")
+            || text.contains("[+N lines")
+            || text.contains("tool_call")
+            || (text.contains("• ") && (text.contains("OK") || text.contains("ERR")))
+        {
+            tool_toggle_rows.push(idx);
+        }
+        wrapped_transcript_plain.push(text);
+    }
+
+    // Input calculations
+    let inp_area = layout.input;
+    let input_inner = Rect::new(
+        inp_area.x.saturating_add(1),
+        inp_area.y.saturating_add(1),
+        inp_area.width.saturating_sub(2),
+        inp_area.height.saturating_sub(2),
+    );
+    let prefix = if state.ascii_mode { "> " } else { "› " };
+    let input_layout = state.input.wrap_layout(prefix, input_inner.width.max(1));
+
+    // Input quick buttons: [↵], [📋], [➤]
+    let mut input_quick_buttons = Vec::new();
+    if inp_area.width >= 36 {
+        let y = inp_area.y;
+        let x_send = inp_area.x + inp_area.width.saturating_sub(5);
+        let x_paste = x_send.saturating_sub(4);
+        let x_newline = x_paste.saturating_sub(4);
+        input_quick_buttons.push((Rect::new(x_newline, y, 3, 1), InputQuickAction::Newline));
+        input_quick_buttons.push((Rect::new(x_paste, y, 3, 1), InputQuickAction::Paste));
+        input_quick_buttons.push((Rect::new(x_send, y, 3, 1), InputQuickAction::Send));
+    }
+
+    // Sidebar file rects
+    let mut sidebar_file_rects = Vec::new();
+    if let Some(sb_area) = layout.sidebar {
+        let sb_inner = Rect::new(
+            sb_area.x.saturating_add(1),
+            sb_area.y.saturating_add(1),
+            sb_area.width.saturating_sub(2),
+            sb_area.height.saturating_sub(2),
+        );
+        let sec = &state.sidebar_sections;
+        let mut constraints = Vec::new();
+        if sec.show_stats {
+            constraints.push(Constraint::Length(6));
+        }
+        if sec.show_git && state.git_branch.is_some() {
+            constraints.push(Constraint::Length(2));
+        }
+        if sec.show_context {
+            constraints.push(Constraint::Length(5));
+        }
+        if sec.show_changed_files && !state.file_changes.is_empty() {
+            constraints.push(Constraint::Length((state.file_changes.len().min(5) + 1) as u16));
+        }
+        if sec.show_todos && !state.todo_items.is_empty() {
+            constraints.push(Constraint::Length((state.todo_items.len().min(6) + 2) as u16));
+        }
+        if sec.show_subagents {
+            constraints.push(Constraint::Min(3));
+        }
+        if !constraints.is_empty() {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints(constraints)
+                .split(sb_inner);
+            let mut ci = 0;
+            if sec.show_stats {
+                ci += 1;
+            }
+            if sec.show_git && state.git_branch.is_some() {
+                ci += 1;
+            }
+            if sec.show_context {
+                ci += 1;
+            }
+            if sec.show_changed_files && !state.file_changes.is_empty() && ci < chunks.len() {
+                let cf_chunk = chunks[ci];
+                for (i, fc) in state.file_changes.iter().rev().take(5).enumerate() {
+                    let r = Rect::new(cf_chunk.x, cf_chunk.y + 1 + i as u16, cf_chunk.width, 1);
+                    sidebar_file_rects.push((r, fc.path.clone()));
+                }
+            }
+        }
+    }
+
+    // Modal list rect
+    let (modal_list_rect, modal_list_start, modal_list_len) = compute_modal_list_cache(area, state);
+
+    UiCache {
+        transcript_inner,
+        scrollbar_rect,
+        transcript_max_scroll,
+        transcript_scroll_y,
+        wrapped_transcript_plain,
+        tool_toggle_rows,
+        input_inner,
+        input_layout,
+        input_quick_buttons,
+        sidebar_file_rects,
+        modal_list_rect,
+        modal_list_start,
+        modal_list_len,
+    }
+}
+
+fn compute_modal_list_cache(area: Rect, state: &AppState) -> (Option<Rect>, usize, usize) {
+    match state.modal {
+        ActiveModal::ThemePicker => {
+            let popup = centered_rect(82, 74, area);
+            let inner = Rect::new(
+                popup.x.saturating_add(1),
+                popup.y.saturating_add(2),
+                popup.width.saturating_sub(2),
+                popup.height.saturating_sub(3),
+            );
+            let list = state.filtered_themes();
+            let total = list.len();
+            let visible_rows = inner.height as usize;
+            let start = if total <= visible_rows || state.modal_selected < visible_rows / 2 {
+                0
+            } else if state.modal_selected + visible_rows / 2 >= total {
+                total.saturating_sub(visible_rows)
+            } else {
+                state.modal_selected.saturating_sub(visible_rows / 2)
+            };
+            (Some(inner), start, total)
+        }
+        ActiveModal::ModelPicker => {
+            let popup = centered_rect(76, 70, area);
+            let inner = Rect::new(
+                popup.x.saturating_add(1),
+                popup.y.saturating_add(2),
+                popup.width.saturating_sub(2),
+                popup.height.saturating_sub(3),
+            );
+            let list = state.filtered_models();
+            let total = list.len();
+            let visible_rows = inner.height as usize;
+            let start = if total <= visible_rows || state.modal_selected < visible_rows / 2 {
+                0
+            } else if state.modal_selected + visible_rows / 2 >= total {
+                total.saturating_sub(visible_rows)
+            } else {
+                state.modal_selected.saturating_sub(visible_rows / 2)
+            };
+            (Some(inner), start, total)
+        }
+        ActiveModal::ProviderPicker => {
+            let popup = centered_rect(72, 60, area);
+            let inner = Rect::new(
+                popup.x.saturating_add(1),
+                popup.y.saturating_add(2),
+                popup.width.saturating_sub(2),
+                popup.height.saturating_sub(3),
+            );
+            let list = state.filtered_providers();
+            let total = list.len();
+            let visible_rows = inner.height as usize;
+            let start = if total <= visible_rows || state.modal_selected < visible_rows / 2 {
+                0
+            } else if state.modal_selected + visible_rows / 2 >= total {
+                total.saturating_sub(visible_rows)
+            } else {
+                state.modal_selected.saturating_sub(visible_rows / 2)
+            };
+            (Some(inner), start, total)
+        }
+        ActiveModal::CommandPalette => {
+            let popup = centered_rect(74, 62, area);
+            let inner = Rect::new(
+                popup.x.saturating_add(1),
+                popup.y.saturating_add(2),
+                popup.width.saturating_sub(2),
+                popup.height.saturating_sub(3),
+            );
+            let list = state.filtered_palette();
+            let total = list.len();
+            let visible_rows = inner.height as usize;
+            let start = if total <= visible_rows || state.modal_selected < visible_rows / 2 {
+                0
+            } else if state.modal_selected + visible_rows / 2 >= total {
+                total.saturating_sub(visible_rows)
+            } else {
+                state.modal_selected.saturating_sub(visible_rows / 2)
+            };
+            (Some(inner), start, total)
+        }
+        _ => (None, 0, 0),
+    }
+}
+
 fn render_header(
     frame: &mut Frame,
     area: Rect,
@@ -145,7 +392,12 @@ fn render_header(
             state.live_phase.clone()
         };
         let iter = if state.active_iteration > 0 {
-            format!(" {}/{}", state.active_iteration, state.max_iterations)
+            if state.max_iterations == 0 {
+                let inf = if state.ascii_mode { "inf" } else { "∞" };
+                format!(" {}/{inf}", state.active_iteration)
+            } else {
+                format!(" {}/{}", state.active_iteration, state.max_iterations)
+            }
         } else {
             String::new()
         };
@@ -307,21 +559,10 @@ fn compute_main_layout(area: Rect, state: &AppState) -> MainLayout {
     let show_chips = !state.attachments.is_empty() && area.height >= 9;
     let show_touch_bar = state.show_touch_bar && area.height >= 9 && area.width >= 32;
 
-    let inner_input_w = area.width.saturating_sub(5).max(10) as usize;
-    let input_wrapped_lines = state
-        .input
-        .as_str()
-        .split('\n')
-        .map(|l| {
-            let len = l.chars().count();
-            if len == 0 {
-                1
-            } else {
-                len.div_ceil(inner_input_w)
-            }
-        })
-        .sum::<usize>()
-        .clamp(1, 5) as u16;
+    let inner_input_w = area.width.saturating_sub(4).max(10);
+    let prefix = if state.ascii_mode { "> " } else { "› " };
+    let input_layout = state.input.wrap_layout(prefix, inner_input_w);
+    let input_wrapped_lines = input_layout.rows.len().clamp(1, 5) as u16;
     let input_h = (input_wrapped_lines + 2).min(area.height / 2).max(3);
 
     let mut constraints = Vec::new();
@@ -555,6 +796,62 @@ pub fn compute_transcript_max_scroll(area: Rect, state: &AppState) -> u16 {
         .min(u16::MAX as usize) as u16
 }
 
+fn apply_selection_to_line<'a>(
+    line: Line<'a>,
+    row_idx: usize,
+    sel: &TranscriptSelection,
+    sel_style: Style,
+) -> Line<'a> {
+    if sel.is_empty() {
+        return line;
+    }
+    let (start, end) = sel.ordered();
+    if row_idx < start.row || row_idx > end.row {
+        return line;
+    }
+
+    let c_start = if row_idx == start.row { start.col } else { 0 };
+    let c_end = if row_idx == end.row { end.col } else { u16::MAX };
+    if c_end <= c_start {
+        return line;
+    }
+
+    let mut out_spans = Vec::new();
+    let mut cur_col: u16 = 0;
+
+    for sp in line.spans {
+        let orig_style = sp.style;
+        let mut slice_normal = String::new();
+        let mut slice_sel = String::new();
+
+        for ch in sp.content.chars() {
+            let cw = char_display_width(ch) as u16;
+            let in_sel = cur_col >= c_start && cur_col < c_end;
+            if in_sel {
+                if !slice_normal.is_empty() {
+                    out_spans.push(Span::styled(std::mem::take(&mut slice_normal), orig_style));
+                }
+                slice_sel.push(ch);
+            } else {
+                if !slice_sel.is_empty() {
+                    out_spans.push(Span::styled(std::mem::take(&mut slice_sel), sel_style));
+                }
+                slice_normal.push(ch);
+            }
+            cur_col += cw;
+        }
+
+        if !slice_normal.is_empty() {
+            out_spans.push(Span::styled(slice_normal, orig_style));
+        }
+        if !slice_sel.is_empty() {
+            out_spans.push(Span::styled(slice_sel, sel_style));
+        }
+    }
+
+    Line::from(out_spans)
+}
+
 fn render_transcript(
     frame: &mut Frame,
     area: Rect,
@@ -565,7 +862,20 @@ fn render_transcript(
     let lines = build_transcript_lines(area, state, palette);
     let inner_width = area.width.saturating_sub(2).max(1) as usize;
     let inner_height = area.height.saturating_sub(2) as usize;
-    let wrapped = wrap_styled_lines(lines, inner_width);
+    let mut wrapped = wrap_styled_lines(lines, inner_width);
+
+    // Apply transcript selection highlight if present
+    if let Some(ref sel) = state.transcript_selection {
+        let sel_style = Style::default()
+            .bg(palette.highlight_bg)
+            .fg(palette.highlight_fg)
+            .add_modifier(Modifier::BOLD);
+        for (idx, line) in wrapped.iter_mut().enumerate() {
+            let original = std::mem::replace(line, Line::default());
+            *line = apply_selection_to_line(original, idx, sel, sel_style);
+        }
+    }
+
     let max_scroll = wrapped
         .len()
         .saturating_sub(inner_height)
@@ -574,7 +884,9 @@ fn render_transcript(
     let scroll_y = max_scroll.saturating_sub(scroll_from_bottom);
 
     let title_base = tr(state.language, "transcript");
-    let title = if let Some(q) = &state.search_query {
+    let title = if state.selection_mode {
+        format!(" {title_base} · [{}] ", tr(state.language, "selection_start"))
+    } else if let Some(q) = &state.search_query {
         let count = if state.search_matches.is_empty() {
             "0/0".to_string()
         } else {
@@ -604,6 +916,28 @@ fn render_transcript(
         .block(block)
         .scroll((scroll_y, 0));
     frame.render_widget(para, area);
+
+    // Interactive scrollbar thumb on right border when scrollable
+    if max_scroll > 0 && area.width >= 3 && inner_height > 0 {
+        let track_len = inner_height as u16;
+        let thumb_len = ((track_len as f64) * (track_len as f64 / (track_len as f64 + max_scroll as f64)))
+            .round()
+            .max(1.0) as u16;
+        let thumb_top = ((scroll_y as f64 / max_scroll as f64) * (track_len.saturating_sub(thumb_len) as f64))
+            .round() as u16;
+        let scroll_x = area.x + area.width.saturating_sub(1);
+        let thumb_char = if state.ascii_mode { "#" } else { "█" };
+        let thumb_style = Style::default().fg(palette.accent);
+        for row in 0..thumb_len {
+            let sy = area.y + 1 + thumb_top + row;
+            if sy < area.y + area.height.saturating_sub(1) {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(thumb_char, thumb_style)),
+                    Rect::new(scroll_x, sy, 1, 1),
+                );
+            }
+        }
+    }
 }
 
 fn build_transcript_lines<'a>(
@@ -1599,27 +1933,80 @@ fn render_input(
 
     let inner = block.inner(area);
     let prefix = if state.ascii_mode { "> " } else { "› " };
-    let full = format!("{prefix}{}", state.input.as_str());
-    frame.render_widget(
-        Paragraph::new(full)
-            .style(Style::default().fg(palette.fg))
-            .wrap(Wrap { trim: false })
-            .block(block),
-        area,
-    );
+
+    if state.input.is_empty() {
+        let placeholder = tr(state.language, "input_placeholder");
+        let p_line = Line::from(vec![
+            Span::styled(prefix, Style::default().fg(palette.accent)),
+            Span::styled(
+                placeholder,
+                Style::default()
+                    .fg(palette.muted)
+                    .add_modifier(Modifier::ITALIC),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(vec![p_line])
+                .block(block)
+                .style(Style::default().bg(palette.panel_bg)),
+            area,
+        );
+    } else {
+        let layout = state.input.wrap_layout(prefix, inner.width);
+        let scroll_y = state.input_scroll_y as usize;
+        let visible_count = inner.height as usize;
+        let mut lines = Vec::new();
+        for row in layout.rows.iter().skip(scroll_y).take(visible_count) {
+            lines.push(Line::from(Span::styled(
+                row.text.clone(),
+                Style::default().fg(palette.fg),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines)
+                .block(block)
+                .style(Style::default().bg(palette.panel_bg)),
+            area,
+        );
+    }
+
+    // Interactive quick touch buttons on the prompt border: [↵], [📋], [➤]
+    if area.width >= 36 {
+        let y = area.y;
+        let x_send = area.x + area.width.saturating_sub(5);
+        let x_paste = x_send.saturating_sub(4);
+        let x_newline = x_paste.saturating_sub(4);
+        let send_fg = if state.input.is_empty() {
+            palette.muted
+        } else {
+            palette.accent
+        };
+
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("[↵]", Style::default().fg(palette.muted)),
+                Span::styled(" ", Style::default()),
+                Span::styled("[📋]", Style::default().fg(palette.muted)),
+                Span::styled(" ", Style::default()),
+                Span::styled(
+                    "[➤]",
+                    Style::default().fg(send_fg).add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            Rect::new(x_newline, y, 12, 1),
+        );
+    }
 
     if state.modal == ActiveModal::None && inner.width > 2 && inner.height > 0 {
-        let (line_idx, col) = state.input.line_col();
-        let prefix_w = 2usize;
-        let cx = if line_idx == 0 {
-            prefix_w + col
-        } else {
-            col
-        };
-        let w = inner.width as usize;
-        let cur_x = inner.x + (cx % w) as u16;
-        let cur_y = inner.y + ((line_idx + cx / w) as u16).min(inner.height.saturating_sub(1));
-        frame.set_cursor_position((cur_x.min(inner.x + inner.width.saturating_sub(1)), cur_y));
+        let layout = state.input.wrap_layout(prefix, inner.width);
+        let cur_row = layout.cursor_row;
+        let cur_col = layout.cursor_col;
+        let scroll_y = state.input_scroll_y as usize;
+        if cur_row >= scroll_y && cur_row < scroll_y + inner.height as usize {
+            let screen_x = inner.x + (cur_col as u16).min(inner.width.saturating_sub(1));
+            let screen_y = inner.y + (cur_row - scroll_y) as u16;
+            frame.set_cursor_position((screen_x, screen_y));
+        }
     }
 }
 
@@ -1647,16 +2034,25 @@ fn render_touch_bar(frame: &mut Frame, area: Rect, state: &AppState, palette: &T
             }
             TouchAction::Tools => if tight { "[Tls]" } else { "[Tools]" },
             TouchAction::Copy => if tight { "[Cpy]" } else { "[Copy]" },
+            TouchAction::Select => {
+                if state.selection_mode {
+                    if tight { "[S*]" } else { "[Sel*]" }
+                } else if tight {
+                    "[Sel]"
+                } else {
+                    "[Sel]"
+                }
+            }
             TouchAction::Theme => if tight { "[Thm]" } else { "[Theme]" },
             TouchAction::Latest => "[v]",
         };
-        spans.push(Span::styled(
-            lbl,
-            Style::default()
-                .fg(palette.accent)
-                .bg(palette.panel_bg)
-                .add_modifier(Modifier::BOLD),
-        ));
+        let mut st = Style::default().bg(palette.panel_bg);
+        if r.action == TouchAction::Select && state.selection_mode {
+            st = st.bg(palette.highlight_bg).fg(palette.highlight_fg).add_modifier(Modifier::BOLD);
+        } else {
+            st = st.fg(palette.accent).add_modifier(Modifier::BOLD);
+        }
+        spans.push(Span::styled(lbl, st));
         cur_x = r.x1;
     }
     frame.render_widget(

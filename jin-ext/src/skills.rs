@@ -5,6 +5,111 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// Canonical name of the built-in global senior software engineering workflow skill.
+pub const BUILTIN_SENIOR_SKILL_NAME: &str = "senior-workflow";
+/// Revision marker embedded in built-in managed skills for safe automatic upgrades.
+pub const BUILTIN_SENIOR_SKILL_VERSION: u32 = 1;
+
+/// Embedded global `SKILL.md` teaching Jin Agent complete senior software engineering discipline.
+pub const BUILTIN_SENIOR_SKILL_MD: &str = r#"---
+name: senior-workflow
+description: End-to-end senior software engineering workflow, surgical editing, security hygiene, and build-verify-critique-fix discipline
+tags: [global, always-on, engineering, workflow, verification]
+builtin-managed: true
+builtin-version: 1
+---
+
+# Senior Engineering Workflow (Global)
+
+You operate as a senior software engineer taking end-to-end ownership of every task until it is cleanly implemented, compiled, tested, and verified.
+
+## 1. Discover Before Writing
+- Read project instruction files (`JIN.md`, `AGENTS.md`, `CLAUDE.md`) and inspect the codebase first using `ls`, `find`, `grep`, `ast_grep`, `symbol_outline`, and `read`.
+- Never duplicate existing helpers, modules, or UI components—check what already exists before creating files.
+- Batch independent read-only inspections together so you gather complete context quickly.
+
+## 2. Read-Before-Write & Surgical Precision
+- Read entire small/medium files with `read`, or read generous 150-250 line windows around target matches rather than paging tiny chunks.
+- Never call `read` on brand-new files you are creating from scratch; write new modules cleanly and completely in one pass via `write` with zero TODO placeholders.
+- For edits to existing files, prefer surgical `edit`, `multi_edit`, or `hashline_edit` targeting only affected sections without refactoring unrelated working code.
+
+## 3. Action Over Talk & Structured Execution
+- Invoke tools directly to inspect, build, and verify instead of narrating intended tool calls.
+- For multi-step engineering tasks, track clear milestones with `todo` (keep active work `in_progress`, update sequentially as milestones finish, and close out only once verified).
+- When `ask` or `submit_plan` is appropriate (genuine product ambiguity or explicit planning mode), clarify concisely; otherwise make sound engineering decisions and execute autonomously until complete.
+- Use `codemode` for repeatable multi-file/batch tool scripts and `subagent_agents` / `subagent_workflow` for genuinely independent parallel research or subtasks.
+
+## 4. Security, Robustness & Edge Cases
+- Never hardcode API keys, tokens, or credentials; respect keyring/env/config boundaries.
+- Validate all untrusted inputs, sanitize paths against workspace escapes, parameterize queries, and avoid panic-prone `.unwrap()` / `.expect()` in runtime paths.
+- Handle error cases, empty states, Unicode widths, concurrency/cancellation, and mobile/narrow terminal layouts cleanly.
+- Build real, functional implementations—never substitute stubs, fake responses, or dummy data for requested behavior.
+
+## 5. Mandatory Build -> Verify -> Critique -> Fix Loop
+- After making code edits, always run the project's build, compiler, linter, and test suite via `run_tests` or `bash` (never guess that code compiles or passes tests).
+- Write focused unit/integration tests covering newly implemented behavior and bug regressions.
+- Inspect `git_status` and `git_diff` to verify every touched file is intentional, warning-free, and scoped cleanly.
+- Diagnose root causes from real compiler/test/runtime errors rather than suppressing checks; iterate through fixes and re-verify until everything is green.
+- Persist durable architectural conventions or recurring fixes with `retain` / `learn`, and recall prior project knowledge with `recall` when helpful.
+
+## 6. Final Reporting
+- Keep your final response concise, factual, and plain-language (2-3 crisp sentences unless detailed technical specifics are requested). Omit hype, redundant file dumps, and raw build logs when everything succeeded.
+"#;
+
+/// Installs or updates Jin's built-in global `SKILL.md` packages under `skills_dir`
+/// (typically `~/.jin/agent/skills`) without overwriting user-customized skills.
+pub fn ensure_builtin_global_skills(skills_dir: &Path) -> Result<Vec<PathBuf>, ExtError> {
+    let mut touched = Vec::new();
+    let dir = skills_dir.join(BUILTIN_SENIOR_SKILL_NAME);
+    let file = dir.join("SKILL.md");
+    let should_write = if !file.exists() {
+        true
+    } else {
+        let existing = std::fs::read_to_string(&file).unwrap_or_default();
+        if existing.contains("builtin-managed: true") {
+            let current_ver = existing
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("builtin-version:"))
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            current_ver < BUILTIN_SENIOR_SKILL_VERSION
+        } else {
+            false
+        }
+    };
+    if should_write {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&file, BUILTIN_SENIOR_SKILL_MD)?;
+        touched.push(file);
+    }
+    Ok(touched)
+}
+
+/// Activates Jin's built-in global workflow skill and any loaded skill tagged `global` or `always-on`.
+pub fn activate_global_skills(loader: &mut SkillLoader) -> Vec<String> {
+    let mut to_activate: Vec<String> = loader
+        .list()
+        .into_iter()
+        .filter(|pkg| {
+            pkg.name == BUILTIN_SENIOR_SKILL_NAME
+                || pkg
+                    .tags
+                    .iter()
+                    .any(|t| matches!(t.to_ascii_lowercase().as_str(), "global" | "always-on"))
+        })
+        .map(|pkg| pkg.name.clone())
+        .collect();
+    to_activate.sort();
+    to_activate.dedup();
+    let mut activated = Vec::new();
+    for name in to_activate {
+        if loader.activate(&name).is_ok() {
+            activated.push(name);
+        }
+    }
+    activated
+}
+
 /// Parsed `SKILL.md` metadata and instructions body.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillPackage {
