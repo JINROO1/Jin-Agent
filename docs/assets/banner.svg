@@ -1,60 +1,170 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Jin Agent — Pure Rust AI Coding Agent &amp; Neo-Terminal TUI">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Jin Agent: Agente autonomo de programacion en Rust puro para PC y Termux">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b0f14"/>
-      <stop offset="55%" stop-color="#10161e"/>
-      <stop offset="100%" stop-color="#0d1722"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070a0f"/>
+      <stop offset="50%" stop-color="#0b0f14"/>
+      <stop offset="100%" stop-color="#0d151d"/>
     </linearGradient>
-    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <radialGradient id="glowEmerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38d39f" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#38d39f" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCyan" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#56b6f5" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#56b6f5" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#af91eb" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#af91eb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#38d39f"/>
-      <stop offset="100%" stop-color="#56b6f5"/>
+      <stop offset="35%" stop-color="#56b6f5"/>
+      <stop offset="70%" stop-color="#af91eb"/>
+      <stop offset="100%" stop-color="#38d39f"/>
     </linearGradient>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1a2430" stroke-width="1"/>
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#eef5fc"/>
+      <stop offset="65%" stop-color="#dce6f0"/>
+      <stop offset="100%" stop-color="#38d39f"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38d39f" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#56b6f5" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38d39f" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#2a3848" stroke-width="0.6" stroke-opacity="0.45"/>
     </pattern>
+    <clipPath id="frameClip">
+      <rect x="0" y="0" width="1200" height="320" rx="18"/>
+    </clipPath>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+      .orb1 { animation: drift1 9s ease-in-out infinite; transform-origin: 240px 140px; }
+      .orb2 { animation: drift2 11s ease-in-out infinite; transform-origin: 950px 180px; }
+      .orb3 { animation: drift3 13s ease-in-out infinite; transform-origin: 620px 60px; }
+      .cursor { animation: blink 1.05s steps(1, end) infinite; }
+      .diamond { animation: pulseGem 3.2s ease-in-out infinite; transform-origin: 78px 104px; }
+      .sheenMove { animation: sweep 7s ease-in-out infinite; }
+      .gridFloat { animation: gridSlide 24s linear infinite; }
+      .card1 { animation: cardGlow 6s ease-in-out infinite 0s; }
+      .card2 { animation: cardGlow 6s ease-in-out infinite 1s; }
+      .card3 { animation: cardGlow 6s ease-in-out infinite 2s; }
+      .card4 { animation: cardGlow 6s ease-in-out infinite 3s; }
+      .card5 { animation: cardGlow 6s ease-in-out infinite 4s; }
+      .card6 { animation: cardGlow 6s ease-in-out infinite 5s; }
+      .dotLive { animation: pulseDot 2s ease-in-out infinite; }
+      @keyframes drift1 { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(35px,-18px) scale(1.08); } }
+      @keyframes drift2 { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(-28px,22px) scale(1.1); } }
+      @keyframes drift3 { 0%,100% { transform: translate(0,0) scale(1); opacity: 0.7; } 50% { transform: translate(20px,18px) scale(1.12); opacity: 1; } }
+      @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
+      @keyframes pulseGem { 0%,100% { transform: scale(1); filter: brightness(1); } 50% { transform: scale(1.08); filter: brightness(1.25); } }
+      @keyframes sweep { 0% { transform: translateX(-360px); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateX(1320px); opacity: 0; } }
+      @keyframes gridSlide { 0% { transform: translate(0,0); } 100% { transform: translate(40px,40px); } }
+      @keyframes cardGlow { 0%,100% { stroke: #2a3848; fill: #10161e; } 18% { stroke: #38d39f; fill: #121d24; } 36% { stroke: #2a3848; fill: #10161e; } }
+      @keyframes pulseDot { 0%,100% { opacity: 1; r: 4; } 50% { opacity: 0.5; r: 5.2; } }
+    </style>
   </defs>
 
-  <rect width="1200" height="320" rx="18" fill="url(#bgGrad)"/>
-  <rect width="1200" height="320" rx="18" fill="url(#grid)" opacity="0.55"/>
-  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#2a3848" stroke-width="1.5"/>
+  <g clip-path="url(#frameClip)">
+    <rect x="0" y="0" width="1200" height="320" fill="url(#bg)"/>
+    <g class="gridFloat" opacity="0.55">
+      <rect x="-40" y="-40" width="1280" height="400" fill="url(#grid)"/>
+    </g>
 
-  <!-- Subtle corner accents -->
-  <circle cx="1060" cy="70" r="140" fill="#38d39f" opacity="0.06"/>
-  <circle cx="1120" cy="240" r="120" fill="#56b6f5" opacity="0.07"/>
+    <!-- Ambient glowing orbs -->
+    <circle class="orb1" cx="240" cy="140" r="240" fill="url(#glowEmerald)"/>
+    <circle class="orb2" cx="950" cy="180" r="260" fill="url(#glowCyan)"/>
+    <circle class="orb3" cx="620" cy="60" r="210" fill="url(#glowViolet)"/>
 
-  <!-- Terminal window dots -->
-  <g transform="translate(56, 48)">
-    <circle cx="0" cy="0" r="6" fill="#f06666" opacity="0.85"/>
-    <circle cx="22" cy="0" r="6" fill="#f0c050" opacity="0.85"/>
-    <circle cx="44" cy="0" r="6" fill="#5cd68a" opacity="0.85"/>
-    <text x="68" y="4" fill="#6e8094" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13">jin — aarch64-musl / linux / macos / windows / termux</text>
-  </g>
+    <!-- Subtle top sheen sweep -->
+    <rect class="sheenMove" x="0" y="0" width="260" height="320" fill="url(#sheen)" transform="skewX(-18)"/>
 
-  <!-- Brand title -->
-  <g transform="translate(56, 138)">
-    <text x="0" y="0" fill="url(#accentGrad)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="60" font-weight="800" letter-spacing="-1">◆ Jin Agent</text>
-    <text x="4" y="42" fill="#dce6f0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="500">Agente de programación autónomo en Rust puro · TUI Neo-Terminal</text>
-    <text x="4" y="74" fill="#6e8094" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15">Binario único · 44+ proveedores LLM · Proveedores custom · Agentes y subagentes (/agent) · MCP · Termux</text>
-  </g>
+    <!-- Top & bottom animated bars -->
+    <rect x="0" y="0" width="1200" height="3.5" fill="url(#accentBar)"/>
+    <rect x="0" y="316.5" width="1200" height="3.5" fill="url(#accentBar)"/>
 
-  <!-- Bottom stat strip -->
-  <g transform="translate(56, 256)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="600">
-    <rect x="0" y="0" width="136" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
-    <text x="68" y="21" text-anchor="middle" fill="#38d39f">8 Rust crates</text>
+    <!-- Subtle border frame -->
+    <rect x="1" y="1" width="1198" height="318" rx="18" fill="none" stroke="#2a3848" stroke-width="1.5"/>
 
-    <rect x="150" y="0" width="160" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
-    <text x="230" y="21" text-anchor="middle" fill="#56b6f5">44+ proveedores</text>
+    <!-- Status eyebrow -->
+    <g transform="translate(56, 44)">
+      <rect x="0" y="0" width="268" height="26" rx="13" fill="#10161e" stroke="#2a3848" stroke-width="1"/>
+      <circle class="dotLive" cx="16" cy="13" r="4" fill="#38d39f"/>
+      <text x="29" y="17" class="mono" font-size="11.5" fill="#9fb2c5" letter-spacing="0.4">v0.91.0 · RUST NATIVO · PC &amp; TERMUX</text>
+    </g>
 
-    <rect x="324" y="0" width="166" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
-    <text x="407" y="21" text-anchor="middle" fill="#5cd68a">40 herramientas</text>
+    <!-- Logo & Title -->
+    <g class="diamond">
+      <polygon points="78,86 100,108 78,130 56,108" fill="#38d39f" fill-opacity="0.16" stroke="#38d39f" stroke-width="2.2"/>
+      <polygon points="78,94 92,108 78,122 64,108" fill="#38d39f"/>
+    </g>
+    <text x="118" y="128" class="sans" font-size="56" font-weight="800" fill="url(#titleGrad)" letter-spacing="-1.2">Jin Agent</text>
+    <rect class="cursor" x="392" y="88" width="10" height="44" rx="2" fill="#38d39f"/>
 
-    <rect x="504" y="0" width="166" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
-    <text x="587" y="21" text-anchor="middle" fill="#af91eb">29 temas / AMOLED</text>
+    <!-- Subtitle -->
+    <text x="56" y="174" class="sans" font-size="21" font-weight="500" fill="#b7c7d8">Un solo binario ultrarrápido. Streaming en tiempo real.</text>
+    <text x="56" y="203" class="sans" font-size="16" fill="#7c91a6">Proveedores con /login + catálogo /models · Agentes y subagentes (/agent) · i18n ES/EN</text>
 
-    <rect x="684" y="0" width="136" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
-    <text x="752" y="21" text-anchor="middle" fill="#dce6f0">22 modales</text>
+    <!-- Live terminal command pill -->
+    <g transform="translate(56, 232)">
+      <rect x="0" y="0" width="498" height="46" rx="10" fill="#0d131a" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="18" y="28" class="mono" font-size="14" fill="#38d39f">$</text>
+      <text x="36" y="28" class="mono" font-size="14" fill="#dce6f0">curl -fsSL .../install.sh | bash</text>
+      <text x="328" y="28" class="mono" font-size="14" fill="#56b6f5">&amp;&amp; jin</text>
+      <rect class="cursor" x="386" y="14" width="8" height="19" rx="1.5" fill="#38d39f"/>
+      <rect x="412" y="11" width="70" height="24" rx="6" fill="#132620" stroke="#38d39f" stroke-opacity="0.5"/>
+      <text x="447" y="27" text-anchor="middle" class="mono" font-size="11" fill="#38d39f" font-weight="700">LISTO</text>
+    </g>
 
-    <rect x="834" y="0" width="150" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
-    <text x="909" y="21" text-anchor="middle" fill="#38d39f">57 comandos /</text>
+    <!-- Right-side stat cards grid (3x2) -->
+    <g transform="translate(650, 56)">
+      <!-- Row 1 -->
+      <rect class="card1" x="0" y="0" width="160" height="96" rx="12" fill="#10161e" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="20" y="42" class="sans" font-size="30" font-weight="800" fill="#38d39f">8</text>
+      <text x="20" y="66" class="sans" font-size="13" font-weight="600" fill="#dce6f0">Crates en Rust</text>
+      <text x="20" y="83" class="mono" font-size="10.5" fill="#6e8094">binario único</text>
+
+      <rect class="card2" x="176" y="0" width="160" height="96" rx="12" fill="#10161e" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="196" y="42" class="sans" font-size="30" font-weight="800" fill="#56b6f5">44+</text>
+      <text x="196" y="66" class="sans" font-size="13" font-weight="600" fill="#dce6f0">Proveedores</text>
+      <text x="196" y="83" class="mono" font-size="10.5" fill="#6e8094">+ custom /models</text>
+
+      <rect class="card3" x="352" y="0" width="160" height="96" rx="12" fill="#10161e" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="372" y="42" class="sans" font-size="30" font-weight="800" fill="#af91eb">40</text>
+      <text x="372" y="66" class="sans" font-size="13" font-weight="600" fill="#dce6f0">Herramientas</text>
+      <text x="372" y="83" class="mono" font-size="10.5" fill="#6e8094">git · ast · termux</text>
+
+      <!-- Row 2 -->
+      <rect class="card4" x="0" y="112" width="160" height="96" rx="12" fill="#10161e" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="20" y="154" class="sans" font-size="30" font-weight="800" fill="#f08a4b">29</text>
+      <text x="20" y="178" class="sans" font-size="13" font-weight="600" fill="#dce6f0">Temas TUI</text>
+      <text x="20" y="195" class="mono" font-size="10.5" fill="#6e8094">7 AMOLED #000000</text>
+
+      <rect class="card5" x="176" y="112" width="160" height="96" rx="12" fill="#10161e" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="196" y="154" class="sans" font-size="30" font-weight="800" fill="#5cd68a">22</text>
+      <text x="196" y="178" class="sans" font-size="13" font-weight="600" fill="#dce6f0">Modales</text>
+      <text x="196" y="195" class="mono" font-size="10.5" fill="#6e8094">/agent · /provider</text>
+
+      <rect class="card6" x="352" y="112" width="160" height="96" rx="12" fill="#10161e" stroke="#2a3848" stroke-width="1.2"/>
+      <text x="372" y="154" class="sans" font-size="30" font-weight="800" fill="#38d39f">57</text>
+      <text x="372" y="178" class="sans" font-size="13" font-weight="600" fill="#dce6f0">Comandos /</text>
+      <text x="372" y="195" class="mono" font-size="10.5" fill="#6e8094">MCP · RPC · bansos</text>
+    </g>
+
+    <!-- Floating subtle particles -->
+    <circle cx="595" cy="92" r="2.2" fill="#38d39f" opacity="0.5">
+      <animate attributeName="cy" values="92;74;92" dur="5.2s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.25;0.85;0.25" dur="5.2s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="622" cy="236" r="2" fill="#56b6f5" opacity="0.5">
+      <animate attributeName="cy" values="236;214;236" dur="6.4s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.2;0.8;0.2" dur="6.4s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="546" cy="148" r="1.8" fill="#af91eb" opacity="0.5">
+      <animate attributeName="cy" values="148;130;148" dur="7.1s" repeatCount="indefinite"/>
+    </circle>
   </g>
 </svg>

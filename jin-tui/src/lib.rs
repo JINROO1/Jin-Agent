@@ -989,4 +989,61 @@ mod tests {
         let buf: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(buf.contains("[Sel*]") || buf.contains("[S*]"));
     }
+
+    #[test]
+    fn spanish_language_translates_full_tui() {
+        let mut state = sample_state();
+        state.session = Session::ephemeral("demo", "/tmp/project");
+        state.language = Lang::Es;
+        state.sidebar_visible = true;
+        state.show_touch_bar = true;
+
+        let render = |st: &AppState| {
+            let mut term = Terminal::new(TestBackend::new(110, 32)).expect("term");
+            term.draw(|f| draw(f, st)).expect("draw");
+            term.backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+
+        let base = render(&state);
+        assert!(base.contains("LISTO"), "expected Spanish header status");
+        assert!(base.contains("Bienvenido a Jin Agent"), "expected Spanish welcome title");
+        assert!(base.contains("carpeta"), "expected Spanish welcome dir label");
+        assert!(base.contains("Tema :"), "expected Spanish sidebar theme label");
+        assert!(base.contains("Escribe aquí"), "expected Spanish input placeholder");
+        assert!(base.contains("[Menú]") || base.contains("[Parar]"), "expected Spanish touch bar");
+
+        state.modal = ActiveModal::Help;
+        let help = render(&state);
+        assert!(help.contains("Ayuda y Atajos"));
+        assert!(help.contains("Atajos"));
+        assert!(help.contains("Comandos"));
+
+        state.modal = ActiveModal::CommandPalette;
+        let pal = render(&state);
+        assert!(pal.contains("Paleta de Comandos"));
+        assert!(pal.contains("Abrir ayuda y atajos"));
+
+        state.modal = ActiveModal::ProviderPicker;
+        state.available_providers = vec![("openai".into(), "OpenAI".into(), "gpt-4o".into())];
+        let prov = render(&state);
+        assert!(prov.contains("Elegir Proveedor"));
+        assert!(prov.contains("Filtro:"));
+
+        state.modal = ActiveModal::AgentProfiles;
+        let ap = render(&state);
+        assert!(ap.contains("Agentes y Subagentes"));
+        assert!(ap.contains("Aún no hay agentes personalizados"));
+
+        state.agent_editor = Some(crate::state::AgentEditorState::new_agent());
+        state.modal = ActiveModal::AgentEditor;
+        let ae = render(&state);
+        assert!(ae.contains("Nuevo Perfil de Agente"));
+        assert!(ae.contains("Herramientas"));
+        assert!(ae.contains("Ctrl+S guardar"));
+    }
 }

@@ -2928,7 +2928,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                 }
                 KeyCode::Enter | KeyCode::Char('e') => {
-                    if let Some((kind, _, _, _)) = rows.get(state.modal_selected).copied() {
+                    if let Some((kind, _, _, _)) = rows.get(state.modal_selected).cloned() {
                         match kind {
                             AgentProfileRowKind::Agent(ai) => {
                                 if let Some(a) = state.agent_profiles.get(ai) {
@@ -2991,7 +2991,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                 }
                 KeyCode::Char('d') | KeyCode::Delete => {
-                    if let Some((kind, _, _, _)) = rows.get(state.modal_selected).copied() {
+                    if let Some((kind, _, _, _)) = rows.get(state.modal_selected).cloned() {
                         match kind {
                             AgentProfileRowKind::Agent(ai) => {
                                 if ai < ctx.cfg.custom_agents.len() {
@@ -4065,14 +4065,17 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             if arg.is_empty() {
                 state.language = state.language.toggle();
                 ctx.persist_ui_prefs(state);
-                state.push_toast(format!("Language: {}", state.language.as_str()), false);
+                let msg = tr(state.language, "language_set").replace("{lang}", state.language.as_str());
+                state.push_toast(msg, false);
             } else if let Some(l) = Lang::from_code(arg) {
                 state.language = l;
                 ctx.persist_ui_prefs(state);
-                state.push_toast(format!("Language: {}", l.as_str()), false);
+                let msg = tr(state.language, "language_set").replace("{lang}", l.as_str());
+                state.push_toast(msg, false);
             } else {
-                state.push_toast("Use /lang en or /lang es", true);
+                state.push_toast(tr(state.language, "lang_usage"), true);
             }
+            state.dirty = true;
         }
         "/tools" => {
             if arg == "manage" {
@@ -4417,22 +4420,22 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                     if ctx.cfg.custom_agents.is_empty() {
                         push_system_note(
                             state,
-                            "No custom agents configured yet.\nUse `/agent` or `/agent new` to create an agent and attach subagents with custom prompts.",
+                            tr(state.language, "no_custom_agents_note").to_string(),
                         );
                     } else {
-                        let mut out = String::from("Configured agents & linked subagents:\n");
+                        let mut out = format!("{}\n", tr(state.language, "configured_agents_heading"));
                         for a in &ctx.cfg.custom_agents {
                             let mark = if ctx.cfg.active_agent.as_deref() == Some(a.id.as_str()) {
                                 "★"
                             } else {
                                 " "
                             };
-                            out.push_str(&format!("{mark} {} — {} ({} subagent(s))\n", a.id, a.name, a.subagents.len()));
+                            out.push_str(&format!("{mark} {} — {} ({} {})\n", a.id, a.name, a.subagents.len(), tr(state.language, "subagents_unit")));
                             for s in &a.subagents {
                                 out.push_str(&format!("    └─ {} — {}\n", s.id, s.name));
                             }
                         }
-                        push_system_note(state, out.trim_end());
+                        push_system_note(state, out.trim_end().to_string());
                     }
                 }
                 _ => {

@@ -10,41 +10,33 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-af91eb?style=flat-square&labelColor=10161e)](Cargo.toml)
 [![CI](https://img.shields.io/github/actions/workflow/status/JINROO1/Jin-Agent/ci.yml?branch=main&style=flat-square&labelColor=10161e&label=CI)](.github/workflows/ci.yml)
 
-**Un solo binario nativo. Arranque instantáneo. PC y Termux (Android).**
+**Un solo binario nativo. Streaming en tiempo real. PC y Termux (Android).**
 <br />
-44+ proveedores LLM · Proveedores personalizados · Agentes y subagentes con editor multilínea (`/agent`) · 40 herramientas · 29 temas (incl. 7 AMOLED) · MCP · `jin-bansos` integrado.
+44+ proveedores LLM · Proveedores personalizados · Agentes y subagentes con editor multilínea (`/agent`) · 40 herramientas · 29 temas (7 AMOLED `#000000`) · Interfaz ES/EN (`/lang`) · MCP · `jin-bansos` integrado.
 
-[Instalación rápida](#-instalación-rápida) · [Vista previa](#-vista-previa-de-la-interfaz) · [Novedades clave](#-por-qué-jin-agent) · [Guía de usuario](docs/USER_GUIDE.md) · [Arquitectura](docs/TUI_DESIGN.md)
+[Instalación rápida](#-instalación-rápida) · [Vistas animadas](#-vistas-animadas-de-la-interfaz) · [Proveedores y agentes](#-proveedores-y-agentes-personalizados) · [Temas](#-29-temas-y-modo-amoled) · [Guía de usuario](docs/USER_GUIDE.md)
 
 </div>
 
 ---
 
-## ✨ Vista previa de la interfaz
+## ✨ Vistas animadas de la interfaz
 
-> **Nota transparente:** la imagen inferior es un **mockup vectorial ilustrativo** (`docs/assets/tui-preview.svg`) basado en la paleta real `neo-terminal` (`jin-tui/src/themes.rs`) y el diseño de `jin-tui/src/ui.rs`. Para reemplazarla por capturas/GIFs reales tras compilar `jin`, ejecuta `vhs docs/assets/capture.tape` (ver [`docs/assets/README.md`](docs/assets/README.md)).
+> **Nota transparente:** los gráficos inferiores son **mockups vectoriales animados** (SVG puro con CSS/SMIL, reproducibles directo en GitHub) construidos con los colores reales de `jin-tui/src/themes.rs` y la estructura real de `jin-tui/src/ui.rs`. Para grabar GIFs reales desde un binario compilado usa `vhs docs/assets/capture.tape` (ver [`docs/assets/README.md`](docs/assets/README.md)).
 
 <p align="center">
-  <img src="docs/assets/tui-preview.svg" alt="Vista previa vectorial del diseño Neo-Terminal de Jin Agent y del modal /agent" width="100%" />
+  <img src="docs/assets/demo-main.svg" alt="Demo animada de Jin Agent con streaming SSE, subagentes, diffs en color e inspector lateral en español" width="100%" />
 </p>
 
 ---
 
-## 🚀 Por qué Jin Agent
+## 🔌 Proveedores y agentes personalizados
 
-| Capacidad | Qué incluye |
-| :--- | :--- |
-| **Rust puro y portable** | Workspace de **8 crates** compilado en un único binario estático (incluyendo `aarch64-unknown-linux-musl` nativo para **Termux/Android**). |
-| **44+ proveedores + custom** | Presets listos para Anthropic, OpenAI, Gemini, DeepSeek, Ollama y más. Desde **`/provider`**, `Enter` abre **`/login`** si falta la API key y desbloquea su catálogo `/models` en vivo. Con **`Ctrl+N`** o **`/provider add`** añades cualquier proveedor externo en `[[custom_providers]]`. |
-| **Agentes y subagentes (`/agent`)** | Crea perfiles de agentes principales y vincúlales subagentes especializados desde la TUI (o `config.toml`), con **recuadro multilínea** para escribir, copiar (`Ctrl+Y`), pegar (`Ctrl+V` / *bracketed paste*) y guardar (`Ctrl+S`) su `system_prompt`. |
-| **40 herramientas integradas** | Lectura/edición atómica, `hashline_edit`, `multi_edit`, `ast_grep`, `symbol_outline`, `run_tests`, Git (`status`/`diff`/`log`/`commit`), memoria persistente, `termux_api` y 9 herramientas de orquestación `subagent*`. |
-| **29 temas y modo AMOLED** | `neo-terminal`, `tokyo-night`, `catppuccin`, `gruvbox`, `dracula`, `nord`, **7 paletas AMOLED `#000000`**, fondo transparente y fallback 256 colores/ASCII. |
-| **Seguridad e interoperabilidad** | `CapabilityGate`, redacción automática de secretos, pinning SHA-256 para extensiones, keyring del SO, cliente y **servidor MCP stdio** (`jin mcp serve`) y modo RPC HTTP/JSON-lines. |
-| **Extensión gratuita `jin-bansos`** | Motor OpenAI-compatible integrado en el binario para OpenCode Zen + KiloCode sin API key, con relays Cloudflare/Vercel y rotación WARP `/64`. |
+Configura cualquier API key con **`Enter`** dentro de **`/provider`**, descubre modelos en vivo mediante `/models`, añade tus propios endpoints (`Ctrl+N` / `/provider add`), y crea **agentes principales con subagentes vinculados** usando el recuadro multilínea de **`/agent`** (`Ctrl+Y` copiar, `Ctrl+V` pegar, `Ctrl+S` guardar).
 
----
-
-## 🧠 Flujo de agentes, subagentes y proveedores
+<p align="center">
+  <img src="docs/assets/demo-providers-agents.svg" alt="Showcase animado de /provider, descubrimiento /models, proveedores custom y editor multilínea /agent con subagentes" width="100%" />
+</p>
 
 ```mermaid
 flowchart LR
@@ -57,6 +49,30 @@ flowchart LR
     M --> A
     C --> A
 ```
+
+---
+
+## 🎨 29 temas y modo AMOLED
+
+Incluye paletas clásicas (`neo-terminal`, `tokyo-night`, `catppuccin`, `gruvbox`, `dracula`, `nord`), **7 temas AMOLED puro `#000000`** pensados para ahorrar batería en **Termux (Android)**, fondo transparente y fallback de 256 colores/ASCII. Cambia al instante con **`/theme`** o el idioma completo de la TUI con **`/lang es`** / **`/lang en`**.
+
+<p align="center">
+  <img src="docs/assets/demo-themes.svg" alt="Galería animada de temas de Jin Agent incluyendo paletas AMOLED puro #000000" width="100%" />
+</p>
+
+---
+
+## 🚀 Por qué Jin Agent
+
+| Capacidad | Qué incluye |
+| :--- | :--- |
+| **Rust puro y portable** | Workspace de **8 crates** compilado en un único binario estático (incluyendo `aarch64-unknown-linux-musl` nativo para **Termux/Android**). |
+| **44+ proveedores + custom** | Presets listos para Anthropic, OpenAI, Gemini, DeepSeek, Ollama y más. Desde **`/provider`**, `Enter` abre **`/login`** si falta la API key y desbloquea su catálogo `/models` en vivo. Con **`Ctrl+N`** o **`/provider add`** añades cualquier proveedor externo en `[[custom_providers]]`. |
+| **Agentes y subagentes (`/agent`)** | Crea perfiles de agentes principales y vincúlales subagentes especializados desde la TUI (o `config.toml`), con **recuadro multilínea** para escribir, copiar (`Ctrl+Y`), pegar (`Ctrl+V` / *bracketed paste*) y guardar (`Ctrl+S`) su `system_prompt`. |
+| **Interfaz ES/EN en vivo** | **`/lang es`** y **`/lang en`** traducen la cabecera, pantalla de bienvenida, inspector lateral, barra de comandos, atajos táctiles, sugerencias `/` y los **22 modales** en tiempo real. |
+| **40 herramientas integradas** | Lectura/edición atómica, `hashline_edit`, `multi_edit`, `ast_grep`, `symbol_outline`, `run_tests`, Git (`status`/`diff`/`log`/`commit`), memoria persistente, `termux_api` y 9 herramientas de orquestación `subagent*`. |
+| **Seguridad e interoperabilidad** | `CapabilityGate`, redacción automática de secretos, pinning SHA-256 para extensiones, keyring del SO, cliente y **servidor MCP stdio** (`jin mcp serve`) y modo RPC HTTP/JSON-lines. |
+| **Extensión gratuita `jin-bansos`** | Motor OpenAI-compatible integrado en el binario para OpenCode Zen + KiloCode sin API key, con relays Cloudflare/Vercel y rotación WARP `/64`. |
 
 ---
 
@@ -107,7 +123,7 @@ jin self-update
 ```bash
 jin --version
 jin doctor --fix     # Comprueba carpetas, config, keyring, API keys y entorno Termux
-jin providers        # Lista los 44 proveedores LLM preconfigurados
+jin providers        # Lista los 44+ proveedores LLM preconfigurados
 jin tools            # Lista las 40 herramientas activas (incl. subagentes y git/termux)
 jin login anthropic  # Guarda la API key (o usa /login / /provider dentro de la TUI)
 jin                  # Inicia la TUI Neo-Terminal Minimalista
@@ -128,6 +144,10 @@ jin --provider bansos --model kilo-auto/free
 ## 🎛 Comandos clave dentro de la TUI
 
 ```text
+# Idioma y tema en tiempo real
+/lang es                   Traduce toda la interfaz TUI y los 22 modales al español (/lang en para inglés)
+/theme                     Selector en vivo entre 29 temas (incl. 7 AMOLED puro #000000)
+
 # Proveedores preconfigurados, catálogo /models y proveedores personalizados
 /provider                  Enter sobre proveedor sin key abre /login y consulta /models en vivo
 /provider add              (o Ctrl+N en /provider) crea un proveedor custom en [[custom_providers]]
@@ -153,7 +173,7 @@ jin --provider bansos --model kilo-auto/free
 | `jin-ext` | Descubrimiento de `extension.toml`, extensión integrada **`jin-bansos`**, skills `SKILL.md`, intérprete JS sandboxed (`codemode`), cliente MCP (`stdio` + HTTP), **servidor MCP stdio** (`jin mcp serve`), instalador SHA-256 y validador **WASM**. |
 | `jin-rpc` | Protocolo JSON-lines sobre stdin/stdout (`--mode rpc`) y servidor/cliente HTTP/1.1 (`jin server` / `jin client`) autenticado con `JIN_SERVER_AUTH_TOKEN`. |
 | `jin-sdk` | SDK embebible en Rust (`AgentBuilder`, `run_once`, sesión, seguridad y subagentes). |
-| `jin-tui` | Interfaz Elm (`ratatui` + `crossterm`) con **29 temas** (incluyendo 7 AMOLED `#000000`, fondo transparente y fallback 256 colores/ASCII), edición UTF-8 multilínea, cola de prompts, cancelación con `Esc`, *mouse* + *bracketed paste*, *dirty-flag* para Termux, modo compacto `< 60` cols, Markdown enriquecido, *diffs* en color, `n`/`N`, **22 modales**, **57 comandos `/`** (`Ctrl+K`, `Ctrl+R`, `/provider`, `/model`, `/agent`, `/agents`, `/bansos`, etc.), **i18n ES/EN** y barra táctil opcional. |
+| `jin-tui` | Interfaz Elm (`ratatui` + `crossterm`) con **29 temas** (incluyendo 7 AMOLED `#000000`, fondo transparente y fallback 256 colores/ASCII), edición UTF-8 multilínea, cola de prompts, cancelación con `Esc`, *mouse* + *bracketed paste*, *dirty-flag* para Termux, modo compacto `< 60` cols, Markdown enriquecido, *diffs* en color, `n`/`N`, **22 modales**, **57 comandos `/`** (`Ctrl+K`, `Ctrl+R`, `/provider`, `/model`, `/agent`, `/agents`, `/bansos`, etc.), **i18n ES/EN completo** y barra táctil opcional. |
 | `jin-cli` | Binario único `jin`: `bansos`, `server`, `client`, `sessions [prune]`, `tools`, `providers`, `extensions [ack\|trust\|kill\|install]`, `skills`, `login`, `auth`, `doctor [--fix]`, `stats [--reset]`, `commit [--apply]`, `review`, `mcp <list\|add\|remove\|test\|serve>`, `watch`, `repo-map`, `remote <host> <cmd>`, `self-update [--check]` y `completions <shell>`. |
 
 ---
@@ -192,9 +212,9 @@ jin --provider bansos -p "Hola"
 
 ## 📚 Documentación completa
 
-- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Guía detallada de comandos CLI, `config.toml` (`[[custom_providers]]`, `[[custom_agents]]`), `/provider`, `/agent`, `JIN.md`, hooks, MCP y Termux.
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Guía detallada de comandos CLI, `config.toml` (`[[custom_providers]]`, `[[custom_agents]]`), `/provider`, `/agent`, `/lang`, `JIN.md`, hooks, MCP y Termux.
 - [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md) — Arquitectura de `jin-tui`, 29 temas, 22 modales, atajos y 57 comandos `/`.
-- [`docs/assets/README.md`](docs/assets/README.md) — Cómo capturar GIFs/capturas reales con VHS o `asciinema`.
+- [`docs/assets/README.md`](docs/assets/README.md) — Mockups SVG animados y cómo capturar GIFs reales con VHS o `asciinema`.
 - [`docs/UI_IMPROVEMENTS.md`](docs/UI_IMPROVEMENTS.md) — Checklist de mejoras UX/UI de la TUI.
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — Checklist técnica de plataforma.
 - [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) — CI multiplataforma, Releases automáticos, SBOM SPDX y PR review workflow.

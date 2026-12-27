@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img" aria-label="Showcase animado de proveedores LLM con /login, descubrimiento /models, proveedores custom y editor multilinea /agent con subagentes vinculados">
+  <defs>
+    <linearGradient id="panelBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f151d"/>
+      <stop offset="100%" stop-color="#0a0f14"/>
+    </linearGradient>
+    <linearGradient id="focusBorder" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38d39f"/>
+      <stop offset="100%" stop-color="#56b6f5"/>
+    </linearGradient>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+      .cursor { animation: blink 1s steps(1, end) infinite; }
+      .provSel { animation: slideSel 8s ease-in-out infinite; }
+      .dot1 { animation: bounce 1.2s ease-in-out infinite 0s; }
+      .dot2 { animation: bounce 1.2s ease-in-out infinite 0.2s; }
+      .dot3 { animation: bounce 1.2s ease-in-out infinite 0.4s; }
+      .modelGlow { animation: mGlow 8s ease-in-out infinite; }
+      .keyFlash { animation: kFlash 6s ease-in-out infinite; }
+      .keyFlash2 { animation: kFlash 6s ease-in-out infinite 2s; }
+      .keyFlash3 { animation: kFlash 6s ease-in-out infinite 4s; }
+      .nodePulse { animation: nPulse 2.8s ease-in-out infinite; }
+      @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
+      @keyframes slideSel {
+        0%,22% { transform: translateY(0px); }
+        30%,52% { transform: translateY(50px); }
+        60%,88% { transform: translateY(150px); }
+        100% { transform: translateY(0px); }
+      }
+      @keyframes bounce { 0%,80%,100% { opacity: 0.25; } 40% { opacity: 1; } }
+      @keyframes mGlow { 0%,25% { opacity: 0.65; } 50%,85% { opacity: 1; } 100% { opacity: 0.65; } }
+      @keyframes kFlash { 0%,100% { stroke: #2a3848; fill: #121b24; } 18% { stroke: #38d39f; fill: #132820; } 36% { stroke: #2a3848; fill: #121b24; } }
+      @keyframes nPulse { 0%,100% { stroke-opacity: 0.65; } 50% { stroke-opacity: 1; } }
+    </style>
+  </defs>
+
+  <!-- Outer container -->
+  <rect x="0" y="0" width="1200" height="600" rx="16" fill="#070b10"/>
+  <rect x="1" y="1" width="1198" height="598" rx="16" fill="none" stroke="#223040" stroke-width="1.2"/>
+
+  <!-- Section Heading -->
+  <text x="28" y="36" class="sans" font-size="16" font-weight="700" fill="#dce6f0">Control total de proveedores y agentes desde la terminal</text>
+  <text x="1172" y="36" text-anchor="end" class="mono" font-size="11.5" fill="#38d39f">/provider  ·  /login  ·  /models  ·  /agent</text>
+
+  <!-- LEFT PANEL: /provider + /login + /models + custom -->
+  <g transform="translate(24, 54)">
+    <rect x="0" y="0" width="560" height="520" rx="14" fill="url(#panelBg)" stroke="#2a3848" stroke-width="1.4"/>
+    <rect x="0" y="0" width="560" height="42" rx="14" fill="#121a24"/>
+    <rect x="0" y="28" width="560" height="14" fill="#121a24"/>
+    <line x1="0" y1="42" x2="560" y2="42" stroke="#2a3848"/>
+    <text x="20" y="26" class="mono" font-size="13" font-weight="700" fill="#56b6f5">◆ /provider</text>
+    <text x="122" y="26" class="mono" font-size="11.5" fill="#8ca0b5">44+ preconfigurados · custom</text>
+    <rect x="444" y="10" width="98" height="22" rx="6" fill="#122633" stroke="#56b6f5" stroke-opacity="0.5"/>
+    <text x="493" y="25" text-anchor="middle" class="mono" font-size="10.5" fill="#56b6f5" font-weight="700">Ctrl+N añadir</text>
+
+    <!-- Provider list background & moving highlight -->
+    <g transform="translate(18, 60)">
+      <rect class="provSel" x="0" y="0" width="524" height="42" rx="8" fill="#142923" stroke="#38d39f" stroke-width="1.4"/>
+
+      <!-- Row 1: anthropic -->
+      <text x="18" y="26" class="mono" font-size="13" font-weight="700" fill="#dce6f0">anthropic</text>
+      <text x="130" y="26" class="mono" font-size="11.5" fill="#7c91a6">api.anthropic.com</text>
+      <rect x="424" y="10" width="84" height="22" rx="11" fill="#112b20" stroke="#5cd68a" stroke-opacity="0.5"/>
+      <text x="466" y="25" text-anchor="middle" class="mono" font-size="10.5" fill="#5cd68a">✓ key lista</text>
+
+      <!-- Row 2: openai -->
+      <text x="18" y="76" class="mono" font-size="13" font-weight="700" fill="#dce6f0">openai</text>
+      <text x="130" y="76" class="mono" font-size="11.5" fill="#7c91a6">api.openai.com/v1</text>
+      <rect x="380" y="60" width="128" height="22" rx="11" fill="#2b2112" stroke="#f0c24b" stroke-opacity="0.6"/>
+      <text x="444" y="75" text-anchor="middle" class="mono" font-size="10.5" fill="#f0c24b">Enter → /login</text>
+
+      <!-- Row 3: gemini -->
+      <text x="18" y="126" class="mono" font-size="13" font-weight="700" fill="#dce6f0">gemini</text>
+      <text x="130" y="126" class="mono" font-size="11.5" fill="#7c91a6">generativelanguage...</text>
+      <rect x="424" y="110" width="84" height="22" rx="11" fill="#112b20" stroke="#5cd68a" stroke-opacity="0.5"/>
+      <text x="466" y="125" text-anchor="middle" class="mono" font-size="10.5" fill="#5cd68a">✓ key lista</text>
+
+      <!-- Row 4: custom provider -->
+      <text x="18" y="176" class="mono" font-size="13" font-weight="700" fill="#56b6f5">mi-gateway</text>
+      <text x="130" y="176" class="mono" font-size="11.5" fill="#7c91a6">https://llm.local/v1</text>
+      <rect x="394" y="160" width="114" height="22" rx="11" fill="#122633" stroke="#56b6f5" stroke-opacity="0.6"/>
+      <text x="451" y="175" text-anchor="middle" class="mono" font-size="10.5" fill="#56b6f5">propio · ✓</text>
+    </g>
+
+    <!-- Live /models discovery card -->
+    <g transform="translate(18, 272)" class="modelGlow">
+      <rect x="0" y="0" width="524" height="148" rx="10" fill="#0b1016" stroke="#2a3848" stroke-width="1"/>
+      <text x="16" y="25" class="mono" font-size="11.5" font-weight="700" fill="#38d39f">Descubrimiento /models en vivo</text>
+      <circle class="dot1" cx="468" cy="21" r="3" fill="#38d39f"/>
+      <circle class="dot2" cx="481" cy="21" r="3" fill="#56b6f5"/>
+      <circle class="dot3" cx="494" cy="21" r="3" fill="#af91eb"/>
+      <line x1="14" y1="36" x2="510" y2="36" stroke="#1b2633"/>
+
+      <text x="18" y="60" class="mono" font-size="12" fill="#dce6f0">▸ claude-sonnet-4</text>
+      <text x="506" y="60" text-anchor="end" class="mono" font-size="11" fill="#5cd68a">200k ctx · tools</text>
+
+      <text x="18" y="85" class="mono" font-size="12" fill="#9fb2c5">  claude-opus-4</text>
+      <text x="506" y="85" text-anchor="end" class="mono" font-size="11" fill="#7c91a6">200k ctx · tools</text>
+
+      <text x="18" y="110" class="mono" font-size="12" fill="#9fb2c5">  gpt-4.1 / o3-mini</text>
+      <text x="506" y="110" text-anchor="end" class="mono" font-size="11" fill="#7c91a6">tras /login</text>
+
+      <text x="18" y="135" class="mono" font-size="12" fill="#56b6f5">  mi-modelo-local</text>
+      <text x="506" y="135" text-anchor="end" class="mono" font-size="11" fill="#56b6f5">[[custom_providers]]</text>
+    </g>
+
+    <!-- Footer hints -->
+    <rect x="18" y="438" width="524" height="62" rx="9" fill="#0d131a" stroke="#223040"/>
+    <text x="34" y="462" class="mono" font-size="11" fill="#9fb2c5">✓ Presiona <tspan fill="#38d39f" font-weight="700">Enter</tspan> en cualquier proveedor sin API key para abrir <tspan fill="#f0c24b">/login</tspan>.</text>
+    <text x="34" y="484" class="mono" font-size="11" fill="#9fb2c5">✓ <tspan fill="#56b6f5" font-weight="700">Ctrl+N</tspan> o <tspan fill="#56b6f5">/provider add</tspan> guarda endpoints OpenAI/Anthropic propios.</text>
+  </g>
+
+  <!-- RIGHT PANEL: /agent + Linked Subagents + Multiline Prompt Box -->
+  <g transform="translate(616, 54)">
+    <rect x="0" y="0" width="560" height="520" rx="14" fill="url(#panelBg)" stroke="#2a3848" stroke-width="1.4"/>
+    <rect x="0" y="0" width="560" height="42" rx="14" fill="#121a24"/>
+    <rect x="0" y="28" width="560" height="14" fill="#121a24"/>
+    <line x1="0" y1="42" x2="560" y2="42" stroke="#2a3848"/>
+    <text x="20" y="26" class="mono" font-size="13" font-weight="700" fill="#38d39f">★ /agent</text>
+    <text x="98" y="26" class="mono" font-size="11.5" fill="#8ca0b5">Agentes y subagentes con prompt multilínea</text>
+
+    <!-- Animated delegation graph -->
+    <g transform="translate(18, 56)">
+      <rect x="0" y="0" width="524" height="146" rx="10" fill="#0b1016" stroke="#243242"/>
+
+      <!-- Connection paths for animated packets -->
+      <path id="linkLeft" d="M 262 56 C 262 84, 134 74, 134 94" fill="none" stroke="#38d39f" stroke-width="1.8" stroke-dasharray="4 4" stroke-opacity="0.65"/>
+      <path id="linkRight" d="M 262 56 C 262 84, 390 74, 390 94" fill="none" stroke="#af91eb" stroke-width="1.8" stroke-dasharray="4 4" stroke-opacity="0.65"/>
+
+      <!-- Animated glowing packets -->
+      <circle r="4" fill="#38d39f">
+        <animateMotion dur="2.4s" repeatCount="indefinite">
+          <mpath href="#linkLeft"/>
+        </animateMotion>
+      </circle>
+      <circle r="4" fill="#af91eb">
+        <animateMotion dur="2.8s" begin="0.7s" repeatCount="indefinite">
+          <mpath href="#linkRight"/>
+        </animateMotion>
+      </circle>
+
+      <!-- Main Agent Node -->
+      <rect class="nodePulse" x="156" y="14" width="212" height="42" rx="9" fill="#122720" stroke="#38d39f" stroke-width="1.6"/>
+      <text x="262" y="39" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38d39f">★ architect (principal)</text>
+
+      <!-- Subagent 1 -->
+      <rect x="44" y="94" width="180" height="38" rx="8" fill="#111d28" stroke="#56b6f5" stroke-width="1.2"/>
+      <text x="134" y="117" text-anchor="middle" class="mono" font-size="11.5" fill="#56b6f5">reviewer · read, grep</text>
+
+      <!-- Subagent 2 -->
+      <rect x="300" y="94" width="180" height="38" rx="8" fill="#181326" stroke="#af91eb" stroke-width="1.2"/>
+      <text x="390" y="117" text-anchor="middle" class="mono" font-size="11.5" fill="#c7b2f5">tester · read, bash</text>
+    </g>
+
+    <!-- Multiline Prompt Editor Modal -->
+    <g transform="translate(18, 218)">
+      <rect x="0" y="0" width="524" height="282" rx="10" fill="#0d131a" stroke="url(#focusBorder)" stroke-width="1.6"/>
+      <text x="18" y="26" class="mono" font-size="12" font-weight="700" fill="#dce6f0">Editar agente: <tspan fill="#38d39f">architect</tspan></text>
+      <text x="506" y="26" text-anchor="end" class="mono" font-size="10.5" fill="#7c91a6">[[custom_agents]]</text>
+
+      <text x="18" y="52" class="mono" font-size="11" fill="#8ca0b5">System Prompt (escribe, copia o pega varias líneas):</text>
+
+      <!-- Focused Multiline Box -->
+      <rect x="18" y="62" width="488" height="156" rx="8" fill="#080c11" stroke="#38d39f" stroke-width="1.3"/>
+      <text x="32" y="88" class="mono" font-size="12" fill="#dce6f0">Eres el arquitecto principal del proyecto Rust.</text>
+      <text x="32" y="112" class="mono" font-size="12" fill="#dce6f0">1. Planifica cambios mínimos y seguros.</text>
+      <text x="32" y="136" class="mono" font-size="12" fill="#dce6f0">2. Delega auditorías de diff a <tspan fill="#56b6f5">reviewer</tspan>.</text>
+      <text x="32" y="160" class="mono" font-size="12" fill="#dce6f0">3. Pide verificación unitaria a <tspan fill="#af91eb">tester</tspan>.</text>
+      <text x="32" y="184" class="mono" font-size="12" fill="#9fb2c5">4. Responde siempre en español claro.</text>
+      <rect class="cursor" x="308" y="170" width="8" height="17" rx="1.5" fill="#38d39f"/>
+
+      <!-- Shortcut action pills -->
+      <rect class="keyFlash" x="18" y="232" width="114" height="32" rx="7" fill="#121b24" stroke="#2a3848"/>
+      <text x="75" y="252" text-anchor="middle" class="mono" font-size="11" fill="#dce6f0">Ctrl+Y copiar</text>
+
+      <rect class="keyFlash2" x="142" y="232" width="114" height="32" rx="7" fill="#121b24" stroke="#2a3848"/>
+      <text x="199" y="252" text-anchor="middle" class="mono" font-size="11" fill="#dce6f0">Ctrl+V pegar</text>
+
+      <rect class="keyFlash3" x="266" y="232" width="122" height="32" rx="7" fill="#121b24" stroke="#2a3848"/>
+      <text x="327" y="252" text-anchor="middle" class="mono" font-size="11" fill="#38d39f" font-weight="700">Ctrl+S guardar</text>
+
+      <rect x="398" y="232" width="108" height="32" rx="7" fill="#121b24" stroke="#2a3848"/>
+      <text x="452" y="252" text-anchor="middle" class="mono" font-size="11" fill="#8ca0b5">Esc cerrar</text>
+    </g>
+  </g>
+</svg>

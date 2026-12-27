@@ -7,7 +7,7 @@ use crate::highlight::{
     highlight_code_line_for_lang, looks_like_diff, render_rich_markdown_line, style_diff_line,
     styled_search_spans, CodeLang,
 };
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_cmd_desc, Lang};
 use crate::state::{
     ActiveModal, AppState, InputQuickAction, TouchAction, TouchRegion, TranscriptSelection, UiCache,
 };
@@ -58,6 +58,7 @@ pub fn draw(frame: &mut Frame, state: &AppState) {
             sugg_area,
             &layout.suggestions_list,
             state.suggestion_idx,
+            state.language,
             &palette,
             border_type,
         );
@@ -1393,27 +1394,27 @@ fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<
         .as_deref()
         .unwrap_or("generic");
     let ctx_label = format_tokens_compact(state.context_limit);
-    let free_tag = if state.is_free_model { " [free]" } else { "" };
+    let free_tag = if state.is_free_model { tr(state.language, "free_tag") } else { "" };
 
     lines.push(Line::from(vec![
-        Span::styled("  dir    ", Style::default().fg(palette.muted)),
+        Span::styled(tr(state.language, "welcome_dir"), Style::default().fg(palette.muted)),
         Span::styled(wd.clone(), Style::default().fg(palette.fg)),
         Span::styled(format!("  [{eco}]"), Style::default().fg(palette.thinking)),
     ]));
     if let Some(ref br) = state.git_branch {
         let dirty = if state.git_dirty_count > 0 {
-            format!(" ({} modified)", state.git_dirty_count)
+            format!(" ({} {})", state.git_dirty_count, tr(state.language, "modified_word"))
         } else {
-            " (clean)".into()
+            tr(state.language, "clean_paren").into()
         };
         lines.push(Line::from(vec![
-            Span::styled("  git    ", Style::default().fg(palette.muted)),
+            Span::styled(tr(state.language, "welcome_git"), Style::default().fg(palette.muted)),
             Span::styled(br.clone(), Style::default().fg(palette.fg)),
             Span::styled(dirty, Style::default().fg(palette.muted)),
         ]));
     }
     lines.push(Line::from(vec![
-        Span::styled("  model  ", Style::default().fg(palette.muted)),
+        Span::styled(tr(state.language, "welcome_model"), Style::default().fg(palette.muted)),
         Span::styled(
             format!("{} / {}", state.provider, state.model),
             Style::default().fg(palette.accent_alt),
@@ -1425,7 +1426,7 @@ fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<
     ]));
     if let Some(ref vcmd) = state.project_verifier_cmd {
         lines.push(Line::from(vec![
-            Span::styled("  verify ", Style::default().fg(palette.muted)),
+            Span::styled(tr(state.language, "welcome_verify"), Style::default().fg(palette.muted)),
             Span::styled(vcmd.clone(), Style::default().fg(palette.tool_ok)),
         ]));
     }
@@ -1449,7 +1450,7 @@ fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<
     if !recent_here.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            "  recent sessions (press 1-4 or /resume)",
+            tr(state.language, "recent_sessions"),
             Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
         )));
         for (i, s) in recent_here.iter().enumerate() {
@@ -1467,7 +1468,7 @@ fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<
 
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  quick: /review · /mode plan · /run <cmd> · /model · @diff · @repo",
+        tr(state.language, "welcome_quick"),
         Style::default().fg(palette.muted),
     )));
 }
@@ -1581,32 +1582,32 @@ fn render_sidebar(
     if sec.show_stats {
         let info = vec![
             Line::from(vec![
-                Span::styled("Theme: ", Style::default().fg(palette.muted)),
+                Span::styled(tr(state.language, "lbl_theme"), Style::default().fg(palette.muted)),
                 Span::styled(state.theme.as_str(), Style::default().fg(palette.accent)),
             ]),
             Line::from(vec![
-                Span::styled("Think: ", Style::default().fg(palette.muted)),
+                Span::styled(tr(state.language, "lbl_think"), Style::default().fg(palette.muted)),
                 Span::styled(
                     state.thinking_level.to_string(),
                     Style::default().fg(palette.thinking),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Tools: ", Style::default().fg(palette.muted)),
+                Span::styled(tr(state.language, "lbl_tools"), Style::default().fg(palette.muted)),
                 Span::styled(
-                    format!("{} active", state.active_tool_count),
+                    format!("{} {}", state.active_tool_count, tr(state.language, "lbl_active")),
                     Style::default().fg(palette.fg),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Msgs : ", Style::default().fg(palette.muted)),
+                Span::styled(tr(state.language, "lbl_msgs"), Style::default().fg(palette.muted)),
                 Span::styled(
                     state.session.messages().len().to_string(),
                     Style::default().fg(palette.fg),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Lang : ", Style::default().fg(palette.muted)),
+                Span::styled(tr(state.language, "lbl_lang"), Style::default().fg(palette.muted)),
                 Span::styled(state.language.as_str(), Style::default().fg(palette.fg)),
             ]),
         ];
@@ -1618,9 +1619,9 @@ fn render_sidebar(
         if let Some(ref br) = state.git_branch {
             let icon = if state.ascii_mode { "git " } else { "⎇ " };
             let dirty = if state.git_dirty_count > 0 {
-                format!(" ({} mod)", state.git_dirty_count)
+                format!(" ({} {})", state.git_dirty_count, tr(state.language, "mod_short"))
             } else {
-                " (clean)".into()
+                tr(state.language, "clean_paren").into()
             };
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
@@ -1681,7 +1682,7 @@ fn render_sidebar(
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
-                format!(" · ~${:.2} saved", state.estimated_savings_usd),
+                format!(" · ~${:.2} {}", state.estimated_savings_usd, tr(state.language, "saved_word")),
                 Style::default().fg(palette.accent_alt),
             ));
             spans
@@ -1702,7 +1703,7 @@ fn render_sidebar(
         let total_tools = state.tool_calls_ok + state.tool_calls_err;
         let meta_line = if total_tools > 0 {
             let rate = (state.tool_calls_ok as f64 / total_tools as f64) * 100.0;
-            format!("Tools OK: {rate:.0}% ({}/{total_tools})", state.tool_calls_ok)
+            format!("{}: {rate:.0}% ({}/{total_tools})", tr(state.language, "tools_ok_lbl"), state.tool_calls_ok)
         } else {
             format!("ctx src: {}", state.context_source)
         };
@@ -1715,7 +1716,7 @@ fn render_sidebar(
 
     if sec.show_changed_files && !state.file_changes.is_empty() && ci < chunks.len() {
         let mut flines = vec![Line::from(Span::styled(
-            format!("Changed files ({})", state.file_changes.len()),
+            format!("{} ({})", tr(state.language, "changed_files"), state.file_changes.len()),
             Style::default()
                 .fg(palette.accent)
                 .add_modifier(Modifier::BOLD),
@@ -1823,6 +1824,7 @@ fn render_suggestions(
     area: Rect,
     suggestions: &[(String, String)],
     selected: usize,
+    lang: Lang,
     palette: &ThemePalette,
     border_type: BorderType,
 ) {
@@ -1848,14 +1850,19 @@ fn render_suggestions(
             } else {
                 Style::default().fg(palette.muted)
             };
+            let shown_desc = if cmd.starts_with('/') {
+                tr_cmd_desc(lang, cmd, desc)
+            } else {
+                desc.as_str()
+            };
             let cmd_w = if area.width >= 60 { 26 } else { 16 };
             ListItem::new(Line::from(vec![
                 Span::styled(format!(" {cmd:<cmd_w$}"), style),
-                Span::styled(format!("{desc} "), desc_style),
+                Span::styled(format!("{shown_desc} "), desc_style),
             ]))
         })
         .collect();
-    let title = title_with_pos("Commands (↑/↓ · Tab)", total, sel, visible_rows);
+    let title = title_with_pos(tr(lang, "commands_title"), total, sel, visible_rows);
     let list = List::new(items).block(
         Block::default()
             .title(Span::styled(title, Style::default().fg(palette.muted)))
@@ -1897,7 +1904,7 @@ fn render_input(
     let is_compact = area.width < COMPACT_WIDTH_BREAKPOINT;
     let prompt_label = if state.is_busy {
         let phase = if state.live_phase.is_empty() {
-            "streaming"
+            tr(state.language, "streaming")
         } else {
             &state.live_phase
         };
@@ -1913,16 +1920,21 @@ fn render_input(
             format!(" {} {phase}{elapsed} Esc=stop ", state.spinner_glyph())
         } else {
             format!(
-                " {} {phase}{elapsed}{tps} · Enter=queue · Esc=cancel ",
-                state.spinner_glyph()
+                " {} {phase}{elapsed}{tps} · {} ",
+                state.spinner_glyph(),
+                tr(state.language, "input_busy_tail")
             )
         }
     } else if let Some(ref vcmd) = state.pending_verify_cmd {
-        format!(" Prompt · [v] verify ({vcmd}) · ^K palette · [/] turns ")
+        format!(
+            " Prompt · [v] {} ({vcmd}) · {} ",
+            tr(state.language, "verify_word"),
+            tr(state.language, "input_verify_tail")
+        )
     } else if is_compact {
-        " Prompt · ^K menu · /help ".to_string()
+        tr(state.language, "input_hint_compact").to_string()
     } else {
-        " Prompt · ^K palette · ^R history · [ / ] turns · @diff/@repo · ^O tools ".to_string()
+        tr(state.language, "input_hint_full").to_string()
     };
     let block = Block::default()
         .title(Span::styled(prompt_label, Style::default().fg(palette.muted)))
@@ -2025,25 +2037,23 @@ fn render_touch_bar(frame: &mut Frame, area: Rect, state: &AppState, palette: &T
         let lbl = match r.action {
             TouchAction::StopOrPalette => {
                 if state.is_busy {
-                    if tight { "[Stp]" } else { "[Stop]" }
+                    if tight { "[Stp]" } else { tr(state.language, "tb_stop") }
                 } else if tight {
                     "[Mnu]"
                 } else {
-                    "[Menu]"
+                    tr(state.language, "tb_menu")
                 }
             }
-            TouchAction::Tools => if tight { "[Tls]" } else { "[Tools]" },
-            TouchAction::Copy => if tight { "[Cpy]" } else { "[Copy]" },
+            TouchAction::Tools => if tight { "[Tls]" } else { tr(state.language, "tb_tools") },
+            TouchAction::Copy => if tight { "[Cpy]" } else { tr(state.language, "tb_copy") },
             TouchAction::Select => {
                 if state.selection_mode {
                     if tight { "[S*]" } else { "[Sel*]" }
-                } else if tight {
-                    "[Sel]"
                 } else {
                     "[Sel]"
                 }
             }
-            TouchAction::Theme => if tight { "[Thm]" } else { "[Theme]" },
+            TouchAction::Theme => if tight { "[Thm]" } else { tr(state.language, "tb_theme") },
             TouchAction::Latest => "[v]",
         };
         let mut st = Style::default().bg(palette.panel_bg);
@@ -2108,17 +2118,18 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     let popup = centered_rect(76, 74, area);
     frame.render_widget(Clear, popup);
     let kb = &state.keybindings;
+    let l = state.language;
     let lines = vec![
-        Line::from(Span::styled("Shortcuts", Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
-        Line::from(format!("  {:<10} Quit (2x while busy)   {:<10} Cancel turn", kb.quit, kb.cancel)),
-        Line::from(format!("  {:<10} Command palette        {:<10} Reverse history", kb.palette, kb.reverse_search)),
-        Line::from(format!("  {:<10} Toggle sidebar         {:<10} Cycle theme", kb.toggle_sidebar, kb.cycle_theme)),
-        Line::from(format!("  {:<10} Focus mode             {:<10} Toggle tool cards", kb.toggle_focus, kb.toggle_tools)),
-        Line::from(format!("  {:<10} Copy picker            {:<10} Session tree", kb.copy_code, kb.tree)),
-        Line::from(format!("  {:<10} Git diff               {:<10} Toggle density", kb.diff, kb.density)),
-        Line::from(format!("  {:<10} Jump to latest         {:<10} Search next/prev", kb.jump_latest, "n / N")),
+        Line::from(Span::styled(tr(l, "shortcuts_heading"), Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.quit, tr(l, "hk_quit"), kb.cancel, tr(l, "hk_cancel"))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.palette, tr(l, "hk_palette"), kb.reverse_search, tr(l, "hk_reverse"))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.toggle_sidebar, tr(l, "hk_sidebar"), kb.cycle_theme, tr(l, "hk_theme"))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.toggle_focus, tr(l, "hk_focus"), kb.toggle_tools, tr(l, "hk_tools"))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.copy_code, tr(l, "hk_copy"), kb.tree, tr(l, "hk_tree"))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.diff, tr(l, "hk_diff"), kb.density, tr(l, "hk_density"))),
+        Line::from(format!("  {:<10} {:<22} {:<10} {}", kb.jump_latest, tr(l, "hk_latest"), "n / N", tr(l, "hk_search"))),
         Line::from(""),
-        Line::from(Span::styled("Commands", Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(tr(l, "commands_heading"), Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
         Line::from("  /sessions · /new · /resume · /fork · /delete · /save · /tree · /rename"),
         Line::from("  /cd · /context · /checkpoints · /rollback · /mode · /run (!cmd) · /stats"),
         Line::from("  /memories · /review · /commit · /logs · /queue · /compact · /export"),
@@ -2143,18 +2154,21 @@ fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     let entries = state.filtered_session_tree();
     let total = entries.len();
     let sel = state.tree_selected.min(total.saturating_sub(1));
+    let l = state.language;
     let title = if let Some(ref name) = state.tree_renaming {
-        format!(" Rename session: {name}_ (Enter save · Esc cancel) ")
+        format!(" {}: {name}_ ({}) ", tr(l, "tree_rename_lbl"), tr(l, "save_esc_cancel"))
     } else if state.tree_filtering {
-        format!(" Filter sessions: {}_ (Enter keep · Esc clear) ", state.tree_filter)
+        format!(" {}: {}_ ({}) ", tr(l, "tree_filter_lbl"), state.tree_filter, tr(l, "keep_esc_clear"))
     } else if state.tree_confirm_delete {
-        " Delete selected session? Press d again to confirm · Esc cancel ".to_string()
+        tr(l, "tree_delete_confirm").to_string()
     } else {
         let base = if state.tree_filter.is_empty() {
-            "Sessions (Enter=open · n=new · f=fork · r=ren · d=del · /=filter · Esc)".to_string()
+            tr(l, "tree_title").to_string()
         } else {
             format!(
-                "Sessions [filter: {}] (Enter · n · f · r · d · /=filter · Esc)",
+                "{} [{}: {}]",
+                tr(l, "tree_title"),
+                tr(l, "tree_filter_tag"),
                 state.tree_filter
             )
         };
@@ -2219,9 +2233,10 @@ fn render_palette_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &The
         } else {
             Style::default().fg(p.fg)
         };
-        items.push(ListItem::new(Span::styled(format!("  {cmd:<14} {desc}"), style)));
+        let shown = tr_cmd_desc(state.language, cmd, desc);
+        items.push(ListItem::new(Span::styled(format!("  {cmd:<14} {shown}"), style)));
     }
-    let title = title_with_pos("Command Palette (Enter · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(tr(state.language, "palette_title"), total, sel, visible_rows);
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -2237,7 +2252,7 @@ fn render_reverse_search_modal(frame: &mut Frame, area: Rect, state: &AppState, 
     let sel = state.modal_selected.min(total.saturating_sub(1));
     let (start, end) = list_window(total, sel, visible_rows);
     let mut items = vec![ListItem::new(Line::from(vec![
-        Span::styled(" (reverse-i-search): ", Style::default().fg(p.accent_alt)),
+        Span::styled(tr(state.language, "reverse_prompt"), Style::default().fg(p.accent_alt)),
         Span::styled(format!("{}_", state.modal_query), Style::default().fg(p.fg)),
     ]))];
     for (offset, h) in hits[start..end].iter().enumerate() {
@@ -2248,7 +2263,7 @@ fn render_reverse_search_modal(frame: &mut Frame, area: Rect, state: &AppState, 
         };
         items.push(ListItem::new(Span::styled(format!("  {h}"), style)));
     }
-    let title = title_with_pos("History Search (Ctrl+R · Enter · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(tr(state.language, "history_title"), total, sel, visible_rows);
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -2272,8 +2287,9 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
     let total = list.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
     let (start, end) = list_window(total, sel, visible_rows);
+    let l = state.language;
     let mut items = vec![ListItem::new(Span::styled(
-        format!(" Filter: {}_", state.modal_query),
+        format!(" {}: {}_", tr(l, "filter_label"), state.modal_query),
         Style::default().fg(p.accent_alt),
     ))];
     for (offset, (id, name, model)) in list[start..end].iter().enumerate() {
@@ -2298,12 +2314,12 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
             Style::default().fg(p.thinking)
         };
         let custom_tag = if state.custom_provider_ids.contains(id) {
-            " [custom]"
+            tr(l, "custom_tag")
         } else {
             ""
         };
         let count_note = match state.discovered_models.get(id).map(|v| v.len()) {
-            Some(n) if n > 1 => format!(" ({n} models)"),
+            Some(n) if n > 1 => format!(" ({n} {})", tr(l, "models_word")),
             _ => format!(" ({model})"),
         };
         items.push(ListItem::new(Line::from(vec![
@@ -2313,7 +2329,7 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
         ])));
     }
     let title = title_with_pos(
-        "Select Provider (Enter · Ctrl+E key · Ctrl+N add · Ctrl+D del · Esc)",
+        tr(l, "provider_title"),
         total,
         sel,
         visible_rows,
@@ -2334,12 +2350,13 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     let (start, end) = list_window(total, sel, visible_rows);
     let mut cfg = JinConfig::default();
     cfg.model_context_cache = state.model_context_cache.clone();
+    let l = state.language;
     let scope_lbl = match state.model_picker_provider.as_deref() {
-        Some(pid) => format!("Filter [{pid} · Tab=all]: {}_", state.modal_query),
-        None => format!("Filter/Custom model: {}_", state.modal_query),
+        Some(pid) => format!("{} [{pid} · {}]: {}_", tr(l, "filter_label"), tr(l, "model_tab_all"), state.modal_query),
+        None => format!("{}: {}_", tr(l, "model_filter_all"), state.modal_query),
     };
     let loading_lbl = match state.fetching_models_for.as_deref() {
-        Some(pid) => format!("  loading {pid}…"),
+        Some(pid) => format!("  {} {pid}…", tr(l, "loading_word")),
         None => String::new(),
     };
     let mut items = vec![ListItem::new(Line::from(vec![
@@ -2358,7 +2375,7 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
             badges.push_str(" [vis]");
         }
         if info.is_free {
-            badges.push_str(" [free]");
+            badges.push_str(tr(l, "free_tag"));
         }
         let star = if is_active {
             if state.ascii_mode { "*" } else { "★" }
@@ -2378,7 +2395,7 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         )));
     }
     let title = title_with_pos(
-        "Select Model (★ active · Enter · Tab scope · Ctrl+R refresh · Esc)",
+        tr(l, "model_title"),
         total,
         sel,
         visible_rows,
@@ -2397,8 +2414,9 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     let total = themes.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
     let (start, end) = list_window(total, sel, visible_rows);
+    let l = state.language;
     let mut items = vec![ListItem::new(Span::styled(
-        format!(" Filter themes ({}): {}_", total, state.modal_query),
+        format!(" {} ({}): {}_", tr(l, "theme_filter"), total, state.modal_query),
         Style::default().fg(p.accent_alt),
     ))];
     let narrow = popup.width < 56;
@@ -2412,7 +2430,7 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         };
         let pal = kind.resolved_palette(false, state.term_caps.truecolor);
         let swatch_ch = if state.ascii_mode { "#" } else { "■" };
-        let mode_tag = if kind.is_light() { "light" } else { "dark " };
+        let mode_tag = if kind.is_light() { tr(l, "mode_light") } else { tr(l, "mode_dark") };
         let row_style = if is_selected {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
@@ -2439,7 +2457,7 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         items.push(ListItem::new(Line::from(spans)));
     }
     let title = title_with_pos(
-        "Theme Picker (live preview · Enter save · Esc revert)",
+        tr(l, "theme_title"),
         total,
         sel,
         visible_rows,
@@ -2453,10 +2471,11 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
 fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(68, 40, area);
     frame.render_widget(Clear, popup);
+    let l = state.language;
     let masked = "*".repeat(state.login_buffer.chars().count());
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("  Provider: ", Style::default().fg(p.muted)),
+            Span::styled(tr(l, "login_provider"), Style::default().fg(p.muted)),
             Span::styled(
                 state.login_provider.clone(),
                 Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
@@ -2465,7 +2484,7 @@ fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     ];
     if !state.provider_key_env_hint.is_empty() {
         lines.push(Line::from(Span::styled(
-            format!("  Env var : {}", state.provider_key_env_hint),
+            format!("{}: {}", tr(l, "login_env"), state.provider_key_env_hint),
             Style::default().fg(p.muted),
         )));
     }
@@ -2476,16 +2495,16 @@ fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     ]));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  Saves key & unlocks provider's live model catalog.",
+        tr(l, "login_note1"),
         Style::default().fg(p.muted),
     )));
     lines.push(Line::from(Span::styled(
-        "  Saved to ~/.jin/agent/config.toml (Enter save · Esc back)",
+        tr(l, "login_note2"),
         Style::default().fg(p.muted),
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(" Configure Provider API Key ".into(), p, bt))
+            .block(popup_block(tr(l, "login_title").into(), p, bt))
             .wrap(Wrap { trim: false }),
         popup,
     );
@@ -2504,17 +2523,18 @@ fn render_add_provider_modal(
     let masked_key = "*".repeat(f.api_key.chars().count());
     let proto_val = format!("< {} >", f.protocol_label());
 
+    let l = state.language;
     let fields: [(&str, String, &str); 6] = [
         ("ID", f.id.clone(), "my-gateway"),
-        ("Name", f.display_name.clone(), "My Custom Provider"),
-        ("Protocol", proto_val, ""),
-        ("Base URL", f.base_url.clone(), "https://api.example.com/v1"),
-        ("Default model", f.default_model.clone(), "gpt-4o"),
-        ("API key", masked_key, "optional for local endpoints"),
+        (tr(l, "fld_name"), f.display_name.clone(), "My Custom Provider"),
+        (tr(l, "fld_protocol"), proto_val, ""),
+        (tr(l, "fld_base_url"), f.base_url.clone(), "https://api.example.com/v1"),
+        (tr(l, "fld_default_model"), f.default_model.clone(), "gpt-4o"),
+        ("API key", masked_key, tr(l, "fld_api_key_ph")),
     ];
 
     let mut lines = vec![Line::from(Span::styled(
-        "  Register any OpenAI-compatible, Anthropic, Gemini, or local endpoint.",
+        tr(l, "add_provider_desc"),
         Style::default().fg(p.muted),
     ))];
     lines.push(Line::from(""));
@@ -2558,12 +2578,12 @@ fn render_add_provider_modal(
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  Tab/↑↓ field · ←→ protocol · Enter save & load models · Esc back",
+        tr(l, "add_provider_hint"),
         Style::default().fg(p.muted),
     )));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(popup_block(" Add Custom Provider ".into(), p, bt))
+            .block(popup_block(tr(l, "add_provider_title").into(), p, bt))
             .wrap(Wrap { trim: false }),
         popup,
     );
@@ -2572,15 +2592,16 @@ fn render_add_provider_modal(
 fn render_diff_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(90, 82, area);
     frame.render_widget(Clear, popup);
+    let l = state.language;
     let conflict_badge = if state.diff_conflicts.is_empty() {
         String::new()
     } else {
-        format!(" · {} conflict(s)!", state.diff_conflicts.len())
+        format!(" · {} {}", state.diff_conflicts.len(), tr(l, "conflict_word"))
     };
     let title = if popup.width < 54 {
         format!(" Diff{conflict_badge} · [r]ev [m]erge Esc ")
     } else {
-        format!(" Git Diff{conflict_badge} (↑/↓ file · PgUp/PgDn scroll · [r] revert · [m] conflicts · Esc) ")
+        format!(" {}{conflict_badge} ({}) ", tr(l, "diff_title"), tr(l, "diff_hint"))
     };
 
     if state.diff_files.is_empty() && state.diff_conflicts.is_empty() {
@@ -2658,7 +2679,7 @@ fn render_diff_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         .unwrap_or(&state.git_diff_text);
     let body_lines: Vec<Line<'_>> = if body_text.trim().is_empty() {
         vec![Line::from(Span::styled(
-            "  (conflict markers present — press [m] to ask Jin to resolve)",
+            tr(state.language, "diff_conflicts_hint"),
             Style::default().fg(p.accent_alt),
         ))]
     } else {
@@ -2676,10 +2697,10 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
     let total = state.subagent_records.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
     let title = if state.agent_steer_input.is_some() {
-        " Subagents · Type steer instruction (Enter send · Esc cancel) ".to_string()
+        tr(state.language, "agents_steer_title").to_string()
     } else {
         title_with_pos(
-            "Subagents (k stop · s steer · c config · Enter detail · Esc)",
+            tr(state.language, "agents_title"),
             total,
             sel,
             popup.height.saturating_sub(2).max(1) as usize,
@@ -2734,7 +2755,7 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
     if detail_h > 0 {
         if let Some(rec) = state.subagent_records.get(sel) {
             let detail_text = if rec.detail.trim().is_empty() {
-                "(no output yet)".to_string()
+                tr(state.language, "agents_no_output").to_string()
             } else {
                 rec.detail.clone()
             };
@@ -2745,7 +2766,7 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
                     .block(
                         Block::default()
                             .title(Span::styled(
-                                format!(" {} output ", rec.name),
+                                format!(" {} {} ", rec.name, tr(state.language, "agents_output_word")),
                                 Style::default().fg(p.accent_alt),
                             ))
                             .borders(Borders::TOP)
@@ -2758,7 +2779,7 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
 
     if let Some(ref buf) = state.agent_steer_input {
         frame.render_widget(
-            Paragraph::new(format!("  Steer > {buf}_"))
+            Paragraph::new(format!("{}{buf}_", tr(state.language, "agents_steer_prompt")))
                 .style(Style::default().fg(p.accent))
                 .block(
                     Block::default()
@@ -2782,8 +2803,9 @@ fn render_agent_profiles_modal(
     let rows = state.agent_profile_rows();
     let total = rows.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
+    let l = state.language;
     let title = title_with_pos(
-        "Agents & Subagents (n new · a subagent · Enter edit · u activate · d del · Esc)",
+        tr(l, "agent_profiles_title"),
         total,
         sel,
         popup.height.saturating_sub(6).max(1) as usize,
@@ -2802,11 +2824,11 @@ fn render_agent_profiles_modal(
     let items: Vec<ListItem<'_>> = if rows.is_empty() {
         vec![
             ListItem::new(Span::styled(
-                "  No custom agents configured yet.",
+                tr(l, "no_custom_agents_l1"),
                 Style::default().fg(p.muted),
             )),
             ListItem::new(Span::styled(
-                "  Press [n] to create an agent with its own prompt, then [a] to attach subagents.",
+                tr(l, "no_custom_agents_l2"),
                 Style::default().fg(p.accent_alt),
             )),
         ]
@@ -2847,22 +2869,22 @@ fn render_agent_profiles_modal(
         let (preview_title, prompt_text) = match rows.get(sel).map(|r| r.0) {
             Some(crate::state::AgentProfileRowKind::Agent(ai)) => {
                 if let Some(a) = state.agent_profiles.get(ai) {
-                    (format!(" {} prompt preview ", a.id), a.system_prompt.clone())
+                    (format!(" {} · {} ", a.id, tr(l, "prompt_preview").trim()), a.system_prompt.clone())
                 } else {
-                    (" Prompt preview ".into(), String::new())
+                    (tr(l, "prompt_preview").into(), String::new())
                 }
             }
             Some(crate::state::AgentProfileRowKind::Subagent(ai, si)) => {
                 if let Some(s) = state.agent_profiles.get(ai).and_then(|a| a.subagents.get(si)) {
-                    (format!(" {} subagent prompt preview ", s.id), s.system_prompt.clone())
+                    (format!(" {} · {} ", s.id, tr(l, "prompt_preview").trim()), s.system_prompt.clone())
                 } else {
-                    (" Prompt preview ".into(), String::new())
+                    (tr(l, "prompt_preview").into(), String::new())
                 }
             }
-            None => (" Prompt preview ".into(), String::new()),
+            None => (tr(l, "prompt_preview").into(), String::new()),
         };
         let shown = if prompt_text.trim().is_empty() {
-            "  (empty prompt — press Enter to write or paste one)".to_string()
+            tr(l, "empty_prompt_hint").to_string()
         } else {
             prompt_text
         };
@@ -2890,10 +2912,11 @@ fn render_agent_editor_modal(
 ) {
     let popup = centered_rect(86, 86, area);
     frame.render_widget(Clear, popup);
+    let l = state.language;
     let Some(ref ed) = state.agent_editor else {
         frame.render_widget(
-            Paragraph::new("  No agent editor active.")
-                .block(popup_block(" Agent Editor ".into(), p, bt)),
+            Paragraph::new(tr(l, "agent_editor_none"))
+                .block(popup_block(tr(l, "agent_editor_title_fallback").into(), p, bt)),
             popup,
         );
         return;
@@ -2902,14 +2925,14 @@ fn render_agent_editor_modal(
     let heading = if ed.is_subagent {
         let parent = ed.parent_agent_id.as_deref().unwrap_or("?");
         if ed.editing_original_id.is_some() {
-            format!(" Edit Subagent (under '{parent}') ")
+            format!(" {} ({} '{parent}') ", tr(l, "edit_subagent_heading"), tr(l, "under_word"))
         } else {
-            format!(" New Subagent (under '{parent}') ")
+            format!(" {} ({} '{parent}') ", tr(l, "new_subagent_heading"), tr(l, "under_word"))
         }
     } else if ed.editing_original_id.is_some() {
-        " Edit Agent Profile ".to_string()
+        tr(l, "edit_agent_heading").to_string()
     } else {
-        " New Agent Profile ".to_string()
+        tr(l, "new_agent_heading").to_string()
     };
 
     let block = popup_block(heading, p, bt);
@@ -2931,18 +2954,18 @@ fn render_agent_editor_modal(
     let fields: Vec<(&str, &str, &str)> = if ed.is_subagent {
         vec![
             ("ID", &ed.id, "reviewer"),
-            ("Name", &ed.name, "Code Reviewer"),
-            ("Description", &ed.description, "When to delegate to this subagent"),
-            ("Tools", &ed.allowed_tools, "optional: read, grep, git_diff"),
+            (tr(l, "fld_name"), &ed.name, "Code Reviewer"),
+            (tr(l, "fld_desc"), &ed.description, tr(l, "ph_sub_desc")),
+            (tr(l, "fld_tools"), &ed.allowed_tools, tr(l, "ph_opt_tools_sub")),
         ]
     } else {
         vec![
             ("ID", &ed.id, "architect"),
-            ("Name", &ed.name, "Rust Architect"),
-            ("Description", &ed.description, "Role summary for this agent"),
-            ("Provider", &ed.provider, "optional override"),
-            ("Model", &ed.model, "optional override"),
-            ("Tools", &ed.allowed_tools, "optional: read, edit, bash"),
+            (tr(l, "fld_name"), &ed.name, "Rust Architect"),
+            (tr(l, "fld_desc"), &ed.description, tr(l, "ph_agent_desc")),
+            (tr(l, "fld_provider"), &ed.provider, tr(l, "ph_opt_override")),
+            (tr(l, "fld_model"), &ed.model, tr(l, "ph_opt_override")),
+            (tr(l, "fld_tools"), &ed.allowed_tools, tr(l, "ph_opt_tools_agent")),
         ]
     };
 
@@ -2972,8 +2995,9 @@ fn render_agent_editor_modal(
     let prompt_focused = ed.is_prompt_focused();
     let prompt_border_color = if prompt_focused { p.border_focused } else { p.border };
     let prompt_title = format!(
-        " Prompt ({} chars · write / paste / Ctrl+V clip / Ctrl+Y copy / Ctrl+X clear) ",
-        ed.prompt.as_str().chars().count()
+        " Prompt ({} chars · {}) ",
+        ed.prompt.as_str().chars().count(),
+        tr(l, "prompt_box_hint")
     );
     let prompt_block = Block::default()
         .title(Span::styled(
@@ -3006,7 +3030,7 @@ fn render_agent_editor_modal(
 
     if ed.prompt.is_empty() && !prompt_focused {
         frame.render_widget(
-            Paragraph::new("Write, copy, or paste the system prompt for this agent or subagent...")
+            Paragraph::new(tr(l, "prompt_box_ph"))
                 .style(Style::default().fg(p.muted)),
             prompt_inner,
         );
@@ -3041,7 +3065,7 @@ fn render_agent_editor_modal(
     }
 
     frame.render_widget(
-        Paragraph::new(" Tab field · Enter newline (prompt) · Ctrl+S save · Ctrl+Y copy · Ctrl+V paste · Esc back ")
+        Paragraph::new(tr(l, "agent_editor_footer"))
             .style(Style::default().fg(p.muted)),
         chunks[3],
     );
@@ -3051,7 +3075,8 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
     let popup = centered_rect(78, 70, area);
     frame.render_widget(Clear, popup);
     let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
-    let tabs = ["Tools", "Extensions", "MCP"];
+    let l = state.language;
+    let tabs = [tr(l, "tab_tools"), tr(l, "tab_extensions"), "MCP"];
     let header: String = tabs
         .iter()
         .enumerate()
@@ -3082,7 +3107,7 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
             let total = state.extension_rows.len();
             let sel = state.modal_selected.min(total.saturating_sub(1));
             if total == 0 {
-                items.push(ListItem::new(Span::styled("  No extensions discovered.", Style::default().fg(p.muted))));
+                items.push(ListItem::new(Span::styled(tr(l, "no_extensions"), Style::default().fg(p.muted))));
             } else {
                 let (start, end) = list_window(total, sel, visible_rows);
                 for (offset, e) in state.extension_rows[start..end].iter().enumerate() {
@@ -3103,7 +3128,7 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
             let total = state.mcp_rows.len();
             let sel = state.modal_selected.min(total.saturating_sub(1));
             if total == 0 {
-                items.push(ListItem::new(Span::styled("  No MCP servers in ~/.jin/agent/mcp.json.", Style::default().fg(p.muted))));
+                items.push(ListItem::new(Span::styled(tr(l, "no_mcp"), Style::default().fg(p.muted))));
             } else {
                 let (start, end) = list_window(total, sel, visible_rows);
                 for (offset, s) in state.mcp_rows[start..end].iter().enumerate() {
@@ -3119,7 +3144,7 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
         }
     };
     let title = title_with_pos(
-        &format!("{header} (Tab=switch · Enter=toggle/trust · k=kill · Esc)"),
+        &format!("{header} ({})", tr(l, "tools_ext_hint")),
         total,
         sel,
         visible_rows,
@@ -3152,7 +3177,7 @@ fn render_templates_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
             ))
         })
         .collect();
-    let title = title_with_pos("Prompt Templates (Enter insert · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(tr(state.language, "templates_title"), total, sel, visible_rows);
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -3185,7 +3210,7 @@ fn render_copy_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
             })
             .collect()
     };
-    let title = title_with_pos("Copy via OSC 52 (Enter copy · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(tr(state.language, "copy_title"), total, sel, visible_rows);
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -3210,7 +3235,7 @@ fn render_doctor_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(" Diagnostics (/doctor · Esc) ".into(), p, bt)),
+            .block(popup_block(tr(state.language, "doctor_title").into(), p, bt)),
         popup,
     );
 }
@@ -3242,7 +3267,7 @@ fn render_pins_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
             })
             .collect()
     };
-    let title = title_with_pos("Pinned Messages (Enter jump · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(tr(state.language, "pins_title"), total, sel, visible_rows);
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -3278,10 +3303,10 @@ fn render_ask_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePa
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  Enter submit · Esc cancel",
+        tr(state.language, "ask_hint"),
         Style::default().fg(p.muted),
     )));
-    let title = title_with_pos("Agent Question (ask)", ask.choices.len(), ask.selected, visible_choices);
+    let title = title_with_pos(tr(state.language, "ask_title"), ask.choices.len(), ask.selected, visible_choices);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -3326,7 +3351,7 @@ fn render_plan_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(" Plan Submitted (←/→ · Enter · Esc) ".into(), p, bt)),
+            .block(popup_block(tr(state.language, "plan_title").into(), p, bt)),
         popup,
     );
 }
@@ -3337,9 +3362,10 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
     let Some(ref req) = state.approval_state else {
         return;
     };
+    let l = state.language;
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("  Tool: ", Style::default().fg(p.muted)),
+            Span::styled(tr(l, "approval_tool"), Style::default().fg(p.muted)),
             Span::styled(req.tool.clone(), Style::default().fg(p.accent_alt).add_modifier(Modifier::BOLD)),
         ]),
         Line::from(Span::styled(
@@ -3350,7 +3376,7 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
     ];
     if req.show_detail {
         lines.push(Line::from(Span::styled(
-            "  Arguments:",
+            tr(l, "approval_args"),
             Style::default().fg(p.muted),
         )));
         for raw in req.detail.lines().take(8) {
@@ -3361,7 +3387,13 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
         }
         lines.push(Line::from(""));
     }
-    let actions = ["Allow once", "Allow session", "Always rule", "Deny", if req.show_detail { "Hide detail" } else { "View detail" }];
+    let actions = [
+        tr(l, "appr_allow_once"),
+        tr(l, "appr_allow_session"),
+        tr(l, "appr_always"),
+        tr(l, "appr_deny"),
+        if req.show_detail { tr(l, "appr_hide_detail") } else { tr(l, "appr_view_detail") },
+    ];
     let mut row = vec![Span::styled("  ", Style::default())];
     for (i, a) in actions.iter().enumerate() {
         let style = if i == req.selected {
@@ -3375,13 +3407,13 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
     lines.push(Line::from(row));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  ←/→ select · Enter confirm · y allow · s session · a rule · n/Esc deny · d detail",
+        tr(l, "approval_hint"),
         Style::default().fg(p.muted),
     )));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(" Approval Required ".into(), p, bt)),
+            .block(popup_block(tr(l, "approval_title").into(), p, bt)),
         popup,
     );
 }
