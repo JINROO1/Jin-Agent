@@ -58,7 +58,7 @@ pub fn draw(frame: &mut Frame, state: &AppState) {
             if len == 0 {
                 1
             } else {
-                (len + inner_input_w - 1) / inner_input_w
+                len.div_ceil(inner_input_w)
             }
         })
         .sum::<usize>()
@@ -311,7 +311,7 @@ pub fn compute_transcript_max_scroll(area: Rect, state: &AppState) -> u16 {
             if len == 0 {
                 1
             } else {
-                (len + inner_input_w - 1) / inner_input_w
+                len.div_ceil(inner_input_w)
             }
         })
         .sum::<usize>()

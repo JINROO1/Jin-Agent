@@ -359,7 +359,7 @@ pub fn expand_ipv6(ip: &str) -> Option<[String; 8]> {
         let missing = 8 - left.len() - right.len();
         let mut all = Vec::with_capacity(8);
         all.extend(left);
-        all.extend(std::iter::repeat_n("0000".to_string(), missing));
+        all.resize(all.len() + missing, "0000".to_string());
         all.extend(right);
         all
     } else {

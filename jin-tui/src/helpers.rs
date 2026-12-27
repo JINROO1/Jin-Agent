@@ -575,7 +575,7 @@ pub fn count_wrapped_lines(line_char_widths: &[usize], inner_width: usize) -> us
     let w = inner_width.max(1);
     line_char_widths
         .iter()
-        .map(|&len| if len == 0 { 1 } else { (len + w - 1) / w })
+        .map(|&len| if len == 0 { 1 } else { len.div_ceil(w) })
         .sum()
 }
 

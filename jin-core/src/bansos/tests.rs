@@ -247,7 +247,7 @@ fn warp_ipv6_prefix_normalization_and_proactive_policy() {
     assert!(!policy.decision(t0).hop);
     policy.note_request();
     let dec = policy.decision(t0);
-    assert!(dec.hop && dec.reason == Some(ProactiveHopReason::Budget));
+    assert!(dec.hop && dec.reason == ProactiveHopReason::Budget);
     policy.note_hop(t0);
     assert!(!policy.decision(t0 + 1_000).hop); // cooldown active
 }
