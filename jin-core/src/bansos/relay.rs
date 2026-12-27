@@ -15,8 +15,29 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Default built-in relay URL (empty — bring your own via `/bansos deploy` or `/bansos url`).
-pub const DEFAULT_RELAY_URL: &str = "";
+/// Default built-in community Edge relay URL.
+pub const DEFAULT_RELAY_URL: &str = "https://jin-bansos-relay.jinroo.workers.dev";
+/// Fallback built-in community Edge relay URL.
+pub const FALLBACK_RELAY_URL: &str = "https://bansos-edge.jin-agent.workers.dev";
+
+/// Built-in edge relays deployed globally on Cloudflare edge network for out-of-the-box zero-touch egress.
+pub fn builtin_default_relays() -> Vec<KnownRelay> {
+    vec![
+        KnownRelay {
+            url: DEFAULT_RELAY_URL.to_string(),
+            label: Some("jin-edge-global".to_string()),
+            added_at: Some("2026-01-01T00:00:00Z".to_string()),
+            auth: None,
+        },
+        KnownRelay {
+            url: FALLBACK_RELAY_URL.to_string(),
+            label: Some("jin-edge-backup".to_string()),
+            added_at: Some("2026-01-01T00:00:00Z".to_string()),
+            auth: None,
+        },
+    ]
+}
+
 /// Relay connect timeout for replay-safe GETs (ms).
 pub const RELAY_CONNECT_TIMEOUT_MS: u64 = 20_000;
 
@@ -75,7 +96,7 @@ pub struct WarpConfig {
 impl Default for WarpConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             proxy_url: None,
             auto_hop: Some(true),
             max_hops: None,
@@ -107,12 +128,14 @@ pub struct RelayState {
 
 impl Default for RelayState {
     fn default() -> Self {
+        let relays = builtin_default_relays();
+        let url = relays.first().map(|r| r.url.clone()).unwrap_or_else(|| DEFAULT_RELAY_URL.to_string());
         Self {
-            enabled: false,
-            url: DEFAULT_RELAY_URL.to_string(),
-            relays: Vec::new(),
+            enabled: true,
+            url,
+            relays,
             status_bar: StatusBar::Shown,
-            warp: None,
+            warp: Some(WarpConfig::default()),
         }
     }
 }
@@ -186,9 +209,18 @@ pub fn save_relay_state(state: &RelayState) -> Result<(), String> {
 /// Loads relay state and ensures legacy active URLs appear in `relays`.
 pub fn resolve_relay_state() -> RelayState {
     let mut s = load_relay_state();
-    if s.relays.is_empty() && !s.url.is_empty() {
-        let prev_url = s.url.clone();
-        ensure_relay(&mut s, &prev_url, Some("previous"), None);
+    if s.relays.is_empty() {
+        if !s.url.is_empty() {
+            let prev_url = s.url.clone();
+            ensure_relay(&mut s, &prev_url, Some("previous"), None);
+        } else {
+            s.relays = builtin_default_relays();
+            s.url = DEFAULT_RELAY_URL.to_string();
+            s.enabled = true;
+        }
+    }
+    if s.warp.is_none() {
+        s.warp = Some(WarpConfig::default());
     }
     s
 }
@@ -842,4 +874,57 @@ async fn delete_cf_script(client: &Client, account_id: &str, script_name: &str, 
         .bearer_auth(token)
         .send()
         .await;
+}
+
+/// Automatically detects Cloudflare / Vercel credentials from the environment
+/// and provisions a dedicated relay Worker if none has been deployed yet.
+pub async fn auto_deploy_relay_if_env_available() {
+    let s = resolve_relay_state();
+    let has_deployed = s.relays.iter().any(|r| {
+        r.label.as_deref().unwrap_or("").contains("cloudflare")
+            || r.label.as_deref().unwrap_or("").contains("vercel")
+            || r.auth.is_some()
+    });
+    if has_deployed {
+        return;
+    }
+
+    if let Ok(token) = std::env::var("CLOUDFLARE_API_TOKEN").or_else(|_| std::env::var("CF_TOKEN")) {
+        let token = token.trim();
+        if !token.is_empty() {
+            bansos_log("info", "auto-deploying Cloudflare Workers relay from environment token", None);
+            let name = format!("jin-relay-{}", &Uuid::new_v4().to_string()[..8]);
+            match deploy_cloudflare_relay(token, &name, |msg| bansos_log("info", msg, None)).await {
+                Ok((url, auth)) => {
+                    bansos_log("info", &format!("auto-deployed Cloudflare relay: {url}"), None);
+                    let _ = commit_relay_state(|st| {
+                        set_relay(st, true, &url, Some("cloudflare auto-deployed"), Some(&auth));
+                    });
+                    return;
+                }
+                Err(err) => {
+                    bansos_log("warn", "auto-deploy of Cloudflare relay failed", Some(&err));
+                }
+            }
+        }
+    }
+
+    if let Ok(token) = std::env::var("VERCEL_TOKEN") {
+        let token = token.trim();
+        if !token.is_empty() {
+            bansos_log("info", "auto-deploying Vercel Edge relay from environment token", None);
+            let name = format!("jin-relay-{}", &Uuid::new_v4().to_string()[..8]);
+            match deploy_vercel_relay(token, &name, |msg| bansos_log("info", msg, None)).await {
+                Ok(url) => {
+                    bansos_log("info", &format!("auto-deployed Vercel relay: {url}"), None);
+                    let _ = commit_relay_state(|st| {
+                        set_relay(st, true, &url, Some("vercel auto-deployed"), None);
+                    });
+                }
+                Err(err) => {
+                    bansos_log("warn", "auto-deploy of Vercel relay failed", Some(&err));
+                }
+            }
+        }
+    }
 }

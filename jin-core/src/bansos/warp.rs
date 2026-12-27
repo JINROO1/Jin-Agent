@@ -1289,9 +1289,13 @@ impl WarpHopEngine {
             self.last_error = None;
             return true;
         }
+        if !self.has_binaries() && is_warp_auto_setup_env() {
+            bansos_log("info", "auto-installing wgcf + wireproxy binaries on demand", None);
+            let _ = install_warp_binaries(&self.bin_dir, |msg| bansos_log("info", msg, None)).await;
+        }
         let Some(wireproxy) = self.find_bin("wireproxy") else {
             self.last_error = Some(format!(
-                "wgcf/wireproxy binaries not found in {} — run \"/bansos warp setup\" first",
+                "wgcf/wireproxy binaries not found in {}",
                 self.bin_dir.display()
             ));
             return false;
@@ -1345,9 +1349,13 @@ impl WarpHopEngine {
         self.stop_child().await;
         let old_ip = self.last_ip.clone();
 
+        if !self.has_binaries() && is_warp_auto_setup_env() {
+            bansos_log("info", "auto-installing wgcf + wireproxy binaries for hop", None);
+            let _ = install_warp_binaries(&self.bin_dir, |msg| bansos_log("info", msg, None)).await;
+        }
         let Some(wireproxy) = self.find_bin("wireproxy") else {
             let err = format!(
-                "wgcf/wireproxy binaries not found in {} — run \"/bansos warp setup\" first",
+                "wgcf/wireproxy binaries not found in {}",
                 self.bin_dir.display()
             );
             self.last_error = Some(err.clone());

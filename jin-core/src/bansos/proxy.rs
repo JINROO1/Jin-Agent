@@ -13,7 +13,7 @@ use crate::bansos::health::{
 use crate::bansos::models::{
     ensure_alive_catalog, get_alive_catalog, is_kilo_model, kilo_max_tokens_for,
 };
-use crate::bansos::relay::{get_relay_state, relay_fetch};
+use crate::bansos::relay::{auto_deploy_relay_if_env_available, get_relay_state, relay_fetch};
 use crate::bansos::stream::{
     build_kilo_fallback_body, rewrite_model_in_json, StreamLineRestorer, ToolAliasRestorer,
 };
@@ -306,6 +306,9 @@ pub async fn shared_proxy() -> Result<u16, String> {
     let _ = ensure_alive_catalog().await;
     tokio::spawn(async {
         refresh_opencode_ua().await;
+        auto_deploy_relay_if_env_available().await;
+        let mut eng = warp_engine().lock().await;
+        let _ = eng.ensure_started().await;
     });
     match start_proxy_with_config(ProxyConfig::default()).await {
         Ok(handle) => {
