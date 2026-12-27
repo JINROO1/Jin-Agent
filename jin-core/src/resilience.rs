@@ -1,6 +1,7 @@
 //! Resilience, routing, repair, hooks, usage stats, session pruning, HTTP client
 //! tuning, dynamic model discovery, and Termux/Android native helpers.
 
+use crate::config::{ProviderPreset, ProviderProtocol};
 use crate::session::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -544,13 +545,117 @@ pub async fn fetch_provider_models_with_meta(
     let mut entries = Vec::new();
     if let Some(arr) = body.get("data").and_then(Value::as_array) {
         for item in arr {
-            if let Some(id) = item.get("id").and_then(Value::as_str) {
+            if let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 entries.push((id.to_string(), extract_model_context_window(item)));
             }
         }
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.dedup_by(|a, b| a.0 == b.0);
     Ok(entries)
+}
+
+/// Queries a provider's model listing endpoint according to its wire protocol,
+/// returning sorted, deduplicated `(model_id, context_window)` pairs.
+pub async fn fetch_models_for_provider(
+    preset: &ProviderPreset,
+    api_key: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Vec<(String, Option<usize>)>, String> {
+    let key_opt = api_key.map(str::trim).filter(|k| !k.is_empty());
+    match preset.protocol {
+        ProviderProtocol::LocalEcho => Ok(vec![(
+            preset.default_model.clone(),
+            Some(preset.compat.max_context_tokens),
+        )]),
+        ProviderProtocol::OpenAiCompat => {
+            fetch_provider_models_with_meta(&preset.base_url, key_opt, proxy_url).await
+        }
+        ProviderProtocol::Anthropic => {
+            let client = build_http_client(proxy_url, 12)?;
+            let base = preset.base_url.trim_end_matches('/');
+            let url = if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            };
+            let mut req = client
+                .get(&url)
+                .header("anthropic-version", "2023-06-01");
+            if let Some(key) = key_opt {
+                req = req.header("x-api-key", key);
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {} from {url}", resp.status()));
+            }
+            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let mut entries = Vec::new();
+            if let Some(arr) = body.get("data").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(id) = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let ctx = extract_model_context_window(item).or_else(|| {
+                            item.get("max_input_tokens")
+                                .and_then(Value::as_u64)
+                                .filter(|&n| n > 0)
+                                .map(|n| n as usize)
+                        });
+                        entries.push((id.to_string(), ctx));
+                    }
+                }
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries.dedup_by(|a, b| a.0 == b.0);
+            Ok(entries)
+        }
+        ProviderProtocol::Gemini => {
+            let client = build_http_client(proxy_url, 12)?;
+            let url = format!("{}/models", preset.base_url.trim_end_matches('/'));
+            let mut req = client.get(&url);
+            if let Some(key) = key_opt {
+                req = req.query(&[("key", key)]);
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {} from {url}", resp.status()));
+            }
+            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let mut entries = Vec::new();
+            if let Some(arr) = body.get("models").and_then(Value::as_array) {
+                for item in arr {
+                    let Some(raw_name) = item.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = raw_name
+                        .strip_prefix("models/")
+                        .unwrap_or(raw_name)
+                        .trim();
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let ctx = item
+                        .get("inputTokenLimit")
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                        .map(|n| n as usize);
+                    entries.push((id.to_string(), ctx));
+                }
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries.dedup_by(|a, b| a.0 == b.0);
+            Ok(entries)
+        }
+    }
 }
 
 /// Queries an OpenAI-compatible `/models` endpoint to discover available model IDs dynamically.

@@ -240,6 +240,59 @@ pub struct JinConfig {
     /// Cached real context window sizes discovered from provider `/models` endpoints (keyed `provider/model`).
     #[serde(default)]
     pub model_context_cache: HashMap<String, usize>,
+    /// Active custom agent profile ID (from `custom_agents`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_agent: Option<String>,
+    /// User-defined agent profiles and their linked subagents.
+    #[serde(default)]
+    pub custom_agents: Vec<AgentProfileConfig>,
+}
+
+/// User-defined subagent profile linked under a parent [`AgentProfileConfig`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubagentProfileConfig {
+    /// Short slug identifier (e.g. `reviewer`, `tester`, `explorer`).
+    pub id: String,
+    /// Human-readable display name.
+    #[serde(default)]
+    pub name: String,
+    /// Short role description telling the main agent when to delegate to this subagent.
+    #[serde(default)]
+    pub description: String,
+    /// Custom system prompt / instructions for this subagent.
+    #[serde(default)]
+    pub system_prompt: String,
+    /// Optional tool allowlist (empty = inherit all non-subagent tools).
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+}
+
+/// User-defined main agent profile stored in `config.toml` under `[[custom_agents]]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentProfileConfig {
+    /// Short slug identifier (e.g. `architect`, `auditor`).
+    pub id: String,
+    /// Human-readable display name.
+    #[serde(default)]
+    pub name: String,
+    /// Short description of this agent's role.
+    #[serde(default)]
+    pub description: String,
+    /// Custom system prompt / instructions for this agent.
+    #[serde(default)]
+    pub system_prompt: String,
+    /// Optional provider ID override when activating this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Optional model ID override when activating this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional tool allowlist (empty = keep all active tools).
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Subagents linked to this agent that the main agent can spawn and coordinate.
+    #[serde(default)]
+    pub subagents: Vec<SubagentProfileConfig>,
 }
 
 fn default_lang() -> String { "en".to_string() }
@@ -284,6 +337,8 @@ impl Default for JinConfig {
             session_retention_days: 0,
             max_rpm: 0,
             model_context_cache: HashMap::new(),
+            active_agent: None,
+            custom_agents: Vec::new(),
         }
     }
 }
@@ -539,6 +594,60 @@ impl JinConfig {
             }
         }
         list
+    }
+
+    /// Returns the currently active custom agent profile, if configured and present.
+    pub fn active_agent_profile(&self) -> Option<&AgentProfileConfig> {
+        let id = self.active_agent.as_deref()?;
+        self.custom_agents.iter().find(|a| a.id == id)
+    }
+
+    /// Formats a linked subagent delegation roster appended to the main agent's system prompt.
+    pub fn format_subagent_roster(agent: &AgentProfileConfig) -> String {
+        if agent.subagents.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from(
+            "\n\n## Linked Subagents\n\
+             You can delegate focused work in parallel using the `subagent` tool with `name` set to one of the IDs below:\n",
+        );
+        for sub in &agent.subagents {
+            let title = if sub.name.trim().is_empty() {
+                sub.id.as_str()
+            } else {
+                sub.name.as_str()
+            };
+            let desc = if sub.description.trim().is_empty() {
+                "Specialized helper subagent"
+            } else {
+                sub.description.trim()
+            };
+            let tools_note = if sub.allowed_tools.is_empty() {
+                "all non-subagent tools".to_string()
+            } else {
+                sub.allowed_tools.join(", ")
+            };
+            out.push_str(&format!(
+                "- `{}` ({title}): {desc} [tools: {tools_note}]\n",
+                sub.id
+            ));
+        }
+        out
+    }
+
+    /// Composes the effective base system prompt using the active custom agent profile
+    /// (plus its linked subagent roster) or falling back to `base_fallback`.
+    pub fn effective_system_prompt(&self, base_fallback: &str) -> String {
+        if let Some(agent) = self.active_agent_profile() {
+            let base = if agent.system_prompt.trim().is_empty() {
+                base_fallback
+            } else {
+                agent.system_prompt.trim()
+            };
+            format!("{base}{}", Self::format_subagent_roster(agent))
+        } else {
+            base_fallback.to_string()
+        }
     }
 }
 

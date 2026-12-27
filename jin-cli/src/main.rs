@@ -446,7 +446,7 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         else if cli.continue_last { session_mgr.load_latest_for_workdir(&workdir)? }
         else { Session::new(cli.name.as_deref().unwrap_or("default"), &workdir) };
 
-    let mut system_prompt = cfg.system_prompt.clone();
+    let mut system_prompt = cfg.effective_system_prompt(&cfg.system_prompt);
     let home_dir = JinConfig::default_home_dir();
     let skills_dir = JinConfig::default_skills_dir();
     let _ = ensure_builtin_global_skills(&skills_dir);
@@ -516,11 +516,19 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         Arc::clone(&providers), Arc::clone(&gate), Arc::clone(&memory), Arc::clone(&tools), None,
     ));
     tools.attach_subagent_manager(Arc::new(SubagentManager::new(subagent_runner, wakeup_tx)));
+    if let Some(active) = cfg.active_agent_profile() {
+        tools.set_subagent_profiles(active.subagents.clone());
+    }
 
     if let Some(ref raw_tools) = cli.tools {
         let list: Vec<String> = raw_tools.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
         tools.set_active_tools(Some(list.clone()), true);
         codemode_pool_ref.set_active_tools(Some(list), true);
+    } else if let Some(active) = cfg.active_agent_profile() {
+        if !active.allowed_tools.is_empty() {
+            tools.set_active_tools(Some(active.allowed_tools.clone()), true);
+            codemode_pool_ref.set_active_tools(Some(active.allowed_tools.clone()), true);
+        }
     }
 
     let rules = jin_core::load_rules_for_workdir(cfg, &workdir);

@@ -1,6 +1,6 @@
 //! Dynamic tool registry and complete built-in tool suite (20 built-in + 9 subagent bridge tools).
 
-use crate::config::JinConfig;
+use crate::config::{JinConfig, SubagentProfileConfig};
 use crate::error::CoreError;
 use crate::memory::MemoryBank;
 use crate::providers::ToolSchema;
@@ -99,12 +99,17 @@ pub struct TodoItem {
 pub struct ToolRegistry {
     tools: RwLock<HashMap<String, Arc<dyn Tool>>>,
     active: RwLock<Option<HashSet<String>>>,
+    subagent_profiles: Arc<RwLock<Vec<SubagentProfileConfig>>>,
 }
 
 impl ToolRegistry {
     /// Creates an empty registry.
     pub fn empty() -> Self {
-        Self { tools: RwLock::new(HashMap::new()), active: RwLock::new(None) }
+        Self {
+            tools: RwLock::new(HashMap::new()),
+            active: RwLock::new(None),
+            subagent_profiles: Arc::new(RwLock::new(Vec::new())),
+        }
     }
 
     /// Populates all 20 built-in tools plus optional 9 subagent bridge tools.
@@ -143,7 +148,13 @@ impl ToolRegistry {
         reg.register(Arc::new(crate::tools_ext::TermuxApiTool));
         if let Some(mgr) = subagents {
             for spec in SubagentToolRegistry::specs() {
-                reg.register(Arc::new(SubagentBridgeTool { name: spec.name, description: spec.description, schema: spec.schema, manager: Arc::clone(&mgr) }));
+                reg.register(Arc::new(SubagentBridgeTool {
+                    name: spec.name,
+                    description: spec.description,
+                    schema: spec.schema,
+                    manager: Arc::clone(&mgr),
+                    profiles: Arc::clone(&reg.subagent_profiles),
+                }));
             }
         }
         reg
@@ -209,7 +220,15 @@ impl ToolRegistry {
                 description: spec.description,
                 schema: spec.schema,
                 manager: Arc::clone(&manager),
+                profiles: Arc::clone(&self.subagent_profiles),
             }));
+        }
+    }
+
+    /// Updates configured subagent profiles used when the main agent spawns named subagents.
+    pub fn set_subagent_profiles(&self, profiles: Vec<SubagentProfileConfig>) {
+        if let Ok(mut guard) = self.subagent_profiles.write() {
+            *guard = profiles;
         }
     }
 
@@ -973,7 +992,13 @@ impl Tool for LearnTool {
     }
 }
 
-struct SubagentBridgeTool { name: &'static str, description: &'static str, schema: Value, manager: Arc<SubagentManager> }
+struct SubagentBridgeTool {
+    name: &'static str,
+    description: &'static str,
+    schema: Value,
+    manager: Arc<SubagentManager>,
+    profiles: Arc<RwLock<Vec<SubagentProfileConfig>>>,
+}
 #[async_trait]
 impl Tool for SubagentBridgeTool {
     fn name(&self) -> &str { self.name }
@@ -984,10 +1009,36 @@ impl Tool for SubagentBridgeTool {
         let parse_id = |val: &Value| Uuid::parse_str(val.get("id").and_then(|x| x.as_str()).unwrap_or("")).map_err(|e| CoreError::Tool { tool: self.name.into(), message: format!("invalid subagent UUID: {e}") });
         match self.name {
             "subagent" => {
-                let prompt = v.get("prompt").and_then(|p| p.as_str()).ok_or_else(|| CoreError::Tool { tool: "subagent".into(), message: "missing 'prompt'".into() })?;
+                let raw_prompt = v.get("prompt").and_then(|p| p.as_str()).ok_or_else(|| CoreError::Tool { tool: "subagent".into(), message: "missing 'prompt'".into() })?;
                 let label = v.get("name").and_then(|n| n.as_str()).unwrap_or("subagent");
-                let inherited: Vec<String> = v.get("tools").and_then(|a| a.as_array()).map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                let id = self.manager.spawn(label, prompt, inherited, ctx.session_id, None).await;
+                let mut inherited: Vec<String> = v.get("tools").and_then(|a| a.as_array()).map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let matched_profile = self
+                    .profiles
+                    .read()
+                    .ok()
+                    .and_then(|list| {
+                        list.iter()
+                            .find(|p| p.id.eq_ignore_ascii_case(label) || (!p.name.is_empty() && p.name.eq_ignore_ascii_case(label)))
+                            .cloned()
+                    });
+                let prompt = if let Some(ref prof) = matched_profile {
+                    if inherited.is_empty() && !prof.allowed_tools.is_empty() {
+                        inherited = prof.allowed_tools.clone();
+                    }
+                    if prof.system_prompt.trim().is_empty() {
+                        raw_prompt.to_string()
+                    } else {
+                        let title = if prof.name.trim().is_empty() { &prof.id } else { &prof.name };
+                        format!(
+                            "[Subagent Profile: {title} ({})]\n{}\n\n[Assigned Task]\n{raw_prompt}",
+                            prof.id,
+                            prof.system_prompt.trim()
+                        )
+                    }
+                } else {
+                    raw_prompt.to_string()
+                };
+                let id = self.manager.spawn(label, &prompt, inherited, ctx.session_id, None).await;
                 if v.get("wait").and_then(|b| b.as_bool()).unwrap_or(false) {
                     let rec = self.manager.wait(&id, Duration::from_secs(v.get("timeout_secs").and_then(|n| n.as_u64()).unwrap_or(120))).await?;
                     Ok(ToolResult::text(serde_json::to_string_pretty(&rec).unwrap_or_else(|_| id.to_string())))

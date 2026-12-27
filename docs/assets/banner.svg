@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Jin Agent — Pure Rust AI Coding Agent &amp; Neo-Terminal TUI">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f14"/>
+      <stop offset="55%" stop-color="#10161e"/>
+      <stop offset="100%" stop-color="#0d1722"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38d39f"/>
+      <stop offset="100%" stop-color="#56b6f5"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1a2430" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" rx="18" fill="url(#bgGrad)"/>
+  <rect width="1200" height="320" rx="18" fill="url(#grid)" opacity="0.55"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#2a3848" stroke-width="1.5"/>
+
+  <!-- Subtle corner accents -->
+  <circle cx="1060" cy="70" r="140" fill="#38d39f" opacity="0.06"/>
+  <circle cx="1120" cy="240" r="120" fill="#56b6f5" opacity="0.07"/>
+
+  <!-- Terminal window dots -->
+  <g transform="translate(56, 48)">
+    <circle cx="0" cy="0" r="6" fill="#f06666" opacity="0.85"/>
+    <circle cx="22" cy="0" r="6" fill="#f0c050" opacity="0.85"/>
+    <circle cx="44" cy="0" r="6" fill="#5cd68a" opacity="0.85"/>
+    <text x="68" y="4" fill="#6e8094" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13">jin — aarch64-musl / linux / macos / windows / termux</text>
+  </g>
+
+  <!-- Brand title -->
+  <g transform="translate(56, 138)">
+    <text x="0" y="0" fill="url(#accentGrad)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="60" font-weight="800" letter-spacing="-1">◆ Jin Agent</text>
+    <text x="4" y="42" fill="#dce6f0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="500">Agente de programación autónomo en Rust puro · TUI Neo-Terminal</text>
+    <text x="4" y="74" fill="#6e8094" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15">Binario único · 44+ proveedores LLM · Proveedores custom · Agentes y subagentes (/agent) · MCP · Termux</text>
+  </g>
+
+  <!-- Bottom stat strip -->
+  <g transform="translate(56, 256)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="600">
+    <rect x="0" y="0" width="136" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
+    <text x="68" y="21" text-anchor="middle" fill="#38d39f">8 Rust crates</text>
+
+    <rect x="150" y="0" width="160" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
+    <text x="230" y="21" text-anchor="middle" fill="#56b6f5">44+ proveedores</text>
+
+    <rect x="324" y="0" width="166" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
+    <text x="407" y="21" text-anchor="middle" fill="#5cd68a">40 herramientas</text>
+
+    <rect x="504" y="0" width="166" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
+    <text x="587" y="21" text-anchor="middle" fill="#af91eb">29 temas / AMOLED</text>
+
+    <rect x="684" y="0" width="136" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
+    <text x="752" y="21" text-anchor="middle" fill="#dce6f0">22 modales</text>
+
+    <rect x="834" y="0" width="150" height="32" rx="8" fill="#111a26" stroke="#2a3848"/>
+    <text x="909" y="21" text-anchor="middle" fill="#38d39f">57 comandos /</text>
+  </g>
+</svg>

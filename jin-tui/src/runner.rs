@@ -12,8 +12,9 @@ use crate::helpers::{
 use crate::i18n::{tr, Lang};
 use crate::keybindings::Keybindings;
 use crate::state::{
-    update, ActiveModal, AppEvent, AppState, ApprovalModalState, AskPromptState, ConfirmState,
-    InputQuickAction, SessionTreeEntry, TouchAction, TranscriptPos, TranscriptSelection,
+    update, ActiveModal, AgentEditorState, AgentProfileRowKind, AppEvent, AppState,
+    ApprovalModalState, AskPromptState, ConfirmState, InputQuickAction, SessionTreeEntry,
+    TouchAction, TranscriptPos, TranscriptSelection,
 };
 use crate::themes::ThemeKind;
 use crate::ui::{compute_touch_regions, compute_transcript_max_scroll, compute_ui_cache, draw};
@@ -29,10 +30,12 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use jin_core::{
-    git_diff_staged, git_diff_working, is_free_provider_or_model, load_hierarchical_instructions,
-    review_diff_findings, suggest_conventional_commit, Agent, AgentEvent, ApprovalDecision,
-    ApprovalHandler, ApprovalRequest, AskHandler, CoreError, JinConfig, MemoryBank,
-    ProviderRegistry, Role, Session, SessionManager, ThinkingLevel, ToolContext, UsageStats,
+    fetch_models_for_provider, git_diff_staged, git_diff_working, is_free_provider_or_model,
+    load_hierarchical_instructions, review_diff_findings, suggest_conventional_commit,
+    termux_clipboard_get, termux_clipboard_set, Agent, AgentEvent, AgentProfileConfig,
+    ApprovalDecision, ApprovalHandler, ApprovalRequest, AskHandler, CoreError, JinConfig,
+    MemoryBank, ModelCompatFlags, ProviderPreset, ProviderProtocol, ProviderRegistry, Role,
+    Session, SessionManager, SubagentProfileConfig, ThinkingLevel, ToolContext, UsageStats,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -135,6 +138,12 @@ impl ApprovalHandler for TuiApprovalHandler {
     }
 }
 
+/// Background `/models` discovery result sent back to the TUI event loop.
+struct ProviderModelsResult {
+    provider_id: String,
+    result: Result<Vec<(String, Option<usize>)>, String>,
+}
+
 /// Extra launch options passed from `jin-cli` into the TUI runner.
 #[derive(Default)]
 pub struct TuiLaunchOptions {
@@ -152,6 +161,7 @@ struct RuntimeCtx {
     agent: Arc<Mutex<Agent>>,
     session_manager: Option<SessionManager>,
     agent_tx: mpsc::Sender<AgentEvent>,
+    models_tx: mpsc::Sender<ProviderModelsResult>,
     cfg: JinConfig,
     cfg_path: PathBuf,
     history_path: PathBuf,
@@ -264,11 +274,10 @@ impl RuntimeCtx {
     }
 
     fn refresh_catalogs(&mut self, state: &mut AppState) {
-        let mut providers: Vec<(String, String, String)> = self
-            .cfg
-            .all_providers()
-            .into_iter()
-            .map(|p| (p.id, p.display_name, p.default_model))
+        let all_presets = self.cfg.all_providers();
+        let mut providers: Vec<(String, String, String)> = all_presets
+            .iter()
+            .map(|p| (p.id.clone(), p.display_name.clone(), p.default_model.clone()))
             .collect();
         if !providers.iter().any(|(id, _, _)| id == "bansos")
             && jin_core::bansos::is_extension_installed()
@@ -276,12 +285,94 @@ impl RuntimeCtx {
             let p = jin_core::bansos::default_bansos_provider_preset();
             providers.push((p.id, p.display_name, p.default_model));
         }
+
+        state.configured_providers.clear();
+        for (id, _, _) in &providers {
+            if provider_has_api_key(id, &self.cfg) {
+                state.configured_providers.insert(id.clone());
+            }
+        }
+        state.custom_provider_ids = self
+            .cfg
+            .custom_providers
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+
+        // Preload cached/custom model IDs so unlocked catalogs stay visible across restarts.
+        for cm in &self.cfg.custom_models {
+            let entry = state
+                .discovered_models
+                .entry(cm.provider.clone())
+                .or_default();
+            if !entry.contains(&cm.id) {
+                entry.push(cm.id.clone());
+            }
+        }
+        for key in self.cfg.model_context_cache.keys() {
+            if let Some((pid, model_id)) = key.split_once('/') {
+                if !model_id.is_empty() && providers.iter().any(|(id, _, _)| id == pid) {
+                    let entry = state
+                        .discovered_models
+                        .entry(pid.to_string())
+                        .or_default();
+                    if !entry.iter().any(|m| m == model_id) {
+                        entry.push(model_id.to_string());
+                    }
+                }
+            }
+        }
+        for list in state.discovered_models.values_mut() {
+            list.sort();
+            list.dedup();
+        }
+
         state.available_providers = providers;
+        state.active_agent_id = self.cfg.active_agent.clone();
+        state.agent_profiles = self.cfg.custom_agents.clone();
         state.extension_rows = load_extension_rows();
         state.mcp_rows = load_mcp_summaries();
         state.templates = load_templates(&JinConfig::default_home_dir().join("templates.toml"));
         state.has_api_key = provider_has_api_key(&state.provider, &self.cfg);
         state.refresh_bansos_indicator();
+    }
+
+    fn spawn_fetch_provider_models(&self, state: &mut AppState, provider_id: &str) {
+        let pid = provider_id.to_string();
+        let tx = self.models_tx.clone();
+        if pid == "bansos" {
+            state.fetching_models_for = Some(pid.clone());
+            state.dirty = true;
+            tokio::spawn(async move {
+                let _ = jin_core::bansos::ensure_alive_catalog().await;
+                let entries: Vec<(String, Option<usize>)> = jin_core::bansos::get_alive_catalog()
+                    .into_iter()
+                    .map(|m| (m.def.id, Some(m.def.context_window)))
+                    .collect();
+                let _ = tx
+                    .send(ProviderModelsResult {
+                        provider_id: pid,
+                        result: Ok(entries),
+                    })
+                    .await;
+            });
+            return;
+        }
+        let Some(preset) = self.cfg.all_providers().into_iter().find(|p| p.id == pid) else {
+            return;
+        };
+        let api_key = self.cfg.resolve_api_key(&preset);
+        state.fetching_models_for = Some(pid.clone());
+        state.dirty = true;
+        tokio::spawn(async move {
+            let result = fetch_models_for_provider(&preset, api_key.as_deref(), None).await;
+            let _ = tx
+                .send(ProviderModelsResult {
+                    provider_id: pid,
+                    result,
+                })
+                .await;
+        });
     }
 
     async fn refresh_tool_rows(&self, state: &mut AppState) {
@@ -397,12 +488,14 @@ pub async fn run_tui_with_options(
 
     let (term_tx, mut term_rx) = mpsc::channel::<TermEvent>(128);
     let (agent_tx, mut agent_rx) = mpsc::channel::<AgentEvent>(256);
+    let (models_tx, mut models_rx) = mpsc::channel::<ProviderModelsResult>(16);
 
     let system_prompt_suffix = options.system_prompt_suffix.unwrap_or_default();
     let mut ctx = RuntimeCtx {
         agent,
         session_manager,
         agent_tx,
+        models_tx,
         cfg,
         cfg_path,
         history_path,
@@ -589,12 +682,77 @@ pub async fn run_tui_with_options(
                 update(&mut state, AppEvent::Agent(AgentEvent::SubagentWakeup { event: sub_evt }));
                 immediate_draw = true;
             }
+            Some(mr) = models_rx.recv() => {
+                if state.fetching_models_for.as_deref() == Some(mr.provider_id.as_str()) {
+                    state.fetching_models_for = None;
+                }
+                match mr.result {
+                    Ok(entries) => {
+                        let mut cached_any = false;
+                        let mut ids = Vec::with_capacity(entries.len());
+                        for (model_id, ctx_win) in entries {
+                            if let Some(w) = ctx_win {
+                                if w > 0 {
+                                    ctx.cfg.cache_model_context(&mr.provider_id, &model_id, w);
+                                    cached_any = true;
+                                }
+                            }
+                            if !ids.contains(&model_id) {
+                                ids.push(model_id);
+                            }
+                        }
+                        if cached_any {
+                            ctx.save_config();
+                        }
+                        let count = ids.len();
+                        if !ids.is_empty() {
+                            state.discovered_models.insert(mr.provider_id.clone(), ids);
+                        }
+                        state.refresh_metrics_with_config(&ctx.cfg);
+                        state.push_toast(
+                            format!("Loaded {count} models for '{}'", mr.provider_id),
+                            false,
+                        );
+                    }
+                    Err(err) => {
+                        state.push_toast(
+                            format!("Model list unavailable for '{}': {err}", mr.provider_id),
+                            true,
+                        );
+                    }
+                }
+                state.dirty = true;
+                immediate_draw = true;
+            }
             Some(tev) = term_rx.recv() => {
                 match tev {
                     TermEvent::Resize => state.dirty = true,
                     TermEvent::Paste(s) => {
                         if state.modal == ActiveModal::Login {
                             state.login_buffer.push_str(s.trim());
+                        } else if state.modal == ActiveModal::AddProvider {
+                            let clean = s.replace(['\r', '\n'], "");
+                            let f = &mut state.add_provider_form;
+                            f.error = None;
+                            match f.active_field {
+                                0 => {
+                                    for ch in clean.trim().chars() {
+                                        let lc = ch.to_ascii_lowercase();
+                                        if lc.is_ascii_alphanumeric() || lc == '-' || lc == '_' {
+                                            f.id.push(lc);
+                                        }
+                                    }
+                                }
+                                1 => f.display_name.push_str(clean.trim()),
+                                3 => f.base_url.push_str(clean.trim()),
+                                4 => f.default_model.push_str(clean.trim()),
+                                5 => f.api_key.push_str(clean.trim()),
+                                _ => {}
+                            }
+                        } else if state.modal == ActiveModal::AgentEditor {
+                            if let Some(ref mut ed) = state.agent_editor {
+                                paste_into_agent_editor(ed, &s);
+                            }
                         } else if state.modal == ActiveModal::Ask {
                             if let Some(ref mut a) = state.ask_state {
                                 a.input.push_str(&s.replace('\n', " "));
@@ -659,6 +817,7 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
             | ActiveModal::Templates
             | ActiveModal::CopyPicker
             | ActiveModal::Agents
+            | ActiveModal::AgentProfiles
             | ActiveModal::Pins => {
                 state.modal_selected = state.modal_selected.saturating_sub(1);
                 if state.modal == ActiveModal::ThemePicker {
@@ -752,6 +911,13 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
             }
             ActiveModal::Agents => {
                 if state.modal_selected + 1 < state.subagent_records.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::AgentProfiles => {
+                let len = state.agent_profile_rows().len();
+                if state.modal_selected + 1 < len {
                     state.modal_selected += 1;
                 }
                 state.dirty = true;
@@ -1870,6 +2036,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
         },
         ActiveModal::ProviderPicker => {
             let list = state.filtered_providers();
+            let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
                 KeyCode::Esc => {
                     state.modal = ActiveModal::None;
@@ -1905,6 +2072,50 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                     state.dirty = true;
                 }
+                KeyCode::Char('n') if has_ctrl => {
+                    state.add_provider_form.clear();
+                    state.modal = ActiveModal::AddProvider;
+                    state.dirty = true;
+                }
+                KeyCode::Char('e') | KeyCode::Char('k') if has_ctrl => {
+                    if let Some((pid, _, _)) = list.get(state.modal_selected) {
+                        state.login_provider = pid.clone();
+                        state.login_buffer.clear();
+                        state.login_from_provider_picker = true;
+                        state.provider_key_env_hint = ctx
+                            .cfg
+                            .all_providers()
+                            .into_iter()
+                            .find(|p| p.id == *pid)
+                            .map(|p| p.api_key_env)
+                            .unwrap_or_default();
+                        state.modal = ActiveModal::Login;
+                        state.dirty = true;
+                    }
+                }
+                KeyCode::Char('d') if has_ctrl => {
+                    if let Some((pid, _, _)) = list.get(state.modal_selected) {
+                        if let Some(pos) = ctx.cfg.custom_providers.iter().position(|p| p.id == *pid)
+                        {
+                            let removed_id = ctx.cfg.custom_providers.remove(pos).id;
+                            ctx.cfg.remove_api_key(&removed_id);
+                            state.discovered_models.remove(&removed_id);
+                            ctx.save_config();
+                            let reg = Arc::new(ProviderRegistry::from_config(&ctx.cfg));
+                            ctx.agent.lock().await.set_provider_registry(reg);
+                            ctx.refresh_catalogs(state);
+                            let max_idx = state.filtered_providers().len().saturating_sub(1);
+                            state.modal_selected = state.modal_selected.min(max_idx);
+                            state.push_toast(
+                                format!("Removed custom provider '{removed_id}'"),
+                                false,
+                            );
+                        } else {
+                            state.push_toast("Only custom providers can be deleted", true);
+                        }
+                        state.dirty = true;
+                    }
+                }
                 KeyCode::Backspace => {
                     state.modal_query.pop();
                     state.modal_selected = 0;
@@ -1912,11 +2123,42 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 }
                 KeyCode::Enter => {
                     if let Some((pid, _, default_model)) = list.get(state.modal_selected) {
-                        apply_provider_model(state, ctx, pid.clone(), default_model.clone()).await;
+                        if !provider_has_api_key(pid, &ctx.cfg) {
+                            state.login_provider = pid.clone();
+                            state.login_buffer.clear();
+                            state.login_from_provider_picker = true;
+                            state.provider_key_env_hint = ctx
+                                .cfg
+                                .all_providers()
+                                .into_iter()
+                                .find(|p| p.id == *pid)
+                                .map(|p| p.api_key_env)
+                                .unwrap_or_default();
+                            state.modal = ActiveModal::Login;
+                            state.push_toast(
+                                format!("Enter API key for '{pid}' to unlock its models"),
+                                false,
+                            );
+                            state.dirty = true;
+                        } else {
+                            apply_provider_model(state, ctx, pid.clone(), default_model.clone())
+                                .await;
+                            state.model_picker_provider = Some(pid.clone());
+                            state.modal_query.clear();
+                            state.modal_selected = 0;
+                            state.modal = ActiveModal::ModelPicker;
+                            ctx.spawn_fetch_provider_models(state, pid);
+                            state.dirty = true;
+                        }
+                    } else {
+                        state.modal = ActiveModal::None;
                     }
-                    state.modal = ActiveModal::None;
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     state.modal_query.push(c);
                     state.modal_selected = 0;
                     state.dirty = true;
@@ -1926,10 +2168,29 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
         }
         ActiveModal::ModelPicker => {
             let list = state.filtered_models();
+            let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
                 KeyCode::Esc => {
+                    state.model_picker_provider = None;
                     state.modal = ActiveModal::None;
                     state.dirty = true;
+                }
+                KeyCode::Tab => {
+                    if state.model_picker_provider.is_some() {
+                        state.model_picker_provider = None;
+                    } else {
+                        state.model_picker_provider = Some(state.provider.clone());
+                    }
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::Char('r') if has_ctrl => {
+                    let target = state
+                        .model_picker_provider
+                        .clone()
+                        .unwrap_or_else(|| state.provider.clone());
+                    ctx.spawn_fetch_provider_models(state, &target);
+                    state.push_toast(format!("Refreshing models for '{target}'…"), false);
                 }
                 KeyCode::Up => {
                     state.modal_selected = state.modal_selected.saturating_sub(1);
@@ -1970,17 +2231,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     if let Some((pid, _, m)) = list.get(state.modal_selected) {
                         apply_provider_model(state, ctx, pid.clone(), m.clone()).await;
                     } else if !state.modal_query.trim().is_empty() {
+                        let target_pid = state
+                            .model_picker_provider
+                            .clone()
+                            .unwrap_or_else(|| state.provider.clone());
                         apply_provider_model(
                             state,
                             ctx,
-                            state.provider.clone(),
+                            target_pid,
                             state.modal_query.trim().to_string(),
                         )
                         .await;
                     }
+                    state.model_picker_provider = None;
                     state.modal = ActiveModal::None;
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     state.modal_query.push(c);
                     state.modal_selected = 0;
                     state.dirty = true;
@@ -2065,7 +2335,12 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
         ActiveModal::Login => match key.code {
             KeyCode::Esc => {
                 state.login_buffer.clear();
-                state.modal = ActiveModal::None;
+                state.modal = if state.login_from_provider_picker {
+                    ActiveModal::ProviderPicker
+                } else {
+                    ActiveModal::None
+                };
+                state.login_from_provider_picker = false;
                 state.dirty = true;
             }
             KeyCode::Backspace => {
@@ -2075,21 +2350,205 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             KeyCode::Enter => {
                 let key_val = state.login_buffer.trim().to_string();
                 let pid = state.login_provider.clone();
+                let from_picker = state.login_from_provider_picker;
                 state.login_buffer.clear();
+                state.login_from_provider_picker = false;
                 if !key_val.is_empty() {
                     ctx.cfg.set_api_key(&pid, key_val);
                     ctx.save_config();
-                    state.has_api_key = provider_has_api_key(&state.provider, &ctx.cfg);
-                    state.push_toast(format!("Saved API key for '{pid}'"), false);
+                    ctx.refresh_catalogs(state);
+                    let default_model = ctx
+                        .cfg
+                        .all_providers()
+                        .into_iter()
+                        .find(|p| p.id == pid)
+                        .map(|p| p.default_model)
+                        .unwrap_or_else(|| {
+                            if state.provider == pid {
+                                state.model.clone()
+                            } else {
+                                "default".to_string()
+                            }
+                        });
+                    apply_provider_model(state, ctx, pid.clone(), default_model).await;
+                    state.model_picker_provider = Some(pid.clone());
+                    state.modal_query.clear();
+                    state.modal_selected = 0;
+                    state.modal = ActiveModal::ModelPicker;
+                    ctx.spawn_fetch_provider_models(state, &pid);
+                    state.push_toast(
+                        format!("Saved API key for '{pid}' · loading models…"),
+                        false,
+                    );
+                } else {
+                    state.modal = if from_picker {
+                        ActiveModal::ProviderPicker
+                    } else {
+                        ActiveModal::None
+                    };
                 }
-                state.modal = ActiveModal::None;
+                state.dirty = true;
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 state.login_buffer.push(c);
                 state.dirty = true;
             }
             _ => {}
         },
+        ActiveModal::AddProvider => {
+            let field_count = crate::state::AddProviderFormState::FIELD_COUNT;
+            match key.code {
+                KeyCode::Esc => {
+                    state.add_provider_form.error = None;
+                    state.modal = ActiveModal::ProviderPicker;
+                    state.dirty = true;
+                }
+                KeyCode::Tab | KeyCode::Down => {
+                    state.add_provider_form.active_field =
+                        (state.add_provider_form.active_field + 1) % field_count;
+                    state.dirty = true;
+                }
+                KeyCode::BackTab | KeyCode::Up => {
+                    state.add_provider_form.active_field =
+                        (state.add_provider_form.active_field + field_count - 1) % field_count;
+                    state.dirty = true;
+                }
+                KeyCode::Left if state.add_provider_form.active_field == 2 => {
+                    state.add_provider_form.protocol_idx =
+                        (state.add_provider_form.protocol_idx + 3) % 4;
+                    state.dirty = true;
+                }
+                KeyCode::Right | KeyCode::Char(' ')
+                    if state.add_provider_form.active_field == 2 =>
+                {
+                    state.add_provider_form.protocol_idx =
+                        (state.add_provider_form.protocol_idx + 1) % 4;
+                    state.dirty = true;
+                }
+                KeyCode::Backspace => {
+                    let f = &mut state.add_provider_form;
+                    f.error = None;
+                    match f.active_field {
+                        0 => {
+                            f.id.pop();
+                        }
+                        1 => {
+                            f.display_name.pop();
+                        }
+                        3 => {
+                            f.base_url.pop();
+                        }
+                        4 => {
+                            f.default_model.pop();
+                        }
+                        5 => {
+                            f.api_key.pop();
+                        }
+                        _ => {}
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Enter => {
+                    let id = state.add_provider_form.id.trim().to_ascii_lowercase();
+                    let protocol = state.add_provider_form.protocol();
+                    let raw_url = state
+                        .add_provider_form
+                        .base_url
+                        .trim()
+                        .trim_end_matches('/')
+                        .to_string();
+                    let default_model = state.add_provider_form.default_model.trim().to_string();
+                    let display_name = if state.add_provider_form.display_name.trim().is_empty() {
+                        id.clone()
+                    } else {
+                        state.add_provider_form.display_name.trim().to_string()
+                    };
+                    let api_key = state.add_provider_form.api_key.trim().to_string();
+
+                    let base_url = if protocol == ProviderProtocol::LocalEcho && raw_url.is_empty() {
+                        "local://echo".to_string()
+                    } else {
+                        raw_url
+                    };
+
+                    if id.is_empty() || id.contains(' ') {
+                        state.add_provider_form.error =
+                            Some("ID is required (use lowercase letters, numbers, - or _)".into());
+                        state.dirty = true;
+                    } else if protocol != ProviderProtocol::LocalEcho
+                        && !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+                    {
+                        state.add_provider_form.error =
+                            Some("Base URL must start with http:// or https://".into());
+                        state.dirty = true;
+                    } else if default_model.is_empty() {
+                        state.add_provider_form.error =
+                            Some("Default model is required".into());
+                        state.dirty = true;
+                    } else {
+                        let new_preset = ProviderPreset {
+                            id: id.clone(),
+                            display_name,
+                            protocol,
+                            base_url,
+                            default_model: default_model.clone(),
+                            api_key_env: String::new(),
+                            compat: ModelCompatFlags::default(),
+                        };
+                        if let Some(pos) = ctx.cfg.custom_providers.iter().position(|p| p.id == id)
+                        {
+                            ctx.cfg.custom_providers[pos] = new_preset;
+                        } else {
+                            ctx.cfg.custom_providers.push(new_preset);
+                        }
+                        if !api_key.is_empty() {
+                            ctx.cfg.set_api_key(&id, api_key);
+                        }
+                        ctx.save_config();
+                        ctx.refresh_catalogs(state);
+                        state.add_provider_form.clear();
+                        apply_provider_model(state, ctx, id.clone(), default_model).await;
+                        state.model_picker_provider = Some(id.clone());
+                        state.modal_query.clear();
+                        state.modal_selected = 0;
+                        state.modal = ActiveModal::ModelPicker;
+                        ctx.spawn_fetch_provider_models(state, &id);
+                        state.push_toast(
+                            format!("Added custom provider '{id}' · loading models…"),
+                            false,
+                        );
+                        state.dirty = true;
+                    }
+                }
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    let f = &mut state.add_provider_form;
+                    f.error = None;
+                    match f.active_field {
+                        0 => {
+                            let lc = c.to_ascii_lowercase();
+                            if lc.is_ascii_alphanumeric() || lc == '-' || lc == '_' {
+                                f.id.push(lc);
+                            }
+                        }
+                        1 => f.display_name.push(c),
+                        3 => f.base_url.push(c),
+                        4 => f.default_model.push(c),
+                        5 => f.api_key.push(c),
+                        _ => {}
+                    }
+                    state.dirty = true;
+                }
+                _ => {}
+            }
+        }
         ActiveModal::ToolsExt => match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 state.modal = ActiveModal::None;
@@ -2398,8 +2857,329 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                         state.dirty = true;
                     }
                 }
+                KeyCode::Char('c') => {
+                    ctx.refresh_catalogs(state);
+                    state.modal_selected = 0;
+                    state.modal = ActiveModal::AgentProfiles;
+                    state.dirty = true;
+                }
                 _ => {}
             }
+        }
+        ActiveModal::AgentProfiles => {
+            let rows = state.agent_profile_rows();
+            let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') if !has_ctrl => {
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.modal_selected = state.modal_selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Down => {
+                    if state.modal_selected + 1 < rows.len() {
+                        state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::PageUp => {
+                    state.modal_selected = state.modal_selected.saturating_sub(8);
+                    state.dirty = true;
+                }
+                KeyCode::PageDown => {
+                    if !rows.is_empty() {
+                        state.modal_selected = (state.modal_selected + 8).min(rows.len() - 1);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Home => {
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::End => {
+                    if !rows.is_empty() {
+                        state.modal_selected = rows.len() - 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Char('n') => {
+                    state.agent_editor = Some(AgentEditorState::new_agent());
+                    state.modal = ActiveModal::AgentEditor;
+                    state.dirty = true;
+                }
+                KeyCode::Char('a') => {
+                    let parent_idx = match rows.get(state.modal_selected).map(|r| r.0) {
+                        Some(AgentProfileRowKind::Agent(ai)) => Some(ai),
+                        Some(AgentProfileRowKind::Subagent(ai, _)) => Some(ai),
+                        None if !state.agent_profiles.is_empty() => Some(0),
+                        None => None,
+                    };
+                    if let Some(ai) = parent_idx {
+                        if let Some(parent) = state.agent_profiles.get(ai) {
+                            state.agent_editor =
+                                Some(AgentEditorState::new_subagent(parent.id.clone()));
+                            state.modal = ActiveModal::AgentEditor;
+                            state.dirty = true;
+                        }
+                    } else {
+                        state.push_toast("Create an agent first (Ctrl+N / n)", true);
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char('e') => {
+                    if let Some((kind, _, _, _)) = rows.get(state.modal_selected).copied() {
+                        match kind {
+                            AgentProfileRowKind::Agent(ai) => {
+                                if let Some(a) = state.agent_profiles.get(ai) {
+                                    let mut ed = AgentEditorState::new_agent();
+                                    ed.editing_original_id = Some(a.id.clone());
+                                    ed.id = a.id.clone();
+                                    ed.name = a.name.clone();
+                                    ed.description = a.description.clone();
+                                    ed.provider = a.provider.clone().unwrap_or_default();
+                                    ed.model = a.model.clone().unwrap_or_default();
+                                    ed.allowed_tools = a.allowed_tools.join(", ");
+                                    ed.prompt.set(a.system_prompt.clone());
+                                    ed.active_field = ed.prompt_field_idx();
+                                    state.agent_editor = Some(ed);
+                                    state.modal = ActiveModal::AgentEditor;
+                                    state.dirty = true;
+                                }
+                            }
+                            AgentProfileRowKind::Subagent(ai, si) => {
+                                if let Some(parent) = state.agent_profiles.get(ai) {
+                                    if let Some(sub) = parent.subagents.get(si) {
+                                        let mut ed =
+                                            AgentEditorState::new_subagent(parent.id.clone());
+                                        ed.editing_original_id = Some(sub.id.clone());
+                                        ed.id = sub.id.clone();
+                                        ed.name = sub.name.clone();
+                                        ed.description = sub.description.clone();
+                                        ed.allowed_tools = sub.allowed_tools.join(", ");
+                                        ed.prompt.set(sub.system_prompt.clone());
+                                        ed.active_field = ed.prompt_field_idx();
+                                        state.agent_editor = Some(ed);
+                                        state.modal = ActiveModal::AgentEditor;
+                                        state.dirty = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        state.agent_editor = Some(AgentEditorState::new_agent());
+                        state.modal = ActiveModal::AgentEditor;
+                        state.dirty = true;
+                    }
+                }
+                KeyCode::Char('u') => {
+                    let target_ai = match rows.get(state.modal_selected).map(|r| r.0) {
+                        Some(AgentProfileRowKind::Agent(ai)) => Some(ai),
+                        Some(AgentProfileRowKind::Subagent(ai, _)) => Some(ai),
+                        None => None,
+                    };
+                    if let Some(ai) = target_ai {
+                        if let Some(agent) = state.agent_profiles.get(ai).cloned() {
+                            let next = if ctx.cfg.active_agent.as_deref() == Some(agent.id.as_str())
+                            {
+                                None
+                            } else {
+                                Some(agent.id.clone())
+                            };
+                            apply_active_agent_runtime(state, ctx, next, true).await;
+                        }
+                    }
+                }
+                KeyCode::Char('d') | KeyCode::Delete => {
+                    if let Some((kind, _, _, _)) = rows.get(state.modal_selected).copied() {
+                        match kind {
+                            AgentProfileRowKind::Agent(ai) => {
+                                if ai < ctx.cfg.custom_agents.len() {
+                                    let removed = ctx.cfg.custom_agents.remove(ai);
+                                    if ctx.cfg.active_agent.as_deref() == Some(removed.id.as_str())
+                                    {
+                                        ctx.cfg.active_agent = None;
+                                        ctx.save_config();
+                                        apply_active_agent_runtime(state, ctx, None, false).await;
+                                    } else {
+                                        ctx.save_config();
+                                        ctx.refresh_catalogs(state);
+                                    }
+                                    let max_idx =
+                                        state.agent_profile_rows().len().saturating_sub(1);
+                                    state.modal_selected = state.modal_selected.min(max_idx);
+                                    state.push_toast(
+                                        format!("Deleted agent '{}'", removed.id),
+                                        false,
+                                    );
+                                }
+                            }
+                            AgentProfileRowKind::Subagent(ai, si) => {
+                                if let Some(parent) = ctx.cfg.custom_agents.get_mut(ai) {
+                                    if si < parent.subagents.len() {
+                                        let removed = parent.subagents.remove(si);
+                                        let parent_id = parent.id.clone();
+                                        let is_active_parent = ctx.cfg.active_agent.as_deref()
+                                            == Some(parent_id.as_str());
+                                        ctx.save_config();
+                                        ctx.refresh_catalogs(state);
+                                        if is_active_parent {
+                                            apply_active_agent_runtime(
+                                                state,
+                                                ctx,
+                                                Some(parent_id),
+                                                false,
+                                            )
+                                            .await;
+                                        }
+                                        let max_idx =
+                                            state.agent_profile_rows().len().saturating_sub(1);
+                                        state.modal_selected = state.modal_selected.min(max_idx);
+                                        state.push_toast(
+                                            format!("Deleted subagent '{}'", removed.id),
+                                            false,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        state.dirty = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ActiveModal::AgentEditor => {
+            let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            let has_alt = key.modifiers.contains(KeyModifiers::ALT);
+            let Some(mut ed) = state.agent_editor.take() else {
+                state.modal = ActiveModal::AgentProfiles;
+                state.dirty = true;
+                return;
+            };
+            let field_count = ed.field_count();
+            let in_prompt = ed.is_prompt_focused();
+
+            match key.code {
+                KeyCode::Esc => {
+                    state.agent_editor = None;
+                    state.modal = ActiveModal::AgentProfiles;
+                    state.dirty = true;
+                    return;
+                }
+                KeyCode::Char('s') if has_ctrl => {
+                    match save_agent_editor(&ed, state, ctx).await {
+                        Ok(msg) => {
+                            state.agent_editor = None;
+                            state.modal = ActiveModal::AgentProfiles;
+                            state.push_toast(msg, false);
+                            state.dirty = true;
+                            return;
+                        }
+                        Err(err) => {
+                            ed.error = Some(err);
+                            state.agent_editor = Some(ed);
+                            state.dirty = true;
+                            return;
+                        }
+                    }
+                }
+                KeyCode::Char('y') if has_ctrl => {
+                    let body = ed.prompt.as_str().to_string();
+                    match termux_clipboard_set(&body) {
+                        Ok(()) => state.push_toast(
+                            format!("Copied prompt ({} chars)", body.chars().count()),
+                            false,
+                        ),
+                        Err(e) => state.push_toast(format!("Copy failed: {e}"), true),
+                    }
+                }
+                KeyCode::Char('v') if has_ctrl => {
+                    match termux_clipboard_get() {
+                        Ok(clip) => {
+                            paste_into_agent_editor(&mut ed, &clip);
+                            state.push_toast("Pasted from clipboard", false);
+                        }
+                        Err(e) => state.push_toast(format!("Paste failed: {e}"), true),
+                    }
+                }
+                KeyCode::Char('x') if has_ctrl && in_prompt => {
+                    ed.prompt.clear();
+                    ed.prompt_scroll_y = 0;
+                    state.push_toast("Cleared prompt box", false);
+                }
+                KeyCode::Char('z') if has_ctrl && in_prompt => {
+                    ed.prompt.undo();
+                }
+                KeyCode::Tab => {
+                    ed.active_field = (ed.active_field + 1) % field_count;
+                }
+                KeyCode::BackTab => {
+                    ed.active_field = (ed.active_field + field_count - 1) % field_count;
+                }
+                _ if in_prompt => match key.code {
+                    KeyCode::Enter => {
+                        ed.error = None;
+                        ed.prompt.insert_newline();
+                    }
+                    KeyCode::Backspace => {
+                        ed.error = None;
+                        ed.prompt.backspace();
+                    }
+                    KeyCode::Delete => {
+                        ed.error = None;
+                        ed.prompt.delete_forward();
+                    }
+                    KeyCode::Left => ed.prompt.move_left(),
+                    KeyCode::Right => ed.prompt.move_right(),
+                    KeyCode::Home => ed.prompt.move_home(),
+                    KeyCode::End => ed.prompt.move_end(),
+                    KeyCode::Up => {
+                        ed.prompt.move_visual_up("", 64);
+                    }
+                    KeyCode::Down => {
+                        ed.prompt.move_visual_down("", 64);
+                    }
+                    KeyCode::PageUp => {
+                        ed.prompt_scroll_y = ed.prompt_scroll_y.saturating_sub(5);
+                    }
+                    KeyCode::PageDown => {
+                        ed.prompt_scroll_y = ed.prompt_scroll_y.saturating_add(5);
+                    }
+                    KeyCode::Char(c) if !has_ctrl && !has_alt => {
+                        ed.error = None;
+                        ed.prompt.insert_char(c);
+                    }
+                    _ => {}
+                },
+                KeyCode::Up => {
+                    ed.active_field = (ed.active_field + field_count - 1) % field_count;
+                }
+                KeyCode::Down | KeyCode::Enter => {
+                    ed.active_field = (ed.active_field + 1) % field_count;
+                }
+                KeyCode::Backspace => {
+                    ed.error = None;
+                    let target = agent_editor_text_field_mut(&mut ed);
+                    if let Some(s) = target {
+                        s.pop();
+                    }
+                }
+                KeyCode::Char(c) if !has_ctrl && !has_alt => {
+                    ed.error = None;
+                    if ed.active_field == 0 {
+                        let lc = c.to_ascii_lowercase();
+                        if lc.is_ascii_alphanumeric() || lc == '-' || lc == '_' {
+                            ed.id.push(lc);
+                        }
+                    } else if let Some(s) = agent_editor_text_field_mut(&mut ed) {
+                        s.push(c);
+                    }
+                }
+                _ => {}
+            }
+            state.agent_editor = Some(ed);
+            state.dirty = true;
         }
         ActiveModal::Pins => {
             let pins = state.pinned_entries();
@@ -2674,16 +3454,10 @@ async fn apply_provider_model(
     let threshold = ctx.cfg.effective_compaction_threshold(ctx_info.context_window);
     let compat = ctx.cfg.model_compat(&provider, &model);
     ctx.save_config();
-    let refreshed_registry = if provider == "bansos" {
-        Some(Arc::new(ProviderRegistry::from_config(&ctx.cfg)))
-    } else {
-        None
-    };
+    let refreshed_registry = Arc::new(ProviderRegistry::from_config(&ctx.cfg));
     {
         let mut guard = ctx.agent.lock().await;
-        if let Some(reg) = refreshed_registry {
-            guard.set_provider_registry(reg);
-        }
+        guard.set_provider_registry(refreshed_registry);
         guard.update_config(|c| {
             c.provider = provider.clone();
             c.model = model.clone();
@@ -2692,6 +3466,11 @@ async fn apply_provider_model(
         });
     }
     state.has_api_key = provider_has_api_key(&state.provider, &ctx.cfg);
+    if state.has_api_key {
+        state.configured_providers.insert(state.provider.clone());
+    } else {
+        state.configured_providers.remove(&state.provider);
+    }
     state.last_usage_input_tokens = None;
     state.last_usage_output_tokens = 0;
     state.refresh_metrics_with_config(&ctx.cfg);
@@ -2702,6 +3481,242 @@ async fn apply_provider_model(
         ),
         false,
     );
+}
+
+fn agent_editor_text_field_mut(ed: &mut AgentEditorState) -> Option<&mut String> {
+    if ed.is_subagent {
+        match ed.active_field {
+            0 => Some(&mut ed.id),
+            1 => Some(&mut ed.name),
+            2 => Some(&mut ed.description),
+            3 => Some(&mut ed.allowed_tools),
+            _ => None,
+        }
+    } else {
+        match ed.active_field {
+            0 => Some(&mut ed.id),
+            1 => Some(&mut ed.name),
+            2 => Some(&mut ed.description),
+            3 => Some(&mut ed.provider),
+            4 => Some(&mut ed.model),
+            5 => Some(&mut ed.allowed_tools),
+            _ => None,
+        }
+    }
+}
+
+fn paste_into_agent_editor(ed: &mut AgentEditorState, raw: &str) {
+    ed.error = None;
+    if ed.is_prompt_focused() {
+        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        ed.prompt.insert_str(&normalized);
+        return;
+    }
+    let clean = raw.replace(['\r', '\n'], " ");
+    let trimmed = clean.trim();
+    if ed.active_field == 0 {
+        for ch in trimmed.chars() {
+            let lc = ch.to_ascii_lowercase();
+            if lc.is_ascii_alphanumeric() || lc == '-' || lc == '_' {
+                ed.id.push(lc);
+            }
+        }
+    } else if let Some(target) = agent_editor_text_field_mut(ed) {
+        target.push_str(trimmed);
+    }
+}
+
+fn parse_tool_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+async fn save_agent_editor(
+    ed: &AgentEditorState,
+    state: &mut AppState,
+    ctx: &mut RuntimeCtx,
+) -> Result<String, String> {
+    let id = ed.id.trim().to_ascii_lowercase();
+    if id.is_empty() || id.contains(' ') {
+        return Err("ID is required (lowercase letters, numbers, - or _)".into());
+    }
+    let name = if ed.name.trim().is_empty() {
+        id.clone()
+    } else {
+        ed.name.trim().to_string()
+    };
+    let description = ed.description.trim().to_string();
+    let allowed_tools = parse_tool_list(&ed.allowed_tools);
+    let system_prompt = ed.prompt.as_str().trim().to_string();
+
+    if ed.is_subagent {
+        let Some(ref parent_id) = ed.parent_agent_id else {
+            return Err("Missing parent agent for subagent".into());
+        };
+        let Some(parent) = ctx
+            .cfg
+            .custom_agents
+            .iter_mut()
+            .find(|a| a.id == *parent_id)
+        else {
+            return Err(format!("Parent agent '{parent_id}' no longer exists"));
+        };
+        let sub_cfg = SubagentProfileConfig {
+            id: id.clone(),
+            name,
+            description,
+            system_prompt,
+            allowed_tools,
+        };
+        if let Some(ref orig_id) = ed.editing_original_id {
+            if let Some(pos) = parent.subagents.iter().position(|s| s.id == *orig_id) {
+                parent.subagents[pos] = sub_cfg;
+            } else {
+                parent.subagents.push(sub_cfg);
+            }
+        } else if let Some(pos) = parent.subagents.iter().position(|s| s.id == id) {
+            parent.subagents[pos] = sub_cfg;
+        } else {
+            parent.subagents.push(sub_cfg);
+        }
+        let p_id = parent.id.clone();
+        let active_parent = ctx.cfg.active_agent.as_deref() == Some(p_id.as_str());
+        ctx.save_config();
+        ctx.refresh_catalogs(state);
+        if active_parent {
+            apply_active_agent_runtime(state, ctx, Some(p_id.clone()), false).await;
+        }
+        return Ok(format!("Saved subagent '{id}' under '{p_id}'"));
+    }
+
+    let provider = {
+        let p = ed.provider.trim();
+        if p.is_empty() { None } else { Some(p.to_string()) }
+    };
+    let model = {
+        let m = ed.model.trim();
+        if m.is_empty() { None } else { Some(m.to_string()) }
+    };
+
+    let existing_subagents = ed
+        .editing_original_id
+        .as_deref()
+        .and_then(|orig| ctx.cfg.custom_agents.iter().find(|a| a.id == orig))
+        .or_else(|| ctx.cfg.custom_agents.iter().find(|a| a.id == id))
+        .map(|a| a.subagents.clone())
+        .unwrap_or_default();
+
+    let new_agent = AgentProfileConfig {
+        id: id.clone(),
+        name,
+        description,
+        system_prompt,
+        provider,
+        model,
+        allowed_tools,
+        subagents: existing_subagents,
+    };
+
+    let mut was_active = false;
+    if let Some(ref orig_id) = ed.editing_original_id {
+        if ctx.cfg.active_agent.as_deref() == Some(orig_id.as_str()) {
+            ctx.cfg.active_agent = Some(id.clone());
+            was_active = true;
+        }
+        if let Some(pos) = ctx.cfg.custom_agents.iter().position(|a| a.id == *orig_id) {
+            ctx.cfg.custom_agents[pos] = new_agent;
+        } else {
+            ctx.cfg.custom_agents.push(new_agent);
+        }
+    } else if let Some(pos) = ctx.cfg.custom_agents.iter().position(|a| a.id == id) {
+        if ctx.cfg.active_agent.as_deref() == Some(id.as_str()) {
+            was_active = true;
+        }
+        ctx.cfg.custom_agents[pos] = new_agent;
+    } else {
+        ctx.cfg.custom_agents.push(new_agent);
+    }
+
+    ctx.save_config();
+    ctx.refresh_catalogs(state);
+    if was_active {
+        apply_active_agent_runtime(state, ctx, Some(id.clone()), false).await;
+    }
+    Ok(format!("Saved agent '{id}'"))
+}
+
+async fn apply_active_agent_runtime(
+    state: &mut AppState,
+    ctx: &mut RuntimeCtx,
+    agent_id: Option<String>,
+    switch_model: bool,
+) {
+    ctx.cfg.active_agent = agent_id.clone();
+    ctx.save_config();
+
+    let base_fallback = mode_system_prompt(&state.active_mode).unwrap_or(&ctx.cfg.system_prompt);
+    let base_prompt = ctx.cfg.effective_system_prompt(base_fallback);
+    let full_prompt = if ctx.system_prompt_suffix.is_empty() {
+        base_prompt
+    } else {
+        format!("{base_prompt}{}", ctx.system_prompt_suffix)
+    };
+
+    let active_prof = ctx.cfg.active_agent_profile().cloned();
+    let subagents = active_prof
+        .as_ref()
+        .map(|a| a.subagents.clone())
+        .unwrap_or_default();
+    let allow_tools = active_prof.as_ref().and_then(|a| {
+        if a.allowed_tools.is_empty() {
+            None
+        } else {
+            Some(a.allowed_tools.clone())
+        }
+    });
+
+    {
+        let mut guard = ctx.agent.lock().await;
+        guard.set_system_prompt(full_prompt);
+        guard.tools().set_subagent_profiles(subagents);
+        guard.tools().set_active_tools(allow_tools, true);
+        state.active_tool_count = guard.tools().active_tool_names().len();
+    }
+
+    ctx.refresh_catalogs(state);
+    if switch_model {
+        if let Some(ref prof) = active_prof {
+            let next_p = prof
+                .provider
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| state.provider.clone());
+            let next_m = prof
+                .model
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| state.model.clone());
+            if next_p != state.provider || next_m != state.model {
+                apply_provider_model(state, ctx, next_p, next_m).await;
+            }
+        }
+    }
+
+    match agent_id {
+        Some(id) => {
+            let sub_count = active_prof.map(|a| a.subagents.len()).unwrap_or(0);
+            state.push_toast(
+                format!("Active agent: '{id}' ({sub_count} linked subagent(s))"),
+                false,
+            );
+        }
+        None => state.push_toast("Returned to default Jin agent", false),
+    }
+    state.dirty = true;
 }
 
 fn open_tree_modal(state: &mut AppState, ctx: &RuntimeCtx) {
@@ -3132,6 +4147,12 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             state.push_toast(format!("Thinking: {next}"), false);
         }
         "/provider" => {
+            if arg.eq_ignore_ascii_case("add") {
+                state.add_provider_form.clear();
+                state.modal = ActiveModal::AddProvider;
+                state.dirty = true;
+                return;
+            }
             if !arg.is_empty() {
                 if let Some((pid, _, dm)) = state
                     .available_providers
@@ -3139,7 +4160,32 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                     .find(|(id, _, _)| id == arg)
                     .cloned()
                 {
-                    apply_provider_model(state, ctx, pid, dm).await;
+                    if !provider_has_api_key(&pid, &ctx.cfg) {
+                        state.login_provider = pid.clone();
+                        state.login_buffer.clear();
+                        state.login_from_provider_picker = false;
+                        state.provider_key_env_hint = ctx
+                            .cfg
+                            .all_providers()
+                            .into_iter()
+                            .find(|p| p.id == pid)
+                            .map(|p| p.api_key_env)
+                            .unwrap_or_default();
+                        state.modal = ActiveModal::Login;
+                        state.push_toast(
+                            format!("Enter API key for '{pid}' to unlock its models"),
+                            false,
+                        );
+                        state.dirty = true;
+                    } else {
+                        apply_provider_model(state, ctx, pid.clone(), dm).await;
+                        state.model_picker_provider = Some(pid.clone());
+                        state.modal_query.clear();
+                        state.modal_selected = 0;
+                        state.modal = ActiveModal::ModelPicker;
+                        ctx.spawn_fetch_provider_models(state, &pid);
+                        state.dirty = true;
+                    }
                     return;
                 }
             }
@@ -3153,17 +4199,33 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 apply_provider_model(state, ctx, state.provider.clone(), arg.to_string()).await;
                 return;
             }
+            state.model_picker_provider = None;
             state.modal_query.clear();
             state.modal_selected = 0;
             state.modal = ActiveModal::ModelPicker;
+            if provider_has_api_key(&state.provider, &ctx.cfg)
+                && !state.discovered_models.contains_key(&state.provider)
+            {
+                let pid = state.provider.clone();
+                ctx.spawn_fetch_provider_models(state, &pid);
+            }
             state.dirty = true;
         }
         "/login" => {
-            state.login_provider = if arg.is_empty() {
+            let pid = if arg.is_empty() {
                 state.provider.clone()
             } else {
                 arg.to_string()
             };
+            state.provider_key_env_hint = ctx
+                .cfg
+                .all_providers()
+                .into_iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.api_key_env)
+                .unwrap_or_default();
+            state.login_from_provider_picker = false;
+            state.login_provider = pid;
             state.login_buffer.clear();
             state.modal = ActiveModal::Login;
             state.dirty = true;
@@ -3303,6 +4365,82 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             state.modal_selected = 0;
             state.modal = ActiveModal::Templates;
             state.dirty = true;
+        }
+        "/agent" => {
+            ctx.refresh_catalogs(state);
+            let mut parts = arg.splitn(2, char::is_whitespace);
+            let sub = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let rest = parts.next().unwrap_or("").trim();
+            match sub.as_str() {
+                "new" | "add" => {
+                    state.agent_editor = Some(AgentEditorState::new_agent());
+                    state.modal = ActiveModal::AgentEditor;
+                    state.dirty = true;
+                }
+                "sub" | "subagent" => {
+                    let parent_id = if rest.is_empty() {
+                        ctx.cfg
+                            .active_agent
+                            .clone()
+                            .or_else(|| ctx.cfg.custom_agents.first().map(|a| a.id.clone()))
+                    } else {
+                        ctx.cfg
+                            .custom_agents
+                            .iter()
+                            .find(|a| a.id.eq_ignore_ascii_case(rest))
+                            .map(|a| a.id.clone())
+                    };
+                    if let Some(pid) = parent_id {
+                        state.agent_editor = Some(AgentEditorState::new_subagent(pid));
+                        state.modal = ActiveModal::AgentEditor;
+                        state.dirty = true;
+                    } else {
+                        state.push_toast("Create an agent first with /agent new", true);
+                    }
+                }
+                "use" | "activate" => {
+                    if rest.is_empty() || rest.eq_ignore_ascii_case("default") || rest.eq_ignore_ascii_case("none") {
+                        apply_active_agent_runtime(state, ctx, None, false).await;
+                    } else if let Some(found) = ctx
+                        .cfg
+                        .custom_agents
+                        .iter()
+                        .find(|a| a.id.eq_ignore_ascii_case(rest))
+                        .map(|a| a.id.clone())
+                    {
+                        apply_active_agent_runtime(state, ctx, Some(found), true).await;
+                    } else {
+                        state.push_toast(format!("Agent '{rest}' not found"), true);
+                    }
+                }
+                "list" => {
+                    if ctx.cfg.custom_agents.is_empty() {
+                        push_system_note(
+                            state,
+                            "No custom agents configured yet.\nUse `/agent` or `/agent new` to create an agent and attach subagents with custom prompts.",
+                        );
+                    } else {
+                        let mut out = String::from("Configured agents & linked subagents:\n");
+                        for a in &ctx.cfg.custom_agents {
+                            let mark = if ctx.cfg.active_agent.as_deref() == Some(a.id.as_str()) {
+                                "★"
+                            } else {
+                                " "
+                            };
+                            out.push_str(&format!("{mark} {} — {} ({} subagent(s))\n", a.id, a.name, a.subagents.len()));
+                            for s in &a.subagents {
+                                out.push_str(&format!("    └─ {} — {}\n", s.id, s.name));
+                            }
+                        }
+                        push_system_note(state, out.trim_end());
+                    }
+                }
+                _ => {
+                    state.modal_selected = 0;
+                    state.modal = ActiveModal::AgentProfiles;
+                    state.dirty = true;
+                }
+            }
         }
         "/agents" => {
             state.modal_selected = 0;
@@ -3573,10 +4711,11 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 state.push_toast("Unknown mode (default|chat|code|plan|review)", true);
                 return;
             };
+            let base = ctx.cfg.effective_system_prompt(prompt);
             let full_prompt = if ctx.system_prompt_suffix.is_empty() {
-                prompt.to_string()
+                base
             } else {
-                format!("{prompt}{}", ctx.system_prompt_suffix)
+                format!("{base}{}", ctx.system_prompt_suffix)
             };
             ctx.agent.lock().await.set_system_prompt(full_prompt);
             state.active_mode = lower.clone();

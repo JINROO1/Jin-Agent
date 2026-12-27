@@ -11,7 +11,7 @@ use crate::i18n::{tr, Lang};
 use crate::input_buf::{InputBuffer, WrappedInputLayout};
 use crate::keybindings::Keybindings;
 use crate::themes::{TerminalCaps, ThemeKind};
-use jin_core::{AgentEvent, JinConfig, Role, Session, ThinkingLevel};
+use jin_core::{AgentEvent, AgentProfileConfig, JinConfig, ProviderProtocol, Role, Session, ThinkingLevel};
 use jin_subagent::SubagentEvent;
 use ratatui::layout::Rect;
 use ratatui::text::Span;
@@ -61,6 +61,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/export", "Export session: /export [md|json|path]"),
     ("/diff", "Inspect uncommitted Git diff & conflicts"),
     ("/templates", "Open reusable prompt templates"),
+    ("/agent", "Create/edit custom agents & subagents with prompt box"),
     ("/agents", "Inspect/steer background subagents"),
     ("/ext", "Manage extensions trust lifecycle"),
     ("/mcp", "View configured MCP servers"),
@@ -103,10 +104,16 @@ pub enum ActiveModal {
     ThemePicker,
     /// Masked API key entry (`/login`).
     Login,
+    /// Interactive wizard for adding a custom LLM provider (`Ctrl+N` in provider picker or `/provider add`).
+    AddProvider,
     /// Unified Git diff viewer (`/diff`).
     Diff,
     /// Subagent inspector (`/agents`).
     Agents,
+    /// Configured custom agents & linked subagents manager (`/agent`).
+    AgentProfiles,
+    /// Multiline editor for creating/editing an agent or subagent profile & prompt.
+    AgentEditor,
     /// Extensions / MCP / Tools manager (`/ext`, `/mcp`, `/tools manage`).
     ToolsExt,
     /// Reusable prompt templates (`/templates`).
@@ -140,6 +147,141 @@ pub struct SessionTreeEntry {
     pub workdir: String,
     /// Number of messages.
     pub message_count: usize,
+}
+
+/// Form state for adding a custom LLM provider (`ActiveModal::AddProvider`).
+#[derive(Debug, Clone, Default)]
+pub struct AddProviderFormState {
+    /// Provider slug ID (lowercase alphanumeric, `-`, `_`).
+    pub id: String,
+    /// Human-readable display name (defaults to `id` if blank).
+    pub display_name: String,
+    /// Selected wire protocol index (`0=OpenAiCompat`, `1=Anthropic`, `2=Gemini`, `3=LocalEcho`).
+    pub protocol_idx: usize,
+    /// Base URL (e.g. `https://api.example.com/v1`).
+    pub base_url: String,
+    /// Default model identifier.
+    pub default_model: String,
+    /// Optional API key stored immediately for this provider.
+    pub api_key: String,
+    /// Focused form field index (`0..=5`).
+    pub active_field: usize,
+    /// Inline validation error shown inside the modal.
+    pub error: Option<String>,
+}
+
+impl AddProviderFormState {
+    /// Total number of fields inside the custom provider form.
+    pub const FIELD_COUNT: usize = 6;
+
+    /// Returns the selected [`ProviderProtocol`].
+    pub fn protocol(&self) -> ProviderProtocol {
+        match self.protocol_idx % 4 {
+            1 => ProviderProtocol::Anthropic,
+            2 => ProviderProtocol::Gemini,
+            3 => ProviderProtocol::LocalEcho,
+            _ => ProviderProtocol::OpenAiCompat,
+        }
+    }
+
+    /// Returns a human-readable label for the selected protocol.
+    pub fn protocol_label(&self) -> &'static str {
+        match self.protocol() {
+            ProviderProtocol::OpenAiCompat => "OpenAI-compatible",
+            ProviderProtocol::Anthropic => "Anthropic",
+            ProviderProtocol::Gemini => "Gemini",
+            ProviderProtocol::LocalEcho => "Local Echo",
+        }
+    }
+
+    /// Clears all fields back to defaults.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Identifies a row inside the flattened `/agent` manager list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentProfileRowKind {
+    /// Top-level custom agent index inside `AppState::agent_profiles`.
+    Agent(usize),
+    /// Linked subagent `(agent_idx, subagent_idx)` inside `AppState::agent_profiles`.
+    Subagent(usize, usize),
+}
+
+/// Editor form state for creating/editing a custom Agent or linked Subagent profile.
+#[derive(Debug, Clone)]
+pub struct AgentEditorState {
+    /// True when editing/creating a subagent linked under `parent_agent_id`.
+    pub is_subagent: bool,
+    /// Parent agent slug ID when `is_subagent == true`.
+    pub parent_agent_id: Option<String>,
+    /// Original slug ID when editing an existing entry (enables in-place rename/update).
+    pub editing_original_id: Option<String>,
+    /// Slug identifier (`lowercase`, digits, `-`, `_`).
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Short role description.
+    pub description: String,
+    /// Optional provider override (main agent only).
+    pub provider: String,
+    /// Optional model override (main agent only).
+    pub model: String,
+    /// Comma-separated tool allowlist (empty = inherit all).
+    pub allowed_tools: String,
+    /// Multiline UTF-8-safe prompt editor supporting write, copy, and paste.
+    pub prompt: InputBuffer,
+    /// Vertical scroll offset inside the prompt box.
+    pub prompt_scroll_y: u16,
+    /// Focused field index (main agent: 0..=6 where 6=Prompt; subagent: 0..=4 where 4=Prompt).
+    pub active_field: usize,
+    /// Inline validation error shown inside the editor modal.
+    pub error: Option<String>,
+}
+
+impl AgentEditorState {
+    /// Creates a blank editor for a new main agent (focused directly on ID).
+    pub fn new_agent() -> Self {
+        Self {
+            is_subagent: false,
+            parent_agent_id: None,
+            editing_original_id: None,
+            id: String::new(),
+            name: String::new(),
+            description: String::new(),
+            provider: String::new(),
+            model: String::new(),
+            allowed_tools: String::new(),
+            prompt: InputBuffer::new(),
+            prompt_scroll_y: 0,
+            active_field: 0,
+            error: None,
+        }
+    }
+
+    /// Creates a blank editor for a new subagent linked under `parent_agent_id`.
+    pub fn new_subagent(parent_agent_id: String) -> Self {
+        let mut s = Self::new_agent();
+        s.is_subagent = true;
+        s.parent_agent_id = Some(parent_agent_id);
+        s
+    }
+
+    /// Returns the total number of editable fields.
+    pub fn field_count(&self) -> usize {
+        if self.is_subagent { 5 } else { 7 }
+    }
+
+    /// Returns the field index corresponding to the multiline Prompt box.
+    pub fn prompt_field_idx(&self) -> usize {
+        if self.is_subagent { 4 } else { 6 }
+    }
+
+    /// Returns `true` when focus is currently inside the multiline Prompt box.
+    pub fn is_prompt_focused(&self) -> bool {
+        self.active_field == self.prompt_field_idx()
+    }
 }
 
 /// Ephemeral toast notification rendered in the top-right corner.
@@ -536,8 +678,24 @@ pub struct AppState {
     pub login_buffer: String,
     /// Provider targeted by `/login`.
     pub login_provider: String,
+    /// Env var hint shown in `/login` modal for the targeted provider.
+    pub provider_key_env_hint: String,
+    /// True when `/login` was opened from `ProviderPicker` (so `Esc` returns there).
+    pub login_from_provider_picker: bool,
+    /// Form state for `ActiveModal::AddProvider`.
+    pub add_provider_form: AddProviderFormState,
     /// Catalog of available providers `(id, display_name, default_model)`.
     pub available_providers: Vec<(String, String, String)>,
+    /// Provider IDs that already have a usable API key (or require none).
+    pub configured_providers: HashSet<String>,
+    /// Provider IDs defined by the user in `config.toml` (`custom_providers`).
+    pub custom_provider_ids: HashSet<String>,
+    /// Discovered/cached model IDs keyed by provider ID.
+    pub discovered_models: HashMap<String, Vec<String>>,
+    /// Provider ID whose `/models` catalog is currently loading in the background.
+    pub fetching_models_for: Option<String>,
+    /// Optional provider filter applied inside `ModelPicker` (`Tab` toggles all).
+    pub model_picker_provider: Option<String>,
     /// Catalog of tool rows `(name, description, active)`.
     pub tool_rows: Vec<(String, String, bool)>,
     /// Discovered extension rows.
@@ -604,6 +762,12 @@ pub struct AppState {
     pub subagent_statuses: Vec<String>,
     /// Structured subagent records displayed in `/agents`.
     pub subagent_records: Vec<SubagentSummary>,
+    /// Active custom agent profile ID (from `config.toml`), if any.
+    pub active_agent_id: Option<String>,
+    /// Configured custom agent profiles and their linked subagents.
+    pub agent_profiles: Vec<AgentProfileConfig>,
+    /// Active editor state when creating/editing an agent or subagent profile.
+    pub agent_editor: Option<AgentEditorState>,
     /// Clickable hitboxes for the bottom touch bar.
     pub touch_regions: Vec<TouchRegion>,
     /// Active mouse/two-tap selection inside the chat transcript.
@@ -715,7 +879,15 @@ impl AppState {
             theme_before_preview: None,
             login_buffer: String::new(),
             login_provider: String::new(),
+            provider_key_env_hint: String::new(),
+            login_from_provider_picker: false,
+            add_provider_form: AddProviderFormState::default(),
             available_providers: Vec::new(),
+            configured_providers: HashSet::new(),
+            custom_provider_ids: HashSet::new(),
+            discovered_models: HashMap::new(),
+            fetching_models_for: None,
+            model_picker_provider: None,
             tool_rows: Vec::new(),
             extension_rows: Vec::new(),
             mcp_rows: Vec::new(),
@@ -755,6 +927,9 @@ impl AppState {
             active_tool_count,
             subagent_statuses: Vec::new(),
             subagent_records: Vec::new(),
+            active_agent_id: None,
+            agent_profiles: Vec::new(),
+            agent_editor: None,
             touch_regions: Vec::new(),
             transcript_selection: None,
             selection_mode: false,
@@ -1158,16 +1333,49 @@ impl AppState {
 
     fn filtered_models_with_query(&self, query: &str) -> Vec<(String, String, String)> {
         let q = query.trim().to_ascii_lowercase();
-        let mut combined = self.available_providers.clone();
-        if jin_core::bansos::is_extension_installed()
-            || self.provider == "bansos"
-            || self.available_providers.iter().any(|(id, _, _)| id == "bansos")
-        {
+        let scope = self.model_picker_provider.as_deref();
+        let mut combined: Vec<(String, String, String)> = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+
+        for (pid, name, default_model) in &self.available_providers {
+            if let Some(target) = scope {
+                if pid != target {
+                    continue;
+                }
+            }
+            if seen.insert((pid.clone(), default_model.clone())) {
+                combined.push((pid.clone(), name.clone(), default_model.clone()));
+            }
+            if let Some(extra) = self.discovered_models.get(pid) {
+                for m in extra {
+                    if seen.insert((pid.clone(), m.clone())) {
+                        combined.push((pid.clone(), name.clone(), m.clone()));
+                    }
+                }
+            }
+        }
+
+        // Include any discovered models whose provider wasn't listed in `available_providers`.
+        for (pid, extra) in &self.discovered_models {
+            if let Some(target) = scope {
+                if pid != target {
+                    continue;
+                }
+            }
+            for m in extra {
+                if seen.insert((pid.clone(), m.clone())) {
+                    combined.push((pid.clone(), pid.clone(), m.clone()));
+                }
+            }
+        }
+
+        let include_bansos = scope.is_none_or(|t| t == "bansos")
+            && (jin_core::bansos::is_extension_installed()
+                || self.provider == "bansos"
+                || self.available_providers.iter().any(|(id, _, _)| id == "bansos"));
+        if include_bansos {
             for m in jin_core::bansos::get_alive_catalog() {
-                if !combined
-                    .iter()
-                    .any(|(pid, _, model_id)| pid == "bansos" && model_id == &m.def.id)
-                {
+                if seen.insert(("bansos".to_string(), m.def.id.clone())) {
                     combined.push((
                         "bansos".to_string(),
                         format!("Bansos ({})", m.source.as_str()),
@@ -1176,6 +1384,7 @@ impl AppState {
                 }
             }
         }
+
         combined
             .into_iter()
             .filter(|(id, name, m)| {
@@ -1185,6 +1394,64 @@ impl AppState {
                     || m.to_ascii_lowercase().contains(&q)
             })
             .collect()
+    }
+
+    /// Returns flattened rows for the `/agent` custom agents & subagents manager.
+    pub fn agent_profile_rows(&self) -> Vec<(AgentProfileRowKind, String, String, bool)> {
+        let mut rows = Vec::new();
+        for (ai, agent) in self.agent_profiles.iter().enumerate() {
+            let is_active = self.active_agent_id.as_deref() == Some(agent.id.as_str());
+            let title = if agent.name.trim().is_empty() {
+                agent.id.clone()
+            } else {
+                agent.name.clone()
+            };
+            let override_note = match (
+                agent.provider.as_deref().filter(|s| !s.is_empty()),
+                agent.model.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                (Some(p), Some(m)) => format!(" [{p}/{m}]"),
+                (Some(p), None) => format!(" [{p}]"),
+                (None, Some(m)) => format!(" [{m}]"),
+                (None, None) => String::new(),
+            };
+            let sub_n = agent.subagents.len();
+            let desc = if agent.description.trim().is_empty() {
+                format!("{sub_n} subagent(s){override_note}")
+            } else {
+                format!("{} · {sub_n} subagent(s){override_note}", agent.description.trim())
+            };
+            rows.push((
+                AgentProfileRowKind::Agent(ai),
+                format!("{} ({title})", agent.id),
+                desc,
+                is_active,
+            ));
+            for (si, sub) in agent.subagents.iter().enumerate() {
+                let stitle = if sub.name.trim().is_empty() {
+                    sub.id.clone()
+                } else {
+                    sub.name.clone()
+                };
+                let sdesc = if sub.description.trim().is_empty() {
+                    "linked subagent".to_string()
+                } else {
+                    sub.description.trim().to_string()
+                };
+                let tools_note = if sub.allowed_tools.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [tools: {}]", sub.allowed_tools.join(","))
+                };
+                rows.push((
+                    AgentProfileRowKind::Subagent(ai, si),
+                    format!("  └─ {} ({stitle})", sub.id),
+                    format!("{sdesc}{tools_note}"),
+                    false,
+                ));
+            }
+        }
+        rows
     }
 
     /// Returns filtered reverse history entries matching `modal_query`.

@@ -26,8 +26,9 @@ pub use compaction::{CompactionReport, ContextCompactor};
 pub use config::{
     builtin_provider_presets, format_compact_tokens, infer_known_model_context,
     is_free_provider_or_model, load_rules_for_workdir, rule_pattern_for_sensitive,
-    save_allow_rule_for_workdir, CustomModelConfig, JinConfig, JinProfile, ModelCompatFlags,
-    ModelContextInfo, ProjectConfigOverride, ProviderPreset, ProviderProtocol, ThinkingLevel,
+    save_allow_rule_for_workdir, AgentProfileConfig, CustomModelConfig, JinConfig, JinProfile,
+    ModelCompatFlags, ModelContextInfo, ProjectConfigOverride, ProviderPreset, ProviderProtocol,
+    SubagentProfileConfig, ThinkingLevel,
 };
 pub use error::CoreError;
 pub use memory::{MemoryBank, MemoryEntry, MemoryKind, CASS_API_KEY_ENV};
@@ -40,12 +41,12 @@ pub use project::{
 };
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
 pub use resilience::{
-    build_http_client, extract_model_context_window, fetch_provider_models,
-    fetch_provider_models_with_meta, fuzzy_tool_name, is_read_only_tool, is_termux,
-    prune_sessions, repair_tool_call_json, route_model, run_hooks, termux_clipboard_get,
-    termux_clipboard_set, termux_notify, termux_wake_lock, validate_json_schema_subset,
-    HookConfig, HookEvent, LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats,
-    CONFIG_SCHEMA_VERSION,
+    build_http_client, extract_model_context_window, fetch_models_for_provider,
+    fetch_provider_models, fetch_provider_models_with_meta, fuzzy_tool_name, is_read_only_tool,
+    is_termux, prune_sessions, repair_tool_call_json, route_model, run_hooks,
+    termux_clipboard_get, termux_clipboard_set, termux_notify, termux_wake_lock,
+    validate_json_schema_subset, HookConfig, HookEvent, LoopDetector, ProviderRateLimiter,
+    RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
 };
 pub use session::{ImageAttachment, Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
 pub use subagent_runner::{AgentSubagentRunner, SubagentAgentTemplate};

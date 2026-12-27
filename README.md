@@ -1,10 +1,66 @@
-# Jin Agent v0.91.x (Pure Rust Workspace & Neo-Terminal TUI)
+<div align="center">
 
-**Jin Agent** es un agente de programación autónomo escrito en **Rust puro** (workspace de 8 crates), compilado en un único binario (`jin`) de arranque instantáneo, con interfaz **Neo-Terminal Minimalista** (`ratatui` + `crossterm`), soporte nativo para **PC y Termux (Android)**, 44 proveedores LLM, 30 herramientas integradas, subagentes en paralelo, servidor/cliente **MCP**, extensiones con firma SHA-256 y modo RPC.
+<img src="docs/assets/banner.svg" alt="Jin Agent — Agente de programación autónomo en Rust puro" width="100%" />
+
+<br />
+
+[![Version](https://img.shields.io/badge/version-v0.91.0-38d39f?style=flat-square&labelColor=10161e)](https://github.com/JINROO1/Jin-Agent/releases)
+[![Rust](https://img.shields.io/badge/rust-pure%20workspace%20(8%20crates)-f08a4b?style=flat-square&labelColor=10161e)](Cargo.toml)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Termux-56b6f5?style=flat-square&labelColor=10161e)](docs/RELEASE_CI.md)
+[![License](https://img.shields.io/badge/license-Apache--2.0-af91eb?style=flat-square&labelColor=10161e)](Cargo.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/JINROO1/Jin-Agent/ci.yml?branch=main&style=flat-square&labelColor=10161e&label=CI)](.github/workflows/ci.yml)
+
+**Un solo binario nativo. Arranque instantáneo. PC y Termux (Android).**
+<br />
+44+ proveedores LLM · Proveedores personalizados · Agentes y subagentes con editor multilínea (`/agent`) · 40 herramientas · 29 temas (incl. 7 AMOLED) · MCP · `jin-bansos` integrado.
+
+[Instalación rápida](#-instalación-rápida) · [Vista previa](#-vista-previa-de-la-interfaz) · [Novedades clave](#-por-qué-jin-agent) · [Guía de usuario](docs/USER_GUIDE.md) · [Arquitectura](docs/TUI_DESIGN.md)
+
+</div>
 
 ---
 
-## Instalación rápida
+## ✨ Vista previa de la interfaz
+
+> **Nota transparente:** la imagen inferior es un **mockup vectorial ilustrativo** (`docs/assets/tui-preview.svg`) basado en la paleta real `neo-terminal` (`jin-tui/src/themes.rs`) y el diseño de `jin-tui/src/ui.rs`. Para reemplazarla por capturas/GIFs reales tras compilar `jin`, ejecuta `vhs docs/assets/capture.tape` (ver [`docs/assets/README.md`](docs/assets/README.md)).
+
+<p align="center">
+  <img src="docs/assets/tui-preview.svg" alt="Vista previa vectorial del diseño Neo-Terminal de Jin Agent y del modal /agent" width="100%" />
+</p>
+
+---
+
+## 🚀 Por qué Jin Agent
+
+| Capacidad | Qué incluye |
+| :--- | :--- |
+| **Rust puro y portable** | Workspace de **8 crates** compilado en un único binario estático (incluyendo `aarch64-unknown-linux-musl` nativo para **Termux/Android**). |
+| **44+ proveedores + custom** | Presets listos para Anthropic, OpenAI, Gemini, DeepSeek, Ollama y más. Desde **`/provider`**, `Enter` abre **`/login`** si falta la API key y desbloquea su catálogo `/models` en vivo. Con **`Ctrl+N`** o **`/provider add`** añades cualquier proveedor externo en `[[custom_providers]]`. |
+| **Agentes y subagentes (`/agent`)** | Crea perfiles de agentes principales y vincúlales subagentes especializados desde la TUI (o `config.toml`), con **recuadro multilínea** para escribir, copiar (`Ctrl+Y`), pegar (`Ctrl+V` / *bracketed paste*) y guardar (`Ctrl+S`) su `system_prompt`. |
+| **40 herramientas integradas** | Lectura/edición atómica, `hashline_edit`, `multi_edit`, `ast_grep`, `symbol_outline`, `run_tests`, Git (`status`/`diff`/`log`/`commit`), memoria persistente, `termux_api` y 9 herramientas de orquestación `subagent*`. |
+| **29 temas y modo AMOLED** | `neo-terminal`, `tokyo-night`, `catppuccin`, `gruvbox`, `dracula`, `nord`, **7 paletas AMOLED `#000000`**, fondo transparente y fallback 256 colores/ASCII. |
+| **Seguridad e interoperabilidad** | `CapabilityGate`, redacción automática de secretos, pinning SHA-256 para extensiones, keyring del SO, cliente y **servidor MCP stdio** (`jin mcp serve`) y modo RPC HTTP/JSON-lines. |
+| **Extensión gratuita `jin-bansos`** | Motor OpenAI-compatible integrado en el binario para OpenCode Zen + KiloCode sin API key, con relays Cloudflare/Vercel y rotación WARP `/64`. |
+
+---
+
+## 🧠 Flujo de agentes, subagentes y proveedores
+
+```mermaid
+flowchart LR
+    U[Usuario en TUI / CLI] -->|/provider + Enter| P[API key en /login]
+    P --> M[Descubrimiento /models en vivo]
+    U -->|/provider add / Ctrl+N| C["[[custom_providers]]"]
+    U -->|/agent| A["Agente principal activo<br/>(prompt multilínea)"]
+    A -->|Inyecta catálogo automático| S1["Subagente: reviewer<br/>(read, grep, find)"]
+    A -->|Inyecta catálogo automático| S2["Subagente: tester<br/>(read, bash, grep)"]
+    M --> A
+    C --> A
+```
+
+---
+
+## ⚡ Instalación rápida
 
 Repositorio oficial: **<https://github.com/JINROO1/Jin-Agent>**
 
@@ -28,66 +84,84 @@ irm https://raw.githubusercontent.com/JINROO1/Jin-Agent/main/install.ps1 | iex
 cargo install --git https://github.com/JINROO1/Jin-Agent.git --locked jin-cli
 ```
 
-### Gestores de paquetes (`packaging/`)
+<details>
+<summary><b>Gestores de paquetes incluidos (<code>packaging/</code>) y auto-actualización</b></summary>
 
-El repositorio incluye definiciones listas para:
-- **Homebrew** (`packaging/homebrew/jin.rb`)
-- **Scoop** (`packaging/scoop/jin.json`)
-- **AUR** (`packaging/aur/PKGBUILD`)
-- **Nix Flake** (`packaging/nix/flake.nix`)
-- **Termux helper** (`packaging/termux/build.sh`)
-
-### Comprobar actualizaciones
+- **Homebrew**: `packaging/homebrew/jin.rb`
+- **Scoop**: `packaging/scoop/jin.json`
+- **AUR**: `packaging/aur/PKGBUILD`
+- **Nix Flake**: `packaging/nix/flake.nix`
+- **Termux helper**: `packaging/termux/build.sh`
 
 ```bash
 jin self-update --check
 jin self-update
 ```
 
+</details>
+
 ---
 
-## Primeros pasos y verificación
+## 🏁 Primeros pasos
 
 ```bash
 jin --version
 jin doctor --fix     # Comprueba carpetas, config, keyring, API keys y entorno Termux
-jin providers        # Lista los 44 proveedores LLM integrados
-jin tools            # Lista las 30 herramientas activas (incl. codemode y subagentes)
-jin login anthropic  # Guarda la API key (o usa /login dentro de la TUI)
+jin providers        # Lista los 44 proveedores LLM preconfigurados
+jin tools            # Lista las 40 herramientas activas (incl. subagentes y git/termux)
+jin login anthropic  # Guarda la API key (o usa /login / /provider dentro de la TUI)
 jin                  # Inicia la TUI Neo-Terminal Minimalista
 ```
 
-Prueba rápida sin API key usando el proveedor offline o la extensión gratuita `jin-bansos`:
+Prueba rápida **sin API key**:
 
 ```bash
 jin -p "hola jin" --provider local-echo --model jin-echo-v1 --no-session
 
-# O instala jin-bansos (gratis sin API key: OpenCode Zen + KiloCode)
+# O activa jin-bansos (gratis sin API key: OpenCode Zen + KiloCode)
 jin bansos install
 jin --provider bansos --model kilo-auto/free
 ```
 
 ---
 
-## Arquitectura del Workspace (8 Crates)
+## 🎛 Comandos clave dentro de la TUI
 
-| Crate | Responsabilidad |
-| --- | --- |
-| `jin-security` | `CapabilityGate` de dos etapas, `CommandMediator`, ciclo de vida de extensiones (`pending` → `acknowledged` → `trusted` → `killed`), **redacción automática de secretos** (`SecretRedactor`), **permisos granulares** por ruta/comando (`PermissionRules`), **pinning SHA-256** (`ExtensionHashPin`), **presupuestos diarios/mensuales** (`BudgetLedger`) y **keyring del SO** con vault local `0600` (`KeyringStore`). |
-| `jin-subagent` | Orquestador asíncrono `SubagentManager` (`spawn`, `status`, `steer`, `reply`, `stop`, `resume`, `wait`, workflows secuenciales/paralelos), **presupuestos por subagente** (`SubagentBudget`), **perfiles especializados** (`explorer`, `reviewer`, `tester`, `docs`) y persistencia atómica en disco. |
-| `jin-core` | Bucle streaming SSE con **ejecución paralela de herramientas de solo lectura**, **detección de bucles** (`LoopDetector`), **reparación de JSON malformado** (`repair_tool_call_json`), **checkpoints y rollback real de archivos** (`CheckpointManager`), **transacciones multi-archivo atómicas** (`FileTransaction`), **escritura atómica** (`atomic_write_file`), reglas jerárquicas **`JIN.md` / `AGENTS.md`**, detector de verificador y `repo-map`, utilidades Git (`worktree`, `commit`, `review`, conflictos), lectores CSV/gzip/PDF/SQLite, **rate limiter**, **smart router**, **hooks de ciclo de vida**, **JSON Schema subset**, **stats locales**, **poda de sesiones**, proxy **OpenAI-compatible `jin-bansos`** (OpenCode Zen + KiloCode + relays Cloudflare/Vercel + WARP `/64`) y helpers nativos de **Termux**. |
-| `jin-ext` | Descubrimiento de `extension.toml`, extensión integrada **`jin-bansos`**, skills `SKILL.md`, intérprete JS sandboxed (`codemode`), cliente MCP (`stdio` + HTTP), **servidor MCP stdio** (`jin mcp serve`), **instalador de extensiones con SHA-256** (`install_extension_source`) y validador de manifiestos/binarios **WASM**. |
-| `jin-rpc` | Protocolo JSON-lines sobre stdin/stdout (`--mode rpc`) y servidor/cliente HTTP/1.1 (`jin server` / `jin client`) autenticado con `JIN_SERVER_AUTH_TOKEN`. |
-| `jin-sdk` | SDK embebible en Rust (`AgentBuilder`, `run_once`, sesión, seguridad y subagentes). |
-| `jin-tui` | Interfaz Elm (`ratatui` + `crossterm`) con **8 temas** (incluyendo fondo transparente y fallback 256 colores/ASCII), edición UTF-8 multilínea, cola de prompts, cancelación con `Esc`, *mouse* + *bracketed paste*, *dirty-flag* para Termux, modo compacto `< 60` cols, Markdown enriquecido, *diffs* en color, `n`/`N`, **18 modales** (`Ctrl+K` paleta, `Ctrl+R` historial, `/model`, `/provider`, `/login`, `/tree`, `/diff`, `/agents`, `/ext`, `/mcp`, `/templates`, `/copy`, `/pins`, `/doctor`, `ask`, `submit_plan`, confirmación), comando **`/bansos`**, **i18n ES/EN** y barra táctil opcional. |
-| `jin-cli` | Binario único `jin` con subcomandos: `bansos`, `server`, `client`, `sessions [prune]`, `tools`, `providers`, `extensions [ack\|trust\|kill\|install]`, `skills`, `login`, `auth`, `doctor [--fix]`, `stats [--reset]`, `commit [--apply]`, `review`, `mcp <list\|add\|remove\|test\|serve>`, `watch`, `repo-map`, `remote <host> <cmd>`, `self-update [--check]` y `completions <shell>`. |
+```text
+# Proveedores preconfigurados, catálogo /models y proveedores personalizados
+/provider                  Enter sobre proveedor sin key abre /login y consulta /models en vivo
+/provider add              (o Ctrl+N en /provider) crea un proveedor custom en [[custom_providers]]
+/model                     Tab alterna proveedor/global · Ctrl+R refresca catálogo remoto
+
+# Agentes y subagentes personalizados con recuadro multilínea de prompt
+/agent                     Gestor de agentes y subagentes (también tecla 'c' desde /agents)
+/agent new                 Crea un agente principal (escribir / copiar Ctrl+Y / pegar Ctrl+V)
+/agent sub [agent-id]      Añade un subagente vinculado al agente indicado o al activo
+/agent use <id|default>    Activa un agente personalizado o vuelve al perfil por defecto
+/agent list                Lista agentes y subagentes configurados en el chat
+```
 
 ---
 
-## Ejemplos rápidos
+## 🏗 Arquitectura del Workspace (8 Crates)
+
+| Crate | Responsabilidad |
+| --- | --- |
+| `jin-security` | `CapabilityGate` de dos etapas, `CommandMediator`, ciclo de vida de extensiones (`pending` → `acknowledged` → `trusted` → `killed`), **redacción automática de secretos**, **permisos granulares**, **pinning SHA-256**, **presupuestos** y **keyring del SO** con vault local `0600`. |
+| `jin-subagent` | Orquestador asíncrono `SubagentManager` (`spawn`, `status`, `steer`, `reply`, `stop`, `resume`, `wait`, workflows secuenciales/paralelos), **presupuestos por subagente**, perfiles especializados y persistencia atómica. |
+| `jin-core` | Bucle streaming SSE con ejecución paralela de lecturas, `LoopDetector`, `repair_tool_call_json`, checkpoints/rollback real, transacciones multi-archivo atómicas, reglas **`JIN.md` / `AGENTS.md`**, utilidades Git, lectores CSV/gzip/PDF/SQLite, *rate limiter*, *smart router*, hooks, descubrimiento dinámico `/models`, soporte `[[custom_agents]]`, proxy **`jin-bansos`** y helpers de **Termux**. |
+| `jin-ext` | Descubrimiento de `extension.toml`, extensión integrada **`jin-bansos`**, skills `SKILL.md`, intérprete JS sandboxed (`codemode`), cliente MCP (`stdio` + HTTP), **servidor MCP stdio** (`jin mcp serve`), instalador SHA-256 y validador **WASM**. |
+| `jin-rpc` | Protocolo JSON-lines sobre stdin/stdout (`--mode rpc`) y servidor/cliente HTTP/1.1 (`jin server` / `jin client`) autenticado con `JIN_SERVER_AUTH_TOKEN`. |
+| `jin-sdk` | SDK embebible en Rust (`AgentBuilder`, `run_once`, sesión, seguridad y subagentes). |
+| `jin-tui` | Interfaz Elm (`ratatui` + `crossterm`) con **29 temas** (incluyendo 7 AMOLED `#000000`, fondo transparente y fallback 256 colores/ASCII), edición UTF-8 multilínea, cola de prompts, cancelación con `Esc`, *mouse* + *bracketed paste*, *dirty-flag* para Termux, modo compacto `< 60` cols, Markdown enriquecido, *diffs* en color, `n`/`N`, **22 modales**, **57 comandos `/`** (`Ctrl+K`, `Ctrl+R`, `/provider`, `/model`, `/agent`, `/agents`, `/bansos`, etc.), **i18n ES/EN** y barra táctil opcional. |
+| `jin-cli` | Binario único `jin`: `bansos`, `server`, `client`, `sessions [prune]`, `tools`, `providers`, `extensions [ack\|trust\|kill\|install]`, `skills`, `login`, `auth`, `doctor [--fix]`, `stats [--reset]`, `commit [--apply]`, `review`, `mcp <list\|add\|remove\|test\|serve>`, `watch`, `repo-map`, `remote <host> <cmd>`, `self-update [--check]` y `completions <shell>`. |
+
+---
+
+## 🛠 Ejemplos rápidos de CLI
 
 ```bash
-# Flujo diario con pipes de Unix y perfiles
+# Pipes de Unix, perfiles y salida estructurada
 git diff | jin -p "Resume los riesgos de este diff"
 jin --profile local -p "Explica src/main.rs"
 jin --mode json --output-schema schema.json -p "Devuelve un resumen JSON"
@@ -100,33 +174,34 @@ jin watch               # Vigila nuevos TODO: / FIXME:
 jin sessions prune --days 30 --max 100
 jin stats               # Estadísticas 100% locales
 
-# Interoperabilidad y móvil
+# Interoperabilidad, remoto y Termux
 jin mcp add local http://localhost:9000/mcp
 jin mcp serve           # Expone herramientas de Jin como servidor MCP stdio
 jin remote user@server "cargo test"
 jin completions bash > ~/.local/share/bash-completion/completions/jin
-# Extensión gratuita jin-bansos (integrada en el binario)
-jin bansos install --refresh     # Instala la extensión, confía en ella y refresca modelos
-jin bansos status                # Estado del proxy local, relays, WARP /64 y modelos
-jin bansos warp setup            # Instala wgcf + wireproxy verificados por SHA-256
-jin bansos warp on && jin bansos warp hop
+
+# Extensión gratuita jin-bansos
+jin bansos install --refresh
+jin bansos status
+jin bansos warp setup && jin bansos warp on && jin bansos warp hop
 jin bansos deploy cloudflare --token "$CF_TOKEN"
-jin --provider bansos -p "Hola"  # Usa OpenCode Zen / KiloCode sin API key
+jin --provider bansos -p "Hola"
 ```
 
 ---
 
-## Documentación completa
+## 📚 Documentación completa
 
-- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Guía detallada de comandos CLI, `config.toml`, `JIN.md`, hooks, MCP y Termux.
-- [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md) — Arquitectura de `jin-tui`, 8 temas, 18 modales, atajos y comandos `/`.
-- [`docs/UI_IMPROVEMENTS.md`](docs/UI_IMPROVEMENTS.md) — Checklist de las 49 mejoras UX/UI de la TUI.
-- [`docs/ROADMAP.md`](docs/ROADMAP.md) — Checklist de las 57 mejoras técnicas de plataforma.
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Guía detallada de comandos CLI, `config.toml` (`[[custom_providers]]`, `[[custom_agents]]`), `/provider`, `/agent`, `JIN.md`, hooks, MCP y Termux.
+- [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md) — Arquitectura de `jin-tui`, 29 temas, 22 modales, atajos y 57 comandos `/`.
+- [`docs/assets/README.md`](docs/assets/README.md) — Cómo capturar GIFs/capturas reales con VHS o `asciinema`.
+- [`docs/UI_IMPROVEMENTS.md`](docs/UI_IMPROVEMENTS.md) — Checklist de mejoras UX/UI de la TUI.
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) — Checklist técnica de plataforma.
 - [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) — CI multiplataforma, Releases automáticos, SBOM SPDX y PR review workflow.
 
 ---
 
-## CI/CD, Releases y Seguridad
+## 🔒 CI/CD, Releases y Seguridad
 
 En `.github/workflows/`:
 - **`ci.yml`**: `cargo check`, `clippy`, `cargo test --workspace --locked` y smoke tests en Linux, macOS y Windows.

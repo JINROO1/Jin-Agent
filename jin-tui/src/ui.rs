@@ -330,7 +330,7 @@ fn compute_modal_list_cache(area: Rect, state: &AppState) -> (Option<Rect>, usiz
             (Some(inner), start, total)
         }
         ActiveModal::ProviderPicker => {
-            let popup = centered_rect(72, 60, area);
+            let popup = centered_rect(82, 72, area);
             let inner = Rect::new(
                 popup.x.saturating_add(1),
                 popup.y.saturating_add(2),
@@ -2078,8 +2078,11 @@ fn render_active_modal(
         ActiveModal::ModelPicker => render_model_modal(frame, area, state, palette, border_type),
         ActiveModal::ThemePicker => render_theme_modal(frame, area, state, palette, border_type),
         ActiveModal::Login => render_login_modal(frame, area, state, palette, border_type),
+        ActiveModal::AddProvider => render_add_provider_modal(frame, area, state, palette, border_type),
         ActiveModal::Diff => render_diff_modal(frame, area, state, palette, border_type),
         ActiveModal::Agents => render_agents_modal(frame, area, state, palette, border_type),
+        ActiveModal::AgentProfiles => render_agent_profiles_modal(frame, area, state, palette, border_type),
+        ActiveModal::AgentEditor => render_agent_editor_modal(frame, area, state, palette, border_type),
         ActiveModal::ToolsExt => render_tools_ext_modal(frame, area, state, palette, border_type),
         ActiveModal::Templates => render_templates_modal(frame, area, state, palette, border_type),
         ActiveModal::CopyPicker => render_copy_modal(frame, area, state, palette, border_type),
@@ -2119,7 +2122,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         Line::from("  /sessions · /new · /resume · /fork · /delete · /save · /tree · /rename"),
         Line::from("  /cd · /context · /checkpoints · /rollback · /mode · /run (!cmd) · /stats"),
         Line::from("  /memories · /review · /commit · /logs · /queue · /compact · /export"),
-        Line::from("  /model · /provider · /login · /search · /retry · /undo · /diff · /agents"),
+        Line::from("  /model · /provider · /login · /search · /retry · /undo · /diff · /agent · /agents"),
         Line::from("  /templates · /ext · /mcp · /attach · /pin · /pins · /copy · /doctor"),
         Line::from("  /bansos · /lang · /density · /bell · /touchbar · /transparent · /ascii"),
         Line::from(""),
@@ -2253,7 +2256,7 @@ fn render_reverse_search_modal(frame: &mut Frame, area: Rect, state: &AppState, 
 }
 
 fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
-    let popup = centered_rect(74, 70, area);
+    let popup = centered_rect(82, 72, area);
     frame.render_widget(Clear, popup);
     let q = state.modal_query.to_ascii_lowercase();
     let list: Vec<_> = state
@@ -2274,18 +2277,47 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
         Style::default().fg(p.accent_alt),
     ))];
     for (offset, (id, name, model)) in list[start..end].iter().enumerate() {
-        let style = if start + offset == sel {
+        let is_selected = start + offset == sel;
+        let row_style = if is_selected {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(p.fg)
         };
         let active = if *id == state.provider { "*" } else { " " };
-        items.push(ListItem::new(Span::styled(
-            format!(" {active} {id:<18} {name:<22} ({model})"),
-            style,
-        )));
+        let configured = state.configured_providers.contains(id);
+        let key_badge = if configured {
+            if state.ascii_mode { "[ok] " } else { "[✓]  " }
+        } else {
+            "[key]"
+        };
+        let key_style = if is_selected {
+            row_style
+        } else if configured {
+            Style::default().fg(p.tool_ok)
+        } else {
+            Style::default().fg(p.thinking)
+        };
+        let custom_tag = if state.custom_provider_ids.contains(id) {
+            " [custom]"
+        } else {
+            ""
+        };
+        let count_note = match state.discovered_models.get(id).map(|v| v.len()) {
+            Some(n) if n > 1 => format!(" ({n} models)"),
+            _ => format!(" ({model})"),
+        };
+        items.push(ListItem::new(Line::from(vec![
+            Span::styled(format!(" {active} "), row_style),
+            Span::styled(key_badge, key_style),
+            Span::styled(format!(" {id:<16} {name:<22}{custom_tag}{count_note}"), row_style),
+        ])));
     }
-    let title = title_with_pos("Select Provider (Enter · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(
+        "Select Provider (Enter · Ctrl+E key · Ctrl+N add · Ctrl+D del · Esc)",
+        total,
+        sel,
+        visible_rows,
+    );
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -2302,10 +2334,18 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     let (start, end) = list_window(total, sel, visible_rows);
     let mut cfg = JinConfig::default();
     cfg.model_context_cache = state.model_context_cache.clone();
-    let mut items = vec![ListItem::new(Span::styled(
-        format!(" Filter/Custom model: {}_", state.modal_query),
-        Style::default().fg(p.accent_alt),
-    ))];
+    let scope_lbl = match state.model_picker_provider.as_deref() {
+        Some(pid) => format!("Filter [{pid} · Tab=all]: {}_", state.modal_query),
+        None => format!("Filter/Custom model: {}_", state.modal_query),
+    };
+    let loading_lbl = match state.fetching_models_for.as_deref() {
+        Some(pid) => format!("  loading {pid}…"),
+        None => String::new(),
+    };
+    let mut items = vec![ListItem::new(Line::from(vec![
+        Span::styled(format!(" {scope_lbl}"), Style::default().fg(p.accent_alt)),
+        Span::styled(loading_lbl, Style::default().fg(p.thinking)),
+    ]))];
     for (offset, (id, _, m)) in list[start..end].iter().enumerate() {
         let is_active = *id == state.provider && *m == state.model;
         let info = cfg.resolve_model_context(id, m);
@@ -2337,7 +2377,12 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
             style,
         )));
     }
-    let title = title_with_pos("Select Model (★ active · Enter apply · Esc)", total, sel, visible_rows);
+    let title = title_with_pos(
+        "Select Model (★ active · Enter · Tab scope · Ctrl+R refresh · Esc)",
+        total,
+        sel,
+        visible_rows,
+    );
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -2406,24 +2451,120 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
 }
 
 fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
-    let popup = centered_rect(64, 34, area);
+    let popup = centered_rect(68, 40, area);
     frame.render_widget(Clear, popup);
     let masked = "*".repeat(state.login_buffer.chars().count());
-    let lines = vec![
-        Line::from(format!("  Provider: {}", state.login_provider)),
-        Line::from(""),
+    let mut lines = vec![
         Line::from(vec![
-            Span::styled("  API key: ", Style::default().fg(p.accent_alt)),
-            Span::styled(format!("{masked}_"), Style::default().fg(p.fg)),
+            Span::styled("  Provider: ", Style::default().fg(p.muted)),
+            Span::styled(
+                state.login_provider.clone(),
+                Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+            ),
         ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            "  Saved to ~/.jin/agent/config.toml (Enter save · Esc cancel)",
-            Style::default().fg(p.muted),
-        )),
     ];
+    if !state.provider_key_env_hint.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("  Env var : {}", state.provider_key_env_hint),
+            Style::default().fg(p.muted),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("  API key : ", Style::default().fg(p.accent_alt)),
+        Span::styled(format!("{masked}_"), Style::default().fg(p.fg)),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  Saves key & unlocks provider's live model catalog.",
+        Style::default().fg(p.muted),
+    )));
+    lines.push(Line::from(Span::styled(
+        "  Saved to ~/.jin/agent/config.toml (Enter save · Esc back)",
+        Style::default().fg(p.muted),
+    )));
     frame.render_widget(
-        Paragraph::new(lines).block(popup_block(" Login / API Key ".into(), p, bt)),
+        Paragraph::new(lines)
+            .block(popup_block(" Configure Provider API Key ".into(), p, bt))
+            .wrap(Wrap { trim: false }),
+        popup,
+    );
+}
+
+fn render_add_provider_modal(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    p: &ThemePalette,
+    bt: BorderType,
+) {
+    let popup = centered_rect(76, 80, area);
+    frame.render_widget(Clear, popup);
+    let f = &state.add_provider_form;
+    let masked_key = "*".repeat(f.api_key.chars().count());
+    let proto_val = format!("< {} >", f.protocol_label());
+
+    let fields: [(&str, String, &str); 6] = [
+        ("ID", f.id.clone(), "my-gateway"),
+        ("Name", f.display_name.clone(), "My Custom Provider"),
+        ("Protocol", proto_val, ""),
+        ("Base URL", f.base_url.clone(), "https://api.example.com/v1"),
+        ("Default model", f.default_model.clone(), "gpt-4o"),
+        ("API key", masked_key, "optional for local endpoints"),
+    ];
+
+    let mut lines = vec![Line::from(Span::styled(
+        "  Register any OpenAI-compatible, Anthropic, Gemini, or local endpoint.",
+        Style::default().fg(p.muted),
+    ))];
+    lines.push(Line::from(""));
+
+    for (idx, (label, val, placeholder)) in fields.iter().enumerate() {
+        let focused = f.active_field == idx;
+        let marker = if focused { "▸ " } else { "  " };
+        let label_style = if focused {
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.muted)
+        };
+        let display_val = if idx == 2 {
+            val.clone()
+        } else if val.is_empty() && !focused {
+            placeholder.to_string()
+        } else if focused {
+            format!("{val}_")
+        } else {
+            val.clone()
+        };
+        let val_style = if focused {
+            Style::default().fg(p.fg).add_modifier(Modifier::BOLD)
+        } else if val.is_empty() {
+            Style::default().fg(p.muted)
+        } else {
+            Style::default().fg(p.fg)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {marker}{label:<14}: "), label_style),
+            Span::styled(display_val, val_style),
+        ]));
+    }
+
+    if let Some(ref err) = f.error {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("  ! {err}"),
+            Style::default().fg(p.tool_err).add_modifier(Modifier::BOLD),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  Tab/↑↓ field · ←→ protocol · Enter save & load models · Esc back",
+        Style::default().fg(p.muted),
+    )));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(popup_block(" Add Custom Provider ".into(), p, bt))
+            .wrap(Wrap { trim: false }),
         popup,
     );
 }
@@ -2538,7 +2679,7 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
         " Subagents · Type steer instruction (Enter send · Esc cancel) ".to_string()
     } else {
         title_with_pos(
-            "Subagents (k stop · s steer · Enter detail · Esc)",
+            "Subagents (k stop · s steer · c config · Enter detail · Esc)",
             total,
             sel,
             popup.height.saturating_sub(2).max(1) as usize,
@@ -2627,6 +2768,283 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
             chunks[2],
         );
     }
+}
+
+fn render_agent_profiles_modal(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    p: &ThemePalette,
+    bt: BorderType,
+) {
+    let popup = centered_rect(84, 76, area);
+    frame.render_widget(Clear, popup);
+    let rows = state.agent_profile_rows();
+    let total = rows.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let title = title_with_pos(
+        "Agents & Subagents (n new · a subagent · Enter edit · u activate · d del · Esc)",
+        total,
+        sel,
+        popup.height.saturating_sub(6).max(1) as usize,
+    );
+    let block = popup_block(title, p, bt);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let preview_h = if total > 0 && inner.height >= 12 { 5 } else { 0 };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(preview_h)])
+        .split(inner);
+
+    let visible_rows = chunks[0].height.max(1) as usize;
+    let items: Vec<ListItem<'_>> = if rows.is_empty() {
+        vec![
+            ListItem::new(Span::styled(
+                "  No custom agents configured yet.",
+                Style::default().fg(p.muted),
+            )),
+            ListItem::new(Span::styled(
+                "  Press [n] to create an agent with its own prompt, then [a] to attach subagents.",
+                Style::default().fg(p.accent_alt),
+            )),
+        ]
+    } else {
+        let (start, end) = list_window(total, sel, visible_rows);
+        rows[start..end]
+            .iter()
+            .enumerate()
+            .map(|(offset, (_, label, desc, is_active))| {
+                let is_selected = start + offset == sel;
+                let star = if *is_active {
+                    if state.ascii_mode { "*" } else { "★" }
+                } else {
+                    " "
+                };
+                let style = if is_selected {
+                    Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+                } else if *is_active {
+                    Style::default().fg(p.tool_ok).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(p.fg)
+                };
+                let desc_style = if is_selected {
+                    style
+                } else {
+                    Style::default().fg(p.muted)
+                };
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!(" {star} {label} "), style),
+                    Span::styled(format!("— {desc}"), desc_style),
+                ]))
+            })
+            .collect()
+    };
+    frame.render_widget(List::new(items), chunks[0]);
+
+    if preview_h > 0 {
+        let (preview_title, prompt_text) = match rows.get(sel).map(|r| r.0) {
+            Some(crate::state::AgentProfileRowKind::Agent(ai)) => {
+                if let Some(a) = state.agent_profiles.get(ai) {
+                    (format!(" {} prompt preview ", a.id), a.system_prompt.clone())
+                } else {
+                    (" Prompt preview ".into(), String::new())
+                }
+            }
+            Some(crate::state::AgentProfileRowKind::Subagent(ai, si)) => {
+                if let Some(s) = state.agent_profiles.get(ai).and_then(|a| a.subagents.get(si)) {
+                    (format!(" {} subagent prompt preview ", s.id), s.system_prompt.clone())
+                } else {
+                    (" Prompt preview ".into(), String::new())
+                }
+            }
+            None => (" Prompt preview ".into(), String::new()),
+        };
+        let shown = if prompt_text.trim().is_empty() {
+            "  (empty prompt — press Enter to write or paste one)".to_string()
+        } else {
+            prompt_text
+        };
+        frame.render_widget(
+            Paragraph::new(shown)
+                .style(Style::default().fg(p.fg))
+                .wrap(Wrap { trim: false })
+                .block(
+                    Block::default()
+                        .title(Span::styled(preview_title, Style::default().fg(p.accent_alt)))
+                        .borders(Borders::TOP)
+                        .border_style(Style::default().fg(p.border)),
+                ),
+            chunks[1],
+        );
+    }
+}
+
+fn render_agent_editor_modal(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    p: &ThemePalette,
+    bt: BorderType,
+) {
+    let popup = centered_rect(86, 86, area);
+    frame.render_widget(Clear, popup);
+    let Some(ref ed) = state.agent_editor else {
+        frame.render_widget(
+            Paragraph::new("  No agent editor active.")
+                .block(popup_block(" Agent Editor ".into(), p, bt)),
+            popup,
+        );
+        return;
+    };
+
+    let heading = if ed.is_subagent {
+        let parent = ed.parent_agent_id.as_deref().unwrap_or("?");
+        if ed.editing_original_id.is_some() {
+            format!(" Edit Subagent (under '{parent}') ")
+        } else {
+            format!(" New Subagent (under '{parent}') ")
+        }
+    } else if ed.editing_original_id.is_some() {
+        " Edit Agent Profile ".to_string()
+    } else {
+        " New Agent Profile ".to_string()
+    };
+
+    let block = popup_block(heading, p, bt);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let field_rows: u16 = if ed.is_subagent { 4 } else { 6 };
+    let err_h: u16 = if ed.error.is_some() { 1 } else { 0 };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(field_rows),
+            Constraint::Min(5),
+            Constraint::Length(err_h),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let fields: Vec<(&str, &str, &str)> = if ed.is_subagent {
+        vec![
+            ("ID", &ed.id, "reviewer"),
+            ("Name", &ed.name, "Code Reviewer"),
+            ("Description", &ed.description, "When to delegate to this subagent"),
+            ("Tools", &ed.allowed_tools, "optional: read, grep, git_diff"),
+        ]
+    } else {
+        vec![
+            ("ID", &ed.id, "architect"),
+            ("Name", &ed.name, "Rust Architect"),
+            ("Description", &ed.description, "Role summary for this agent"),
+            ("Provider", &ed.provider, "optional override"),
+            ("Model", &ed.model, "optional override"),
+            ("Tools", &ed.allowed_tools, "optional: read, edit, bash"),
+        ]
+    };
+
+    let mut form_lines = Vec::with_capacity(fields.len());
+    for (idx, (label, val, placeholder)) in fields.iter().enumerate() {
+        let focused = ed.active_field == idx;
+        let marker = if focused { "▸ " } else { "  " };
+        let lstyle = if focused {
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.muted)
+        };
+        let (shown, vstyle) = if val.is_empty() && !focused {
+            (placeholder.to_string(), Style::default().fg(p.muted))
+        } else if focused {
+            (format!("{val}_"), Style::default().fg(p.fg).add_modifier(Modifier::BOLD))
+        } else {
+            (val.to_string(), Style::default().fg(p.fg))
+        };
+        form_lines.push(Line::from(vec![
+            Span::styled(format!(" {marker}{label:<12}: "), lstyle),
+            Span::styled(shown, vstyle),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(form_lines), chunks[0]);
+
+    let prompt_focused = ed.is_prompt_focused();
+    let prompt_border_color = if prompt_focused { p.border_focused } else { p.border };
+    let prompt_title = format!(
+        " Prompt ({} chars · write / paste / Ctrl+V clip / Ctrl+Y copy / Ctrl+X clear) ",
+        ed.prompt.as_str().chars().count()
+    );
+    let prompt_block = Block::default()
+        .title(Span::styled(
+            prompt_title,
+            Style::default().fg(if prompt_focused { p.accent } else { p.accent_alt }),
+        ))
+        .borders(Borders::ALL)
+        .border_type(bt)
+        .border_style(Style::default().fg(prompt_border_color));
+    let prompt_inner = prompt_block.inner(chunks[1]);
+    frame.render_widget(prompt_block, chunks[1]);
+
+    let inner_w = prompt_inner.width.max(1);
+    let inner_h = prompt_inner.height.max(1) as usize;
+    let layout = ed.prompt.wrap_layout("", inner_w);
+    let text_str = ed.prompt.as_str();
+    let total_rows = layout.rows.len();
+    let max_scroll = total_rows.saturating_sub(inner_h);
+    let scroll_y = if prompt_focused {
+        if layout.cursor_row < ed.prompt_scroll_y as usize {
+            layout.cursor_row
+        } else if layout.cursor_row >= ed.prompt_scroll_y as usize + inner_h {
+            layout.cursor_row.saturating_sub(inner_h.saturating_sub(1))
+        } else {
+            (ed.prompt_scroll_y as usize).min(max_scroll)
+        }
+    } else {
+        (ed.prompt_scroll_y as usize).min(max_scroll)
+    };
+
+    if ed.prompt.is_empty() && !prompt_focused {
+        frame.render_widget(
+            Paragraph::new("Write, copy, or paste the system prompt for this agent or subagent...")
+                .style(Style::default().fg(p.muted)),
+            prompt_inner,
+        );
+    } else {
+        let mut p_lines = Vec::with_capacity(inner_h);
+        for row in layout.rows.iter().skip(scroll_y).take(inner_h) {
+            let slice = &text_str[row.start_byte..row.end_byte];
+            p_lines.push(Line::from(Span::styled(slice, Style::default().fg(p.fg))));
+        }
+        frame.render_widget(Paragraph::new(p_lines), prompt_inner);
+    }
+
+    if prompt_focused && prompt_inner.width > 0 && prompt_inner.height > 0 {
+        let rel_row = layout.cursor_row.saturating_sub(scroll_y) as u16;
+        let cx = prompt_inner
+            .x
+            .saturating_add(layout.cursor_col.min(prompt_inner.width.saturating_sub(1)));
+        let cy = prompt_inner
+            .y
+            .saturating_add(rel_row.min(prompt_inner.height.saturating_sub(1)));
+        frame.set_cursor_position((cx, cy));
+    }
+
+    if err_h > 0 {
+        if let Some(ref err) = ed.error {
+            frame.render_widget(
+                Paragraph::new(format!(" ! {err}"))
+                    .style(Style::default().fg(p.tool_err).add_modifier(Modifier::BOLD)),
+                chunks[2],
+            );
+        }
+    }
+
+    frame.render_widget(
+        Paragraph::new(" Tab field · Enter newline (prompt) · Ctrl+S save · Ctrl+Y copy · Ctrl+V paste · Esc back ")
+            .style(Style::default().fg(p.muted)),
+        chunks[3],
+    );
 }
 
 fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
