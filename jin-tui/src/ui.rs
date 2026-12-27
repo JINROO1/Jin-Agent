@@ -902,6 +902,43 @@ fn render_sidebar(
     }
 }
 
+/// Computes a clamped sliding viewport `(start, end)` so `selected` is always
+/// visible within `visible_rows` items.
+pub fn list_window(total: usize, selected: usize, visible_rows: usize) -> (usize, usize) {
+    if total == 0 || visible_rows == 0 {
+        return (0, 0);
+    }
+    let sel = selected.min(total.saturating_sub(1));
+    let win = visible_rows.min(total);
+    let start = if sel >= win {
+        (sel + 1).saturating_sub(win)
+    } else {
+        0
+    }
+    .min(total.saturating_sub(win));
+    (start, start + win)
+}
+
+fn title_with_pos(base: &str, total: usize, selected: usize, visible_rows: usize) -> String {
+    if total == 0 {
+        return format!(" {base} ");
+    }
+    let sel = selected.min(total.saturating_sub(1)) + 1;
+    if total > visible_rows {
+        let (start, end) = list_window(total, selected, visible_rows);
+        let up = if start > 0 { "↑" } else { "" };
+        let dn = if end < total { "↓" } else { "" };
+        let arrows = if !up.is_empty() || !dn.is_empty() {
+            format!(" {up}{dn}")
+        } else {
+            String::new()
+        };
+        format!(" {base} [{sel}/{total}{arrows}] ")
+    } else {
+        format!(" {base} [{sel}/{total}] ")
+    }
+}
+
 fn render_suggestions(
     frame: &mut Frame,
     area: Rect,
@@ -910,12 +947,15 @@ fn render_suggestions(
     palette: &ThemePalette,
     border_type: BorderType,
 ) {
-    let items: Vec<ListItem<'_>> = suggestions
+    let visible_rows = area.height.saturating_sub(2).max(1) as usize;
+    let total = suggestions.len();
+    let sel = selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
+    let items: Vec<ListItem<'_>> = suggestions[start..end]
         .iter()
-        .take(6)
         .enumerate()
-        .map(|(i, (cmd, desc))| {
-            let is_sel = i == selected.min(suggestions.len().saturating_sub(1));
+        .map(|(offset, (cmd, desc))| {
+            let is_sel = start + offset == sel;
             let style = if is_sel {
                 Style::default()
                     .fg(palette.bg)
@@ -935,12 +975,10 @@ fn render_suggestions(
             ]))
         })
         .collect();
+    let title = title_with_pos("Commands (↑/↓ · Tab)", total, sel, visible_rows);
     let list = List::new(items).block(
         Block::default()
-            .title(Span::styled(
-                " Commands (↑/↓ · Tab) ",
-                Style::default().fg(palette.muted),
-            ))
+            .title(Span::styled(title, Style::default().fg(palette.muted)))
             .borders(Borders::ALL)
             .border_type(border_type)
             .border_style(Style::default().fg(palette.border))
@@ -1134,22 +1172,31 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
 fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(78, 66, area);
     frame.render_widget(Clear, popup);
+    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
+    let total = state.session_tree.len();
+    let sel = state.tree_selected.min(total.saturating_sub(1));
     let title = if let Some(ref name) = state.tree_renaming {
         format!(" Rename session: {name}_ (Enter save · Esc cancel) ")
     } else {
-        " Sessions (Enter=open · f=fork · r=rename · d=delete · Esc) ".to_string()
+        title_with_pos(
+            "Sessions (Enter=open · f=fork · r=rename · d=delete · Esc)",
+            total,
+            sel,
+            visible_rows,
+        )
     };
-    let items: Vec<ListItem<'_>> = if state.session_tree.is_empty() {
+    let items: Vec<ListItem<'_>> = if total == 0 {
         vec![ListItem::new(Span::styled(
             format!("  {}", tr(state.language, "no_sessions")),
             Style::default().fg(p.muted),
         ))]
     } else {
-        state
-            .session_tree
+        let (start, end) = list_window(total, sel, visible_rows);
+        state.session_tree[start..end]
             .iter()
             .enumerate()
-            .map(|(i, s)| {
+            .map(|(offset, s)| {
+                let i = start + offset;
                 let prefix = if s.parent_id.is_some() {
                     if state.ascii_mode { "  +- " } else { "  └─ " }
                 } else if state.ascii_mode {
@@ -1157,7 +1204,7 @@ fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
                 } else {
                     "● "
                 };
-                let style = if i == state.tree_selected {
+                let style = if i == sel {
                     Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(p.fg)
@@ -1176,20 +1223,25 @@ fn render_palette_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &The
     let popup = centered_rect(72, 66, area);
     frame.render_widget(Clear, popup);
     let filtered = state.filtered_palette();
+    let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
+    let total = filtered.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
     let mut items = vec![ListItem::new(Line::from(vec![
         Span::styled(" > ", Style::default().fg(p.accent).add_modifier(Modifier::BOLD)),
         Span::styled(format!("{}_", state.modal_query), Style::default().fg(p.fg)),
     ]))];
-    for (i, (cmd, desc)) in filtered.iter().take(14).enumerate() {
-        let style = if i == state.modal_selected.min(filtered.len().saturating_sub(1)) {
+    for (offset, (cmd, desc)) in filtered[start..end].iter().enumerate() {
+        let style = if start + offset == sel {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(p.fg)
         };
         items.push(ListItem::new(Span::styled(format!("  {cmd:<14} {desc}"), style)));
     }
+    let title = title_with_pos("Command Palette (Enter · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Command Palette (Enter · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1198,20 +1250,25 @@ fn render_reverse_search_modal(frame: &mut Frame, area: Rect, state: &AppState, 
     let popup = centered_rect(72, 60, area);
     frame.render_widget(Clear, popup);
     let hits = state.filtered_reverse_history();
+    let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
+    let total = hits.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
     let mut items = vec![ListItem::new(Line::from(vec![
         Span::styled(" (reverse-i-search): ", Style::default().fg(p.accent_alt)),
         Span::styled(format!("{}_", state.modal_query), Style::default().fg(p.fg)),
     ]))];
-    for (i, h) in hits.iter().take(12).enumerate() {
-        let style = if i == state.modal_selected.min(hits.len().saturating_sub(1)) {
+    for (offset, h) in hits[start..end].iter().enumerate() {
+        let style = if start + offset == sel {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(p.fg)
         };
         items.push(ListItem::new(Span::styled(format!("  {h}"), style)));
     }
+    let title = title_with_pos("History Search (Ctrl+R · Enter · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" History Search (Ctrl+R · Enter · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1219,20 +1276,26 @@ fn render_reverse_search_modal(frame: &mut Frame, area: Rect, state: &AppState, 
 fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(74, 70, area);
     frame.render_widget(Clear, popup);
+    let q = state.modal_query.to_ascii_lowercase();
     let list: Vec<_> = state
         .available_providers
         .iter()
         .filter(|(id, name, _)| {
-            let q = &state.modal_query;
-            q.is_empty() || id.to_ascii_lowercase().contains(&q.to_ascii_lowercase()) || name.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
+            q.is_empty()
+                || id.to_ascii_lowercase().contains(&q)
+                || name.to_ascii_lowercase().contains(&q)
         })
         .collect();
+    let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
+    let total = list.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
     let mut items = vec![ListItem::new(Span::styled(
         format!(" Filter: {}_", state.modal_query),
         Style::default().fg(p.accent_alt),
     ))];
-    for (i, (id, name, model)) in list.iter().take(16).enumerate() {
-        let style = if i == state.modal_selected.min(list.len().saturating_sub(1)) {
+    for (offset, (id, name, model)) in list[start..end].iter().enumerate() {
+        let style = if start + offset == sel {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(p.fg)
@@ -1243,8 +1306,9 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
             style,
         )));
     }
+    let title = title_with_pos("Select Provider (Enter · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Select Provider (Enter · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1258,12 +1322,16 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         .iter()
         .filter(|(id, _, m)| q.is_empty() || id.to_ascii_lowercase().contains(&q) || m.to_ascii_lowercase().contains(&q))
         .collect();
+    let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
+    let total = list.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
     let mut items = vec![ListItem::new(Span::styled(
         format!(" Filter/Custom model: {}_", state.modal_query),
         Style::default().fg(p.accent_alt),
     ))];
-    for (i, (id, _, m)) in list.iter().take(15).enumerate() {
-        let style = if i == state.modal_selected.min(list.len().saturating_sub(1)) {
+    for (offset, (id, _, m)) in list[start..end].iter().enumerate() {
+        let style = if start + offset == sel {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(p.fg)
@@ -1273,8 +1341,9 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
             style,
         )));
     }
+    let title = title_with_pos("Select Model (Enter apply · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Select Model (Enter apply · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1328,18 +1397,21 @@ fn render_diff_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
 fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(76, 60, area);
     frame.render_widget(Clear, popup);
-    let items: Vec<ListItem<'_>> = if state.subagent_records.is_empty() {
+    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
+    let total = state.subagent_records.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let items: Vec<ListItem<'_>> = if total == 0 {
         vec![ListItem::new(Span::styled(
             format!("  {}", tr(state.language, "none_active")),
             Style::default().fg(p.muted),
         ))]
     } else {
-        state
-            .subagent_records
+        let (start, end) = list_window(total, sel, visible_rows);
+        state.subagent_records[start..end]
             .iter()
             .enumerate()
-            .map(|(i, s)| {
-                let style = if i == state.modal_selected {
+            .map(|(offset, s)| {
+                let style = if start + offset == sel {
                     Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(p.fg)
@@ -1351,8 +1423,9 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
             })
             .collect()
     };
+    let title = title_with_pos("Subagents (k stop · s steer · Esc close)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Subagents (k stop · s steer · Esc close) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1360,6 +1433,7 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
 fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(78, 70, area);
     frame.render_widget(Clear, popup);
+    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
     let tabs = ["Tools", "Extensions", "MCP"];
     let header: String = tabs
         .iter()
@@ -1368,11 +1442,14 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
         .collect::<Vec<_>>()
         .join(" ");
     let mut items = Vec::new();
-    match state.tools_ext_tab {
+    let (total, sel) = match state.tools_ext_tab {
         0 => {
-            for (i, (name, desc, active)) in state.tool_rows.iter().enumerate() {
+            let total = state.tool_rows.len();
+            let sel = state.modal_selected.min(total.saturating_sub(1));
+            let (start, end) = list_window(total, sel, visible_rows);
+            for (offset, (name, desc, active)) in state.tool_rows[start..end].iter().enumerate() {
                 let mark = if *active { "[ON]" } else { "[  ]" };
-                let style = if i == state.modal_selected {
+                let style = if start + offset == sel {
                     Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(if *active { p.fg } else { p.muted })
@@ -1382,38 +1459,56 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
                     style,
                 )));
             }
+            (total, sel)
         }
         1 => {
-            if state.extension_rows.is_empty() {
+            let total = state.extension_rows.len();
+            let sel = state.modal_selected.min(total.saturating_sub(1));
+            if total == 0 {
                 items.push(ListItem::new(Span::styled("  No extensions discovered.", Style::default().fg(p.muted))));
+            } else {
+                let (start, end) = list_window(total, sel, visible_rows);
+                for (offset, e) in state.extension_rows[start..end].iter().enumerate() {
+                    let style = if start + offset == sel {
+                        Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(p.fg)
+                    };
+                    items.push(ListItem::new(Span::styled(
+                        format!("  {:<24} [{}]", e.name, e.state),
+                        style,
+                    )));
+                }
             }
-            for (i, e) in state.extension_rows.iter().enumerate() {
-                let style = if i == state.modal_selected {
-                    Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(p.fg)
-                };
-                items.push(ListItem::new(Span::styled(
-                    format!("  {:<24} [{}]", e.name, e.state),
-                    style,
-                )));
-            }
+            (total, sel)
         }
         _ => {
-            if state.mcp_rows.is_empty() {
+            let total = state.mcp_rows.len();
+            let sel = state.modal_selected.min(total.saturating_sub(1));
+            if total == 0 {
                 items.push(ListItem::new(Span::styled("  No MCP servers in ~/.jin/agent/mcp.json.", Style::default().fg(p.muted))));
+            } else {
+                let (start, end) = list_window(total, sel, visible_rows);
+                for (offset, s) in state.mcp_rows[start..end].iter().enumerate() {
+                    let style = if start + offset == sel {
+                        Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(p.fg)
+                    };
+                    items.push(ListItem::new(Span::styled(format!("  • {s}"), style)));
+                }
             }
-            for s in &state.mcp_rows {
-                items.push(ListItem::new(Span::styled(format!("  • {s}"), Style::default().fg(p.fg))));
-            }
+            (total, sel)
         }
-    }
+    };
+    let title = title_with_pos(
+        &format!("{header} (Tab=switch · Enter=toggle/trust · k=kill · Esc)"),
+        total,
+        sel,
+        visible_rows,
+    );
     frame.render_widget(
-        List::new(items).block(popup_block(
-            format!(" {header} (Tab=switch · Enter=toggle/trust · k=kill · Esc) "),
-            p,
-            bt,
-        )),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1421,12 +1516,15 @@ fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
 fn render_templates_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(72, 60, area);
     frame.render_widget(Clear, popup);
-    let items: Vec<ListItem<'_>> = state
-        .templates
+    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
+    let total = state.templates.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
+    let items: Vec<ListItem<'_>> = state.templates[start..end]
         .iter()
         .enumerate()
-        .map(|(i, t)| {
-            let style = if i == state.modal_selected {
+        .map(|(offset, t)| {
+            let style = if start + offset == sel {
                 Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(p.fg)
@@ -1437,8 +1535,9 @@ fn render_templates_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
             ))
         })
         .collect();
+    let title = title_with_pos("Prompt Templates (Enter insert · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Prompt Templates (Enter insert · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1446,18 +1545,21 @@ fn render_templates_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &T
 fn render_copy_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(68, 55, area);
     frame.render_widget(Clear, popup);
-    let items: Vec<ListItem<'_>> = if state.copy_entries.is_empty() {
+    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
+    let total = state.copy_entries.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let items: Vec<ListItem<'_>> = if total == 0 {
         vec![ListItem::new(Span::styled(
             format!("  {}", tr(state.language, "no_code_blocks")),
             Style::default().fg(p.muted),
         ))]
     } else {
-        state
-            .copy_entries
+        let (start, end) = list_window(total, sel, visible_rows);
+        state.copy_entries[start..end]
             .iter()
             .enumerate()
-            .map(|(i, c)| {
-                let style = if i == state.modal_selected {
+            .map(|(offset, c)| {
+                let style = if start + offset == sel {
                     Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(p.fg)
@@ -1466,8 +1568,9 @@ fn render_copy_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
             })
             .collect()
     };
+    let title = title_with_pos("Copy via OSC 52 (Enter copy · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Copy via OSC 52 (Enter copy · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1499,16 +1602,21 @@ fn render_pins_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
     let popup = centered_rect(70, 56, area);
     frame.render_widget(Clear, popup);
     let pins = state.pinned_entries();
-    let items: Vec<ListItem<'_>> = if pins.is_empty() {
+    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
+    let total = pins.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let items: Vec<ListItem<'_>> = if total == 0 {
         vec![ListItem::new(Span::styled(
             format!("  {}", tr(state.language, "no_pins")),
             Style::default().fg(p.muted),
         ))]
     } else {
-        pins.iter()
+        let (start, end) = list_window(total, sel, visible_rows);
+        pins[start..end]
+            .iter()
             .enumerate()
-            .map(|(i, (_, text))| {
-                let style = if i == state.modal_selected {
+            .map(|(offset, (_, text))| {
+                let style = if start + offset == sel {
                     Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(p.fg)
@@ -1517,8 +1625,9 @@ fn render_pins_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
             })
             .collect()
     };
+    let title = title_with_pos("Pinned Messages (Enter jump · Esc)", total, sel, visible_rows);
     frame.render_widget(
-        List::new(items).block(popup_block(" Pinned Messages (Enter jump · Esc) ".into(), p, bt)),
+        List::new(items).block(popup_block(title, p, bt)),
         popup,
     );
 }
@@ -1536,7 +1645,10 @@ fn render_ask_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePa
         )),
         Line::from(""),
     ];
-    for (i, c) in ask.choices.iter().enumerate() {
+    let visible_choices = popup.height.saturating_sub(6).max(1) as usize;
+    let (start, end) = list_window(ask.choices.len(), ask.selected, visible_choices);
+    for (offset, c) in ask.choices[start..end].iter().enumerate() {
+        let i = start + offset;
         let style = if i == ask.selected {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
@@ -1552,10 +1664,11 @@ fn render_ask_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePa
         "  Enter submit · Esc cancel",
         Style::default().fg(p.muted),
     )));
+    let title = title_with_pos("Agent Question (ask)", ask.choices.len(), ask.selected, visible_choices);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(popup_block(" Agent Question (ask) ".into(), p, bt)),
+            .block(popup_block(title, p, bt)),
         popup,
     );
 }

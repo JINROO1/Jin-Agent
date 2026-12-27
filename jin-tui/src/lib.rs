@@ -25,8 +25,8 @@ pub use state::{
 };
 pub use themes::{TerminalCaps, ThemeKind, ThemePalette};
 pub use ui::{
-    compute_touch_regions, compute_transcript_max_scroll, draw, COMPACT_WIDTH_BREAKPOINT,
-    SIDEBAR_BREAKPOINT,
+    compute_touch_regions, compute_transcript_max_scroll, draw, list_window,
+    COMPACT_WIDTH_BREAKPOINT, SIDEBAR_BREAKPOINT,
 };
 
 #[cfg(test)]
@@ -319,5 +319,37 @@ mod tests {
         update(&mut state, AppEvent::JumpLatest);
         assert_eq!(state.scroll_from_bottom, 0);
         assert_eq!(state.unseen_while_scrolled, 0);
+    }
+
+    #[test]
+    fn modal_lists_scroll_and_follow_cursor() {
+        assert_eq!(list_window(0, 0, 5), (0, 0));
+        assert_eq!(list_window(3, 2, 5), (0, 3));
+        assert_eq!(list_window(44, 0, 10), (0, 10));
+        assert_eq!(list_window(44, 9, 10), (0, 10));
+        assert_eq!(list_window(44, 10, 10), (1, 11));
+        assert_eq!(list_window(44, 43, 10), (34, 44));
+
+        let mut state = sample_state();
+        state.available_providers = (0..44)
+            .map(|i| (format!("prov-{i:02}"), format!("Provider {i:02}"), format!("model-{i:02}")))
+            .collect();
+        state.modal = ActiveModal::ProviderPicker;
+        state.modal_selected = 40;
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("backend");
+        term.draw(|f| draw(f, &state)).expect("draw providers");
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Filter:"));
+        assert!(text.contains("prov-40"));
+        assert!(text.contains("41/44"));
+
+        state.modal = ActiveModal::None;
+        state.input.set("/");
+        state.suggestion_idx = 15;
+        let suggestions = state.slash_suggestions();
+        let expected_cmd = suggestions[15].0.clone();
+        term.draw(|f| draw(f, &state)).expect("draw suggestions");
+        let stext: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(stext.contains(&expected_cmd));
     }
 }

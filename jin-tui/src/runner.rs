@@ -434,22 +434,138 @@ pub async fn run_tui_with_options(
 
 async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx) {
     match m.kind {
-        MouseEventKind::ScrollUp => {
-            if state.modal == ActiveModal::Diff {
+        MouseEventKind::ScrollUp => match state.modal {
+            ActiveModal::Diff => {
                 state.diff_scroll = state.diff_scroll.saturating_sub(3);
                 state.dirty = true;
-            } else {
-                update(state, AppEvent::Scroll(4));
             }
-        }
-        MouseEventKind::ScrollDown => {
-            if state.modal == ActiveModal::Diff {
+            ActiveModal::Tree => {
+                state.tree_selected = state.tree_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            ActiveModal::Ask => {
+                if let Some(ref mut a) = state.ask_state {
+                    a.selected = a.selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+            }
+            ActiveModal::CommandPalette
+            | ActiveModal::ReverseSearch
+            | ActiveModal::ProviderPicker
+            | ActiveModal::ModelPicker
+            | ActiveModal::ToolsExt
+            | ActiveModal::Templates
+            | ActiveModal::CopyPicker
+            | ActiveModal::Agents
+            | ActiveModal::Pins => {
+                state.modal_selected = state.modal_selected.saturating_sub(1);
+                state.dirty = true;
+            }
+            _ => update(state, AppEvent::Scroll(4)),
+        },
+        MouseEventKind::ScrollDown => match state.modal {
+            ActiveModal::Diff => {
                 state.diff_scroll = state.diff_scroll.saturating_add(3);
                 state.dirty = true;
-            } else {
-                update(state, AppEvent::Scroll(-4));
             }
-        }
+            ActiveModal::Tree => {
+                if state.tree_selected + 1 < state.session_tree.len() {
+                    state.tree_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::Ask => {
+                if let Some(ref mut a) = state.ask_state {
+                    if a.selected + 1 < a.choices.len() {
+                        a.selected += 1;
+                    }
+                    state.dirty = true;
+                }
+            }
+            ActiveModal::CommandPalette => {
+                let len = state.filtered_palette().len();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::ReverseSearch => {
+                let len = state.filtered_reverse_history().len();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::ProviderPicker => {
+                let q = state.modal_query.to_ascii_lowercase();
+                let len = state
+                    .available_providers
+                    .iter()
+                    .filter(|(id, name, _)| {
+                        q.is_empty()
+                            || id.to_ascii_lowercase().contains(&q)
+                            || name.to_ascii_lowercase().contains(&q)
+                    })
+                    .count();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::ModelPicker => {
+                let q = state.modal_query.to_ascii_lowercase();
+                let len = state
+                    .available_providers
+                    .iter()
+                    .filter(|(id, _, m)| {
+                        q.is_empty()
+                            || id.to_ascii_lowercase().contains(&q)
+                            || m.to_ascii_lowercase().contains(&q)
+                    })
+                    .count();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::ToolsExt => {
+                let len = match state.tools_ext_tab {
+                    0 => state.tool_rows.len(),
+                    1 => state.extension_rows.len(),
+                    _ => state.mcp_rows.len(),
+                };
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::Templates => {
+                if state.modal_selected + 1 < state.templates.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::CopyPicker => {
+                if state.modal_selected + 1 < state.copy_entries.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::Agents => {
+                if state.modal_selected + 1 < state.subagent_records.len() {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::Pins => {
+                let len = state.pinned_entries().len();
+                if state.modal_selected + 1 < len {
+                    state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            _ => update(state, AppEvent::Scroll(-4)),
+        },
         MouseEventKind::Down(_) => {
             let hit = state
                 .touch_regions
@@ -698,7 +814,7 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
         }
         KeyCode::Down => {
             if !suggestions.is_empty() {
-                let max = suggestions.len().min(6).saturating_sub(1);
+                let max = suggestions.len().saturating_sub(1);
                 if state.suggestion_idx < max {
                     state.suggestion_idx += 1;
                 }
@@ -857,6 +973,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                     state.dirty = true;
                 }
+                KeyCode::PageUp => {
+                    state.tree_selected = state.tree_selected.saturating_sub(8);
+                    state.dirty = true;
+                }
+                KeyCode::PageDown => {
+                    if !state.session_tree.is_empty() {
+                        state.tree_selected = (state.tree_selected + 8).min(state.session_tree.len() - 1);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Home => {
+                    state.tree_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::End => {
+                    if !state.session_tree.is_empty() {
+                        state.tree_selected = state.session_tree.len() - 1;
+                    }
+                    state.dirty = true;
+                }
                 KeyCode::Enter => {
                     if let (Some(entry), Some(mgr)) =
                         (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
@@ -935,6 +1071,28 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 }
                 state.dirty = true;
             }
+            KeyCode::PageUp => {
+                state.modal_selected = state.modal_selected.saturating_sub(8);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                let len = state.filtered_palette().len();
+                if len > 0 {
+                    state.modal_selected = (state.modal_selected + 8).min(len - 1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Home => {
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::End => {
+                let len = state.filtered_palette().len();
+                if len > 0 {
+                    state.modal_selected = len - 1;
+                }
+                state.dirty = true;
+            }
             KeyCode::Backspace => {
                 state.modal_query.pop();
                 state.modal_selected = 0;
@@ -967,6 +1125,28 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 let len = state.filtered_reverse_history().len();
                 if state.modal_selected + 1 < len {
                     state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::PageUp => {
+                state.modal_selected = state.modal_selected.saturating_sub(8);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                let len = state.filtered_reverse_history().len();
+                if len > 0 {
+                    state.modal_selected = (state.modal_selected + 8).min(len - 1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Home => {
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::End => {
+                let len = state.filtered_reverse_history().len();
+                if len > 0 {
+                    state.modal_selected = len - 1;
                 }
                 state.dirty = true;
             }
@@ -1017,6 +1197,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                     state.dirty = true;
                 }
+                KeyCode::PageUp => {
+                    state.modal_selected = state.modal_selected.saturating_sub(8);
+                    state.dirty = true;
+                }
+                KeyCode::PageDown => {
+                    if !list.is_empty() {
+                        state.modal_selected = (state.modal_selected + 8).min(list.len() - 1);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Home => {
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::End => {
+                    if !list.is_empty() {
+                        state.modal_selected = list.len() - 1;
+                    }
+                    state.dirty = true;
+                }
                 KeyCode::Backspace => {
                     state.modal_query.pop();
                     state.modal_selected = 0;
@@ -1060,6 +1260,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 KeyCode::Down => {
                     if state.modal_selected + 1 < list.len() {
                         state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::PageUp => {
+                    state.modal_selected = state.modal_selected.saturating_sub(8);
+                    state.dirty = true;
+                }
+                KeyCode::PageDown => {
+                    if !list.is_empty() {
+                        state.modal_selected = (state.modal_selected + 8).min(list.len() - 1);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Home => {
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::End => {
+                    if !list.is_empty() {
+                        state.modal_selected = list.len() - 1;
                     }
                     state.dirty = true;
                 }
@@ -1143,6 +1363,36 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 }
                 state.dirty = true;
             }
+            KeyCode::PageUp => {
+                state.modal_selected = state.modal_selected.saturating_sub(8);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                let len = match state.tools_ext_tab {
+                    0 => state.tool_rows.len(),
+                    1 => state.extension_rows.len(),
+                    _ => state.mcp_rows.len(),
+                };
+                if len > 0 {
+                    state.modal_selected = (state.modal_selected + 8).min(len - 1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Home => {
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::End => {
+                let len = match state.tools_ext_tab {
+                    0 => state.tool_rows.len(),
+                    1 => state.extension_rows.len(),
+                    _ => state.mcp_rows.len(),
+                };
+                if len > 0 {
+                    state.modal_selected = len - 1;
+                }
+                state.dirty = true;
+            }
             KeyCode::Enter => {
                 if state.tools_ext_tab == 0 {
                     if let Some((name, _, active)) = state.tool_rows.get(state.modal_selected).cloned() {
@@ -1206,6 +1456,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 }
                 state.dirty = true;
             }
+            KeyCode::PageUp => {
+                state.modal_selected = state.modal_selected.saturating_sub(8);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                if !state.templates.is_empty() {
+                    state.modal_selected = (state.modal_selected + 8).min(state.templates.len() - 1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Home => {
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::End => {
+                if !state.templates.is_empty() {
+                    state.modal_selected = state.templates.len() - 1;
+                }
+                state.dirty = true;
+            }
             KeyCode::Enter => {
                 if let Some(t) = state.templates.get(state.modal_selected) {
                     state.input.set(t.body.clone());
@@ -1228,6 +1498,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             KeyCode::Down => {
                 if state.modal_selected + 1 < state.copy_entries.len() {
                     state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::PageUp => {
+                state.modal_selected = state.modal_selected.saturating_sub(8);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                if !state.copy_entries.is_empty() {
+                    state.modal_selected = (state.modal_selected + 8).min(state.copy_entries.len() - 1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Home => {
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::End => {
+                if !state.copy_entries.is_empty() {
+                    state.modal_selected = state.copy_entries.len() - 1;
                 }
                 state.dirty = true;
             }
@@ -1255,6 +1545,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             KeyCode::Down => {
                 if state.modal_selected + 1 < state.subagent_records.len() {
                     state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            KeyCode::PageUp => {
+                state.modal_selected = state.modal_selected.saturating_sub(8);
+                state.dirty = true;
+            }
+            KeyCode::PageDown => {
+                if !state.subagent_records.is_empty() {
+                    state.modal_selected = (state.modal_selected + 8).min(state.subagent_records.len() - 1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Home => {
+                state.modal_selected = 0;
+                state.dirty = true;
+            }
+            KeyCode::End => {
+                if !state.subagent_records.is_empty() {
+                    state.modal_selected = state.subagent_records.len() - 1;
                 }
                 state.dirty = true;
             }
@@ -1314,6 +1624,26 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 KeyCode::Down => {
                     if state.modal_selected + 1 < pins.len() {
                         state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::PageUp => {
+                    state.modal_selected = state.modal_selected.saturating_sub(8);
+                    state.dirty = true;
+                }
+                KeyCode::PageDown => {
+                    if !pins.is_empty() {
+                        state.modal_selected = (state.modal_selected + 8).min(pins.len() - 1);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Home => {
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::End => {
+                    if !pins.is_empty() {
+                        state.modal_selected = pins.len() - 1;
                     }
                     state.dirty = true;
                 }

@@ -572,14 +572,12 @@ impl AppState {
                     .available_providers
                     .iter()
                     .filter(|(id, name, _)| fuzzy_match(id, &arg) || fuzzy_match(name, &arg))
-                    .take(6)
                     .map(|(id, name, _)| (format!("/provider {id}"), name.clone()))
                     .collect(),
                 "/model" => self
                     .available_providers
                     .iter()
                     .filter(|(_, _, m)| fuzzy_match(m, &arg))
-                    .take(6)
                     .map(|(id, _, m)| (format!("/model {m}"), id.clone()))
                     .collect(),
                 _ => Vec::new(),
