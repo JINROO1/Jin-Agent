@@ -187,7 +187,8 @@ pub fn save_relay_state(state: &RelayState) -> Result<(), String> {
 pub fn resolve_relay_state() -> RelayState {
     let mut s = load_relay_state();
     if s.relays.is_empty() && !s.url.is_empty() {
-        ensure_relay(&mut s, &s.url.clone(), Some("previous"), None);
+        let prev_url = s.url.clone();
+        ensure_relay(&mut s, &prev_url, Some("previous"), None);
     }
     s
 }
@@ -455,21 +456,11 @@ pub async fn relay_fetch(
         match builder.send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                if status == 401 && relay.auth.is_some() {
-                    let body_txt = resp.text().await.unwrap_or_default();
-                    let worker_unauth = serde_json::from_str::<Value>(&body_txt)
-                        .ok()
-                        .and_then(|v| v.get("error").and_then(Value::as_str).map(|s| s == "unauthorized"))
-                        .unwrap_or(false);
-                    if worker_unauth {
-                        if let Ok(mut h) = relay_health().lock() {
-                            h.mark_failure_at(&relay.url, Some(401), now_ms());
-                        }
-                        continue;
-                    }
-                    // Otherwise re-try direct if needed or treat non-worker 401 as error
-                }
-                if status == 429 || status == 403 || status >= 500 {
+                if (status == 401 && relay.auth.is_some())
+                    || status == 429
+                    || status == 403
+                    || status >= 500
+                {
                     if let Ok(mut h) = relay_health().lock() {
                         h.mark_failure_at(&relay.url, Some(status), now_ms());
                     }
