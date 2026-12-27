@@ -340,6 +340,8 @@ impl Agent {
     pub fn tools(&self) -> Arc<ToolRegistry> { Arc::clone(&self.tool_registry) }
     /// Provider registry handle.
     pub fn providers(&self) -> Arc<ProviderRegistry> { Arc::clone(&self.provider_registry) }
+    /// Replaces the provider registry at runtime (e.g. after `/bansos install` or `/login`).
+    pub fn set_provider_registry(&mut self, registry: Arc<ProviderRegistry>) { self.provider_registry = registry; }
     /// Installs or replaces the interactive [`AskHandler`] at runtime.
     pub fn set_ask_handler(&mut self, handler: Option<Arc<dyn AskHandler>>) { self.ask_handler = handler; }
     /// Persists the current session immediately when a [`SessionManager`] is attached.

@@ -457,7 +457,8 @@ pub fn load_extension_rows() -> Vec<ExtRow> {
         .ok()
         .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
         .and_then(|v| {
-            v.get("entries")
+            v.get("states")
+                .or_else(|| v.get("entries"))
                 .or(Some(&v))
                 .and_then(|t| t.as_table())
                 .map(|tbl| {
@@ -514,14 +515,11 @@ pub fn set_extension_trust_state(name: &str, state: &str) -> Result<(), String> 
         .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
         .and_then(|v| v.as_table().cloned())
         .unwrap_or_default();
-    let entries_val = table
-        .entry("entries")
+    let states_val = table
+        .entry("states")
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-    if let Some(entries) = entries_val.as_table_mut() {
-        let mut rec = toml::map::Map::new();
-        rec.insert("state".into(), toml::Value::String(state.into()));
-        rec.insert("reason".into(), toml::Value::String("updated via TUI /ext".into()));
-        entries.insert(name.into(), toml::Value::Table(rec));
+    if let Some(states) = states_val.as_table_mut() {
+        states.insert(name.into(), toml::Value::String(state.into()));
     }
     if let Some(parent) = trust_path.parent() {
         let _ = std::fs::create_dir_all(parent);

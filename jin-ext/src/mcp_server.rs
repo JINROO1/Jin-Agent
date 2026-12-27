@@ -45,6 +45,9 @@ pub fn install_extension_source(source: &str, extensions_dir: &Path) -> Result<P
     if trimmed.is_empty() {
         return Err("extension source cannot be empty".into());
     }
+    if let Some(dest) = crate::bansos::install_builtin_extension(trimmed, extensions_dir)? {
+        return Ok(dest);
+    }
     let src_path = Path::new(trimmed);
     if src_path.exists() {
         let name = src_path

@@ -124,6 +124,13 @@ pub fn register_trusted_extensions(manager: Arc<RwLock<ExtensionManager>>, regis
     let mut registered = Vec::with_capacity(tools.len());
     for (ext_name, spec) in tools {
         let name = spec.name.clone();
+        if ext_name == jin_core::bansos::BANSOS_EXTENSION_NAME
+            && spec.command.is_none()
+            && crate::bansos::register_native_bansos_tool(&name, Arc::clone(&manager), registry)
+        {
+            registered.push(name);
+            continue;
+        }
         registry.register(Arc::new(ExtensionToolAdapter::new(ext_name, spec, Arc::clone(&manager))));
         registered.push(name);
     }

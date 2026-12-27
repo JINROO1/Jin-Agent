@@ -28,7 +28,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use jin_core::{
-    Agent, AgentEvent, AskHandler, CoreError, JinConfig, SessionManager, ThinkingLevel, ToolContext,
+    Agent, AgentEvent, AskHandler, CoreError, JinConfig, ProviderRegistry, SessionManager,
+    ThinkingLevel, ToolContext,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -198,16 +199,24 @@ impl RuntimeCtx {
     }
 
     fn refresh_catalogs(&mut self, state: &mut AppState) {
-        state.available_providers = self
+        let mut providers: Vec<(String, String, String)> = self
             .cfg
             .all_providers()
             .into_iter()
             .map(|p| (p.id, p.display_name, p.default_model))
             .collect();
+        if !providers.iter().any(|(id, _, _)| id == "bansos")
+            && jin_core::bansos::is_extension_installed()
+        {
+            let p = jin_core::bansos::default_bansos_provider_preset();
+            providers.push((p.id, p.display_name, p.default_model));
+        }
+        state.available_providers = providers;
         state.extension_rows = load_extension_rows();
         state.mcp_rows = load_mcp_summaries();
         state.templates = load_templates(&JinConfig::default_home_dir().join("templates.toml"));
         state.has_api_key = provider_has_api_key(&state.provider, &self.cfg);
+        state.refresh_bansos_indicator();
     }
 
     async fn refresh_tool_rows(&self, state: &mut AppState) {
@@ -326,6 +335,16 @@ pub async fn run_tui_with_options(
     ctx.refresh_catalogs(&mut state);
     ctx.refresh_tool_rows(&mut state).await;
     ctx.refresh_git(&mut state, false);
+    if state.provider == "bansos" || jin_core::bansos::is_extension_installed() {
+        let is_active_bansos = state.provider == "bansos";
+        tokio::spawn(async move {
+            jin_core::bansos::refresh_opencode_ua().await;
+            let _ = jin_core::bansos::ensure_alive_catalog().await;
+            if is_active_bansos {
+                let _ = jin_core::bansos::shared_proxy().await;
+            }
+        });
+    }
     let mut subagent_rx = options.subagent_rx;
 
     std::thread::spawn(move || loop {
@@ -377,6 +396,7 @@ pub async fn run_tui_with_options(
                     ctx.cancel_tx = None;
                     ctx.sync_session_from_agent(&mut state).await;
                     ctx.refresh_git(&mut state, false);
+                    state.refresh_bansos_indicator();
                     if !state.is_busy {
                         if let Some(next_prompt) = state.prompt_queue.pop_front() {
                             ctx.start_prompt(&mut state, next_prompt);
@@ -497,32 +517,14 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                 state.dirty = true;
             }
             ActiveModal::ProviderPicker => {
-                let q = state.modal_query.to_ascii_lowercase();
-                let len = state
-                    .available_providers
-                    .iter()
-                    .filter(|(id, name, _)| {
-                        q.is_empty()
-                            || id.to_ascii_lowercase().contains(&q)
-                            || name.to_ascii_lowercase().contains(&q)
-                    })
-                    .count();
+                let len = state.filtered_providers().len();
                 if state.modal_selected + 1 < len {
                     state.modal_selected += 1;
                 }
                 state.dirty = true;
             }
             ActiveModal::ModelPicker => {
-                let q = state.modal_query.to_ascii_lowercase();
-                let len = state
-                    .available_providers
-                    .iter()
-                    .filter(|(id, _, m)| {
-                        q.is_empty()
-                            || id.to_ascii_lowercase().contains(&q)
-                            || m.to_ascii_lowercase().contains(&q)
-                    })
-                    .count();
+                let len = state.filtered_models().len();
                 if state.modal_selected + 1 < len {
                     state.modal_selected += 1;
                 }
@@ -860,7 +862,8 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
                 state.dirty = true;
                 return;
             }
-            if state.history.last().map(String::as_str) != Some(trimmed) {
+            let skip_history = trimmed.starts_with("/bansos deploy");
+            if !skip_history && state.history.last().map(String::as_str) != Some(trimmed) {
                 state.history.push(trimmed.to_string());
                 save_history(&ctx.history_path, &state.history);
             }
@@ -1171,17 +1174,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             _ => {}
         },
         ActiveModal::ProviderPicker => {
-            let q = state.modal_query.to_ascii_lowercase();
-            let list: Vec<_> = state
-                .available_providers
-                .iter()
-                .filter(|(id, name, _)| {
-                    q.is_empty()
-                        || id.to_ascii_lowercase().contains(&q)
-                        || name.to_ascii_lowercase().contains(&q)
-                })
-                .cloned()
-                .collect();
+            let list = state.filtered_providers();
             match key.code {
                 KeyCode::Esc => {
                     state.modal = ActiveModal::None;
@@ -1237,17 +1230,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             }
         }
         ActiveModal::ModelPicker => {
-            let q = state.modal_query.to_ascii_lowercase();
-            let list: Vec<_> = state
-                .available_providers
-                .iter()
-                .filter(|(id, _, m)| {
-                    q.is_empty()
-                        || id.to_ascii_lowercase().contains(&q)
-                        || m.to_ascii_lowercase().contains(&q)
-                })
-                .cloned()
-                .collect();
+            let list = state.filtered_models();
             match key.code {
                 KeyCode::Esc => {
                     state.modal = ActiveModal::None;
@@ -1789,11 +1772,21 @@ async fn apply_provider_model(
     ctx.cfg.default_provider = provider.clone();
     ctx.cfg.default_model = model.clone();
     ctx.save_config();
+    let compat = ctx.cfg.model_compat(&provider, &model);
+    let refreshed_registry = if provider == "bansos" {
+        Some(Arc::new(ProviderRegistry::from_config(&ctx.cfg)))
+    } else {
+        None
+    };
     {
         let mut guard = ctx.agent.lock().await;
+        if let Some(reg) = refreshed_registry {
+            guard.set_provider_registry(reg);
+        }
         guard.update_config(|c| {
             c.provider = provider.clone();
             c.model = model.clone();
+            c.compat = compat;
         });
     }
     state.has_api_key = provider_has_api_key(&state.provider, &ctx.cfg);
@@ -2167,9 +2160,345 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             state.modal = ActiveModal::Doctor;
             state.dirty = true;
         }
+        "/bansos" => handle_tui_bansos_command(state, arg, ctx).await,
         "/tree" => open_tree_modal(state, ctx),
         other => {
             state.push_toast(format!("Unknown command: {other}"), true);
+        }
+    }
+}
+
+async fn handle_tui_bansos_command(state: &mut AppState, arg: &str, ctx: &mut RuntimeCtx) {
+    use jin_core::bansos::{
+        commit_relay_state, deploy_cloudflare_relay, deploy_vercel_relay, full_status_summary,
+        get_alive_catalog, hop_and_track, install_embedded_extension_at, install_warp_binaries,
+        models_from_cache, proactive_policy, refresh_catalog_cache, refresh_opencode_ua,
+        remove_relay, resolve_relay_state, set_alive_catalog, set_relay, set_warp_auto_activated,
+        uninstall_embedded_extension_at, warp_engine, StatusBar,
+    };
+
+    let tokens: Vec<&str> = arg.split_whitespace().collect();
+    let sub = tokens.first().copied().unwrap_or("status").to_ascii_lowercase();
+
+    let push_system_note = |state: &mut AppState, text: String| {
+        state.session.add_system_message(&text);
+        state.scroll_from_bottom = 0;
+        state.unseen_while_scrolled = 0;
+        state.recompute_search_matches();
+        state.dirty = true;
+    };
+
+    match sub.as_str() {
+        "install" => {
+            let home = ctx
+                .cfg_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(JinConfig::default_home_dir);
+            match install_embedded_extension_at(&home, Some(&ctx.cfg_path), true) {
+                Ok(report) => {
+                    if let Ok(reloaded) = JinConfig::load_from(&ctx.cfg_path) {
+                        ctx.cfg = reloaded;
+                    }
+                    let reg = Arc::new(ProviderRegistry::from_config(&ctx.cfg));
+                    ctx.agent.lock().await.set_provider_registry(reg);
+                    ctx.refresh_catalogs(state);
+                    push_system_note(
+                        state,
+                        format!(
+                            "Installed jin-bansos to {}\nSHA-256: {}\nUse `/provider bansos` or `/model` to select free OpenCode/KiloCode models.",
+                            report.dest_dir.display(),
+                            report.sha256
+                        ),
+                    );
+                    state.push_toast("jin-bansos installed & trusted", false);
+                }
+                Err(e) => state.push_toast(format!("Install failed: {e}"), true),
+            }
+        }
+        "uninstall" => {
+            let home = ctx
+                .cfg_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(JinConfig::default_home_dir);
+            match uninstall_embedded_extension_at(&home, Some(&ctx.cfg_path)) {
+                Ok(removed) => {
+                    if let Ok(reloaded) = JinConfig::load_from(&ctx.cfg_path) {
+                        ctx.cfg = reloaded;
+                    }
+                    let reg = Arc::new(ProviderRegistry::from_config(&ctx.cfg));
+                    ctx.agent.lock().await.set_provider_registry(reg);
+                    ctx.refresh_catalogs(state);
+                    state.push_toast(
+                        if removed {
+                            "Uninstalled jin-bansos"
+                        } else {
+                            "jin-bansos was not installed"
+                        },
+                        false,
+                    );
+                }
+                Err(e) => state.push_toast(format!("Uninstall failed: {e}"), true),
+            }
+        }
+        "status" | "help" => {
+            let summary = full_status_summary().await;
+            let help_footer = "\nSubcommands: install | uninstall | status | on | off | list | url <U> | use <U> | remove <U> | refresh-models | deploy [vercel] <TOKEN> [NAME] | warp [setup|on|off|hop|proactive on|proactive off|status] | show | hide";
+            push_system_note(state, format!("{summary}{help_footer}"));
+            state.refresh_bansos_indicator();
+        }
+        "on" => match commit_relay_state(|s| {
+            if s.url.is_empty() {
+                if let Some(first) = s.relays.first().cloned() {
+                    s.url = first.url;
+                }
+            }
+            s.enabled = !s.url.is_empty();
+        }) {
+            Ok(next) => {
+                state.refresh_bansos_indicator();
+                if next.enabled {
+                    state.push_toast(format!("Relay ON -> {}", next.url), false);
+                } else {
+                    state.push_toast("No relay URL saved (use /bansos deploy or /bansos url)", true);
+                }
+            }
+            Err(e) => state.push_toast(e, true),
+        },
+        "off" => match commit_relay_state(|s| s.enabled = false) {
+            Ok(_) => {
+                state.refresh_bansos_indicator();
+                state.push_toast("Relay OFF (direct/WARP)", false);
+            }
+            Err(e) => state.push_toast(e, true),
+        },
+        "show" => {
+            let _ = commit_relay_state(|s| s.status_bar = StatusBar::Shown);
+            state.refresh_bansos_indicator();
+            state.push_toast("Bansos status indicator shown", false);
+        }
+        "hide" => {
+            let _ = commit_relay_state(|s| s.status_bar = StatusBar::Hidden);
+            state.refresh_bansos_indicator();
+            state.push_toast("Bansos status indicator hidden", false);
+        }
+        "list" => {
+            let s = resolve_relay_state();
+            if s.relays.is_empty() {
+                state.push_toast("No saved relays", false);
+            } else {
+                let mut lines = vec![format!("Saved relays (status: {}):", if s.enabled { "ON" } else { "OFF" })];
+                for r in &s.relays {
+                    let star = if r.url == s.url { "★" } else { " " };
+                    lines.push(format!("  {star} {} ({})", r.url, r.label.as_deref().unwrap_or("manual")));
+                }
+                push_system_note(state, lines.join("\n"));
+            }
+        }
+        "url" | "use" => {
+            let Some(url) = tokens.get(1).copied().filter(|s| !s.is_empty()) else {
+                state.push_toast(format!("Usage: /bansos {sub} <https://relay-url>"), true);
+                return;
+            };
+            let label = tokens.get(2).copied().unwrap_or("manual");
+            match commit_relay_state(|s| set_relay(s, true, url, Some(label), None)) {
+                Ok(next) => {
+                    state.refresh_bansos_indicator();
+                    state.push_toast(format!("Relay ON -> {}", next.url), false);
+                }
+                Err(e) => state.push_toast(e, true),
+            }
+        }
+        "remove" => {
+            let Some(url) = tokens.get(1).copied().filter(|s| !s.is_empty()) else {
+                state.push_toast("Usage: /bansos remove <https://relay-url>", true);
+                return;
+            };
+            match commit_relay_state(|s| {
+                remove_relay(s, url);
+                if s.url == url {
+                    if let Some(first) = s.relays.first() {
+                        s.url = first.url.clone();
+                    } else {
+                        s.url.clear();
+                        s.enabled = false;
+                    }
+                }
+            }) {
+                Ok(next) => {
+                    state.refresh_bansos_indicator();
+                    state.push_toast(format!("Removed relay ({} left)", next.relays.len()), false);
+                }
+                Err(e) => state.push_toast(e, true),
+            }
+        }
+        "refresh-models" | "models" => {
+            refresh_opencode_ua().await;
+            let live = refresh_catalog_cache().await;
+            set_alive_catalog(models_from_cache(&live));
+            let models = get_alive_catalog();
+            let names: Vec<String> = models.iter().map(|m| m.def.id.clone()).collect();
+            push_system_note(
+                state,
+                format!("Active jin-bansos free models ({}):\n  {}", models.len(), names.join("\n  ")),
+            );
+            state.refresh_bansos_indicator();
+            state.push_toast(format!("Refreshed {} free models", models.len()), false);
+        }
+        "deploy" => {
+            let (target, idx) = match tokens.get(1).copied() {
+                Some("vercel") => ("vercel", 2),
+                Some("cloudflare") | Some("cf") => ("cloudflare", 2),
+                _ => ("cloudflare", 1),
+            };
+            let env_tok = std::env::var(if target == "vercel" { "VERCEL_TOKEN" } else { "CLOUDFLARE_API_TOKEN" }).ok();
+            let tok = tokens
+                .get(idx)
+                .map(|s| s.to_string())
+                .or(env_tok)
+                .unwrap_or_default();
+            if tok.trim().is_empty() {
+                state.push_toast(
+                    "Usage: /bansos deploy [vercel] <TOKEN> [name]",
+                    true,
+                );
+                return;
+            }
+            let name = tokens
+                .get(idx + 1)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("bansos-relay-{}", chrono::Utc::now().timestamp()));
+            let res = if target == "vercel" {
+                deploy_vercel_relay(tok.trim(), &name, |_| {}).await.map(|u| (u, None))
+            } else {
+                deploy_cloudflare_relay(tok.trim(), &name, |_| {})
+                    .await
+                    .map(|(u, a)| (u, Some(a)))
+            };
+            match res {
+                Ok((url, auth)) => {
+                    let _ = commit_relay_state(|s| {
+                        set_relay(s, true, &url, Some(&format!("deployed {name}")), auth.as_deref())
+                    });
+                    state.refresh_bansos_indicator();
+                    push_system_note(state, format!("Deployed {target} relay -> {url}"));
+                    state.push_toast(format!("Relay live: {url}"), false);
+                }
+                Err(e) => state.push_toast(format!("Deploy failed: {e}"), true),
+            }
+        }
+        "warp" => {
+            let wsub = tokens.get(1).copied().unwrap_or("status").to_ascii_lowercase();
+            match wsub.as_str() {
+                "setup" => {
+                    let bin_dir = warp_engine().lock().await.bin_dir.clone();
+                    match install_warp_binaries(&bin_dir, |_| {}).await {
+                        Ok((wgcf, wireproxy)) => {
+                            push_system_note(
+                                state,
+                                format!("WARP binaries ready:\n  wgcf: {}\n  wireproxy: {}", wgcf.display(), wireproxy.display()),
+                            );
+                            state.push_toast("WARP binaries installed", false);
+                        }
+                        Err(e) => state.push_toast(format!("WARP setup failed: {e}"), true),
+                    }
+                }
+                "on" => {
+                    let (ok, proxy_url, err_opt) = {
+                        let mut eng = warp_engine().lock().await;
+                        let ok = eng.ensure_started().await;
+                        let st = eng.status();
+                        (ok, st.proxy_url, st.last_error)
+                    };
+                    if ok {
+                        let _ = commit_relay_state(|s| {
+                            let mut w = s.warp.take().unwrap_or_default();
+                            w.enabled = true;
+                            s.warp = Some(w);
+                        });
+                        state.refresh_bansos_indicator();
+                        state.push_toast(format!("WARP ON ({proxy_url})"), false);
+                    } else {
+                        state.push_toast(
+                            format!("WARP start failed: {}", err_opt.unwrap_or_else(|| "unknown error".to_string())),
+                            true,
+                        );
+                    }
+                }
+                "off" => {
+                    warp_engine().lock().await.stop().await;
+                    set_warp_auto_activated(false);
+                    let _ = commit_relay_state(|s| {
+                        let mut w = s.warp.take().unwrap_or_default();
+                        w.enabled = false;
+                        s.warp = Some(w);
+                    });
+                    state.refresh_bansos_indicator();
+                    state.push_toast("WARP OFF", false);
+                }
+                "hop" => {
+                    let prev_ip = warp_engine().lock().await.last_ip().map(str::to_string);
+                    let res = hop_and_track(true).await;
+                    state.refresh_bansos_indicator();
+                    if res.ok {
+                        state.push_toast(
+                            format!(
+                                "WARP hopped {} -> {}",
+                                prev_ip.as_deref().unwrap_or("?"),
+                                res.ip.as_deref().unwrap_or("?")
+                            ),
+                            false,
+                        );
+                    } else {
+                        state.push_toast(
+                            format!("WARP hop failed: {}", res.error.unwrap_or_default()),
+                            true,
+                        );
+                    }
+                }
+                "proactive" => {
+                    let mode = tokens.get(2).copied().unwrap_or("");
+                    match mode {
+                        "on" => {
+                            let _ = commit_relay_state(|s| {
+                                let mut w = s.warp.take().unwrap_or_default();
+                                w.proactive = Some(true);
+                                s.warp = Some(w);
+                            });
+                            if let Ok(mut p) = proactive_policy().lock() {
+                                p.set_enabled(true);
+                            }
+                            state.push_toast("WARP proactive /64 rotation ON", false);
+                        }
+                        "off" => {
+                            let _ = commit_relay_state(|s| {
+                                let mut w = s.warp.take().unwrap_or_default();
+                                w.proactive = Some(false);
+                                s.warp = Some(w);
+                            });
+                            if let Ok(mut p) = proactive_policy().lock() {
+                                p.set_enabled(false);
+                            }
+                            state.push_toast("WARP proactive /64 rotation OFF", false);
+                        }
+                        _ => state.push_toast("Usage: /bansos warp proactive on|off", true),
+                    }
+                }
+                _ => {
+                    let ws = warp_engine().lock().await.status();
+                    push_system_note(
+                        state,
+                        format!(
+                            "WARP status: installed={} running={} proxy={} ip={:?} hops={} burnt_today={}",
+                            ws.installed, ws.running, ws.proxy_url, ws.last_ip, ws.hops, ws.burnt_blocks_today
+                        ),
+                    );
+                }
+            }
+        }
+        other => {
+            state.push_toast(format!("Unknown /bansos subcommand: {other}"), true);
         }
     }
 }

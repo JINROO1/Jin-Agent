@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod ast_match;
+pub mod bansos;
 pub mod checkpoint;
 pub mod compaction;
 pub mod config;

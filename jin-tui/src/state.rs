@@ -45,6 +45,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/pin", "Pin/unpin the last assistant reply"),
     ("/pins", "View and jump to pinned messages"),
     ("/doctor", "Run quick environment diagnostics"),
+    ("/bansos", "Free OpenCode/KiloCode proxy, relay & WARP (/64 hop)"),
     ("/density", "Toggle comfortable / compact density"),
     ("/bell", "Toggle terminal bell notifications"),
     ("/touchbar", "Toggle bottom quick-action bar"),
@@ -387,6 +388,8 @@ pub struct AppState {
     pub touch_regions: Vec<TouchRegion>,
     /// Estimated session cost in USD.
     pub estimated_cost_usd: f64,
+    /// Optional compact `jin-bansos` indicator rendered in the header (`relay: ON`, `warp: ON`, etc.).
+    pub bansos_indicator: Option<String>,
     /// Pending terminal bell flag consumed by runner.
     pub pending_bell: bool,
     /// Dirty flag: runner only redraws when `true` (saves CPU/battery on Termux).
@@ -482,6 +485,7 @@ impl AppState {
             subagent_records: Vec::new(),
             touch_regions: Vec::new(),
             estimated_cost_usd: cost,
+            bansos_indicator: jin_core::bansos::status_bar_text(),
             pending_bell: false,
             dirty: true,
             should_quit: false,
@@ -508,6 +512,15 @@ impl AppState {
         self.context_limit = context_limit_for(&self.provider, &self.model);
         self.estimated_cost_usd =
             estimate_cost_usd(&self.provider, &self.model, self.session.token_count());
+    }
+
+    /// Refreshes the compact `jin-bansos` status indicator without touching disk unnecessarily.
+    pub fn refresh_bansos_indicator(&mut self) {
+        let next = jin_core::bansos::status_bar_text();
+        if next != self.bansos_indicator {
+            self.bansos_indicator = next;
+            self.dirty = true;
+        }
     }
 
     /// Enqueues a toast notification.
@@ -575,11 +588,38 @@ impl AppState {
                     .map(|(id, name, _)| (format!("/provider {id}"), name.clone()))
                     .collect(),
                 "/model" => self
-                    .available_providers
-                    .iter()
-                    .filter(|(_, _, m)| fuzzy_match(m, &arg))
-                    .map(|(id, _, m)| (format!("/model {m}"), id.clone()))
+                    .filtered_models_with_query(&arg)
+                    .into_iter()
+                    .map(|(id, _, m)| (format!("/model {m}"), id))
                     .collect(),
+                "/bansos" => [
+                    ("status", "Show proxy, relay pool, WARP & model health"),
+                    ("install", "Install embedded jin-bansos extension"),
+                    ("uninstall", "Remove jin-bansos extension & provider"),
+                    ("on", "Enable cloud relay egress"),
+                    ("off", "Disable relay (use WARP or direct)"),
+                    ("list", "List saved cloud relays"),
+                    ("refresh-models", "Fetch live free OpenCode + KiloCode models"),
+                    ("url", "Save & activate relay URL (/bansos url <URL>)"),
+                    ("use", "Switch active relay URL (/bansos use <URL>)"),
+                    ("remove", "Delete saved relay (/bansos remove <URL>)"),
+                    ("deploy", "Deploy Cloudflare Worker (/bansos deploy <TOKEN>)"),
+                    ("deploy vercel", "Deploy Vercel Edge relay (/bansos deploy vercel <TOKEN>)"),
+                    ("warp", "Show WARP /64 IPv6 status"),
+                    ("warp setup", "Install wgcf + wireproxy (SHA-256 verified)"),
+                    ("warp on", "Start WARP SOCKS/HTTP proxy egress"),
+                    ("warp off", "Stop WARP proxy"),
+                    ("warp hop", "Force rotate to a fresh IPv6 /64 block"),
+                    ("warp status", "Inspect WARP IP, hops & spent blocks"),
+                    ("warp proactive on", "Enable automatic proactive /64 rotation"),
+                    ("warp proactive off", "Disable proactive /64 rotation"),
+                    ("show", "Show bansos status indicator in header"),
+                    ("hide", "Hide bansos status indicator from header"),
+                ]
+                .iter()
+                .filter(|(sub, desc)| sub.starts_with(&arg) || fuzzy_match(desc, &arg))
+                .map(|(sub, desc)| (format!("/bansos {sub}"), (*desc).into()))
+                .collect(),
                 _ => Vec::new(),
             };
         }
@@ -599,6 +639,56 @@ impl AppState {
                 fuzzy_match(cmd, &self.modal_query) || fuzzy_match(desc, &self.modal_query)
             })
             .map(|(c, d)| ((*c).to_string(), (*d).to_string()))
+            .collect()
+    }
+
+    /// Returns providers matching `modal_query`.
+    pub fn filtered_providers(&self) -> Vec<(String, String, String)> {
+        let q = self.modal_query.to_ascii_lowercase();
+        self.available_providers
+            .iter()
+            .filter(|(id, name, _)| {
+                q.is_empty()
+                    || id.to_ascii_lowercase().contains(&q)
+                    || name.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Returns selectable models matching `modal_query`, including live `bansos` free models when installed.
+    pub fn filtered_models(&self) -> Vec<(String, String, String)> {
+        self.filtered_models_with_query(&self.modal_query)
+    }
+
+    fn filtered_models_with_query(&self, query: &str) -> Vec<(String, String, String)> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut combined = self.available_providers.clone();
+        if jin_core::bansos::is_extension_installed()
+            || self.provider == "bansos"
+            || self.available_providers.iter().any(|(id, _, _)| id == "bansos")
+        {
+            for m in jin_core::bansos::get_alive_catalog() {
+                if !combined
+                    .iter()
+                    .any(|(pid, _, model_id)| pid == "bansos" && model_id == &m.def.id)
+                {
+                    combined.push((
+                        "bansos".to_string(),
+                        format!("Bansos ({})", m.source.as_str()),
+                        m.def.id,
+                    ));
+                }
+            }
+        }
+        combined
+            .into_iter()
+            .filter(|(id, name, m)| {
+                q.is_empty()
+                    || id.to_ascii_lowercase().contains(&q)
+                    || name.to_ascii_lowercase().contains(&q)
+                    || m.to_ascii_lowercase().contains(&q)
+            })
             .collect()
     }
 

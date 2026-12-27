@@ -206,6 +206,12 @@ fn render_header(
                 Style::default().fg(palette.thinking),
             ));
         }
+        if let Some(ref b) = state.bansos_indicator {
+            spans.push(Span::styled(
+                format!(" · {b}"),
+                Style::default().fg(palette.accent),
+            ));
+        }
         spans.push(Span::styled(
             status_lbl,
             Style::default()
@@ -261,6 +267,12 @@ fn render_header(
         spans.push(Span::styled(
             format!("· {} {} ", state.prompt_queue.len(), tr(state.language, "queued")),
             Style::default().fg(palette.thinking),
+        ));
+    }
+    if let Some(ref b) = state.bansos_indicator {
+        spans.push(Span::styled(
+            format!("· {b} "),
+            Style::default().fg(palette.accent),
         ));
     }
     spans.push(Span::styled(
@@ -969,8 +981,9 @@ fn render_suggestions(
             } else {
                 Style::default().fg(palette.muted)
             };
+            let cmd_w = if area.width >= 60 { 26 } else { 16 };
             ListItem::new(Line::from(vec![
-                Span::styled(format!(" {cmd:<16}"), style),
+                Span::styled(format!(" {cmd:<cmd_w$}"), style),
                 Span::styled(format!("{desc} "), desc_style),
             ]))
         })
@@ -1156,8 +1169,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         Line::from(Span::styled("Commands", Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
         Line::from("  /model · /provider · /login · /tree · /rename · /compact · /export"),
         Line::from("  /search · /retry · /undo · /diff · /templates · /agents · /ext · /mcp"),
-        Line::from("  /attach · /pin · /pins · /copy · /doctor · /lang · /density · /bell"),
-        Line::from("  /touchbar · /transparent · /ascii · /quit"),
+        Line::from("  /attach · /pin · /pins · /copy · /doctor · /bansos · /lang · /density"),
+        Line::from("  /bell · /touchbar · /transparent · /ascii · /quit"),
         Line::from(""),
         Line::from(Span::styled(tr(state.language, "close_hint"), Style::default().fg(p.muted))),
     ];
@@ -1316,12 +1329,7 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
 fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(74, 66, area);
     frame.render_widget(Clear, popup);
-    let q = state.modal_query.to_ascii_lowercase();
-    let list: Vec<_> = state
-        .available_providers
-        .iter()
-        .filter(|(id, _, m)| q.is_empty() || id.to_ascii_lowercase().contains(&q) || m.to_ascii_lowercase().contains(&q))
-        .collect();
+    let list = state.filtered_models();
     let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
     let total = list.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 /// Generates shell completion scripts without extra compile-heavy dependencies.
 pub fn generate_completions(shell: &str) -> Result<String> {
-    let cmds = "server client sessions tools providers extensions skills login auth doctor stats commit review mcp watch repo-map remote self-update completions";
+    let cmds = "server client sessions tools providers extensions skills login auth doctor stats commit review mcp watch repo-map remote self-update completions bansos";
     let flags = "-p --print --mode -c --continue -s --session --no-session --name --fork --provider --model --profile --tools --max-iterations --thinking --theme --config --output-schema -h --help -V --version";
     let script = match shell.to_ascii_lowercase().as_str() {
         "bash" => format!(

@@ -1,5 +1,6 @@
 //! Command-line entrypoint for Jin Agent v0.91.x (pure Rust single binary `jin`).
 
+mod bansos_cmd;
 mod extras;
 
 use anyhow::{bail, Context, Result};
@@ -88,6 +89,8 @@ enum Commands {
     Remote { host: String, cmd: String },
     SelfUpdate { #[arg(long)] check: bool },
     Completions { shell: String },
+    /// Manage the bundled jin-bansos free OpenCode/KiloCode proxy, relays & WARP /64 hop
+    Bansos { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
 }
 
 struct RawModeGuard;
@@ -120,8 +123,14 @@ async fn main() -> Result<()> {
     if let Some(ref cmd) = cli.command {
         match cmd {
             Commands::Providers => {
-                let presets = builtin_provider_presets();
-                if !println_safe(&format!("Jin Agent built-in providers ({}):", presets.len())) { return Ok(()); }
+                let mut presets = cfg.all_providers();
+                if !presets.iter().any(|p| p.id == "bansos") && jin_core::bansos::is_extension_installed() {
+                    presets.push(jin_core::bansos::default_bansos_provider_preset());
+                }
+                if presets.is_empty() {
+                    presets = builtin_provider_presets();
+                }
+                if !println_safe(&format!("Jin Agent providers ({}):", presets.len())) { return Ok(()); }
                 for p in presets {
                     if !println_safe(&format!("  {:<22} {:<14} {:<30} {}", p.id, format!("{:?}", p.protocol), p.default_model, p.api_key_env)) { return Ok(()); }
                 }
@@ -202,6 +211,7 @@ async fn main() -> Result<()> {
                 print!("{script}");
                 return Ok(());
             }
+            Commands::Bansos { args } => return bansos_cmd::run_bansos_command(args).await,
             Commands::Server { bind } => {
                 let token = std::env::var(AUTH_TOKEN_ENV).unwrap_or_default();
                 if token.trim().is_empty() { bail!("missing required environment variable {AUTH_TOKEN_ENV}"); }
@@ -288,7 +298,24 @@ fn handle_extensions_command(action: Option<&str>, name: Option<&str>, expected_
     let dir = JinConfig::default_extensions_dir();
     let trust_path = default_trust_store_path();
     if action == Some("install") {
-        let Some(src) = name else { bail!("usage: jin extensions install <path-or-url> [--sha256 <hex>]"); };
+        let Some(src) = name else { bail!("usage: jin extensions install <path-or-url|jin-bansos> [--sha256 <hex>]"); };
+        if matches!(src.trim().to_ascii_lowercase().as_str(), "jin-bansos" | "builtin:jin-bansos" | "bansos") {
+            let report = jin_core::bansos::install_embedded_extension(true).map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(want) = expected_sha {
+                if !report.sha256.eq_ignore_ascii_case(want) {
+                    let _ = jin_core::bansos::uninstall_embedded_extension();
+                    bail!("SHA-256 mismatch: expected {want}, got {}", report.sha256);
+                }
+            }
+            println_safe(&format!(
+                "Installed embedded jin-bansos to {} (sha256: {}, trusted: {}, provider 'bansos': {})",
+                report.dest_dir.display(),
+                report.sha256,
+                report.trusted,
+                if report.provider_registered { "registered" } else { "present" }
+            ));
+            return Ok(());
+        }
         let dest = install_extension_source(src, &dir).map_err(|e| anyhow::anyhow!(e))?;
         let digest = compute_dir_sha256(&dest)?;
         if let Some(want) = expected_sha {
@@ -379,6 +406,11 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
 
     let codemode_runner = Arc::new(CodemodeRunner::new(codemode_pool).context("failed to initialize codemode runner")?);
     tools.register(Arc::new(CodemodeTool::new(codemode_runner)));
+
+    if provider == "bansos" {
+        jin_core::bansos::refresh_opencode_ua().await;
+        let _ = jin_core::bansos::ensure_alive_catalog().await;
+    }
 
     let providers = Arc::new(ProviderRegistry::from_config(cfg));
     let gate = Arc::new(CapabilityGate::new()?);

@@ -95,6 +95,32 @@ impl ProviderRegistry {
             };
             providers.insert(preset.id.clone(), p);
         }
+        if !providers.contains_key("bansos") && crate::bansos::is_extension_installed() {
+            let bansos_preset = ProviderPreset {
+                id: "bansos".to_string(),
+                display_name: "Bansos Free (OpenCode + KiloCode)".to_string(),
+                protocol: ProviderProtocol::OpenAiCompat,
+                base_url: format!("http://{}:{}/v1", crate::bansos::HOST, crate::bansos::configured_port()),
+                default_model: crate::bansos::DEFAULT_KILO_FALLBACK_MODEL.to_string(),
+                api_key_env: String::new(),
+                compat: ModelCompatFlags {
+                    supports_mid_convo_effort: false,
+                    vllm_priority: None,
+                    supports_thinking: true,
+                    supports_vision: true,
+                    supports_tool_calls: true,
+                    max_context_tokens: 256_000,
+                },
+            };
+            providers.insert(
+                "bansos".to_string(),
+                Arc::new(OpenAiCompatProvider {
+                    preset: bansos_preset,
+                    api_key: None,
+                    client,
+                }),
+            );
+        }
         Self { providers, presets }
     }
     /// Registers a custom provider implementation.
@@ -222,16 +248,25 @@ impl Provider for OpenAiCompatProvider {
     fn id(&self) -> &str { &self.preset.id }
     fn display_name(&self) -> &str { &self.preset.display_name }
     async fn stream_chat(&self, request: ChatRequest) -> Result<mpsc::Receiver<Result<StreamChunk, CoreError>>, CoreError> {
-        let requires_key = !self.preset.api_key_env.is_empty() && !matches!(self.preset.id.as_str(), "ollama" | "lmstudio" | "llamacpp" | "localai" | "vllm");
+        let requires_key = !self.preset.api_key_env.is_empty() && !matches!(self.preset.id.as_str(), "ollama" | "lmstudio" | "llamacpp" | "localai" | "vllm" | "bansos");
         if requires_key && self.api_key.is_none() {
             return Err(CoreError::Provider { provider: self.preset.id.clone(), message: format!("missing API key; set {} or run `jin login`", self.preset.api_key_env) });
         }
+        let effective_base_url = if self.preset.id == "bansos" {
+            let port = crate::bansos::shared_proxy().await.map_err(|e| CoreError::Provider {
+                provider: self.preset.id.clone(),
+                message: format!("failed to start jin-bansos local proxy: {e}"),
+            })?;
+            format!("http://{}:{port}/v1", crate::bansos::HOST)
+        } else {
+            self.preset.base_url.trim_end_matches('/').to_string()
+        };
         let tools: Vec<Value> = request.tools.iter().map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.parameters } })).collect();
         let mut body = json!({ "model": request.model, "messages": build_openai_messages(&request.system_prompt, &request.messages), "stream": true, "temperature": request.temperature });
         if !tools.is_empty() && request.compat.supports_tool_calls { body["tools"] = Value::Array(tools); }
         if let Some(priority) = request.compat.vllm_priority { body["priority"] = json!(priority); }
         if request.compat.supports_mid_convo_effort && request.thinking_level != ThinkingLevel::Off { body["reasoning_effort"] = json!(request.thinking_level.to_string()); }
-        let url = format!("{}/chat/completions", self.preset.base_url.trim_end_matches('/'));
+        let url = format!("{effective_base_url}/chat/completions");
         let mut req_builder = self.client.post(&url).header("content-type", "application/json").json(&body);
         if let Some(key) = &self.api_key { req_builder = req_builder.bearer_auth(key); }
         let resp = req_builder.send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;

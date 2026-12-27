@@ -84,7 +84,8 @@ Coloca un archivo `JIN.md` o `AGENTS.md` en la raíz del repositorio (o en subca
 | `jin sessions prune --days 30 --max 100` | Limpia sesiones antiguas |
 | `jin extensions` | Lista extensiones descubiertas y su estado |
 | `jin extensions ack\|trust\|kill <nombre>` | Gestiona ciclo de confianza |
-| `jin extensions install <ruta-o-url> [--sha256 <hex>]` | Instala extensión con verificación SHA-256 |
+| `jin extensions install <ruta-o-url\|jin-bansos> [--sha256 <hex>]` | Instala extensión externa o integrada con verificación SHA-256 |
+| `jin bansos <subcomando>` | Gestiona el proxy gratuito `jin-bansos` (OpenCode + KiloCode), relays y WARP `/64` |
 | `jin skills` | Lista *skills* `SKILL.md` |
 | `jin doctor [--fix]` | Diagnóstico y reparación de entorno |
 | `jin stats [--reset]` | Informe local de tokens, coste y herramientas |
@@ -118,7 +119,7 @@ Coloca un archivo `JIN.md` o `AGENTS.md` en la raíz del repositorio (o en subca
 - `PgUp` / `PgDn` / rueda del ratón — Desplazar conversación.
 
 ### Comandos `/`
-`/help`, `/theme`, `/model`, `/provider`, `/login`, `/tree`, `/rename`, `/compact`, `/search`, `/latest`, `/focus`, `/sidebar`, `/tools [manage]`, `/thinking`, `/lang [en|es]`, `/copy`, `/retry`, `/undo`, `/export [md|json]`, `/diff`, `/templates`, `/agents`, `/ext`, `/mcp`, `/attach <ruta>`, `/pin`, `/pins`, `/doctor`, `/density`, `/bell`, `/touchbar`, `/transparent`, `/ascii`, `/clear`, `/quit`.
+`/help`, `/theme`, `/model`, `/provider`, `/login`, `/tree`, `/rename`, `/compact`, `/search`, `/latest`, `/focus`, `/sidebar`, `/tools [manage]`, `/thinking`, `/lang [en|es]`, `/copy`, `/retry`, `/undo`, `/export [md|json]`, `/diff`, `/templates`, `/agents`, `/ext`, `/mcp`, `/attach <ruta>`, `/pin`, `/pins`, `/doctor`, `/bansos`, `/density`, `/bell`, `/touchbar`, `/transparent`, `/ascii`, `/clear`, `/quit`.
 
 ### Temas disponibles
 `neo-terminal`, `dark`, `light`, `high-contrast`, `neon`, `tokyo-night`, `catppuccin`, `gruvbox`.
@@ -174,3 +175,36 @@ command = "rustfmt --check . || true"
 - Si usas `termux-api`, Jin aprovecha portapapeles nativo (`termux-clipboard-set`), notificaciones (`termux-notification`) y `termux-wake-lock` en el servidor MCP.
 - Usa `jin sessions prune --days 14` para liberar espacio en el teléfono.
 - Usa `jin remote usuario@servidor "cargo test"` para delegar compilaciones pesadas a un PC/VPS desde el móvil.
+
+---
+
+## 8. Extensión gratuita integrada `jin-bansos` (reemplazo nativo de `pi-bansos`)
+
+`jin-bansos` es la reescritura completa en Rust puro de `pi-bansos` e incluye todo su motor directamente dentro del binario `jin` (sin Node.js ni dependencias externas).
+
+### Instalación en un comando
+```bash
+jin bansos install            # Instala en ~/.jin/agent/extensions/jin-bansos, confía y registra 'bansos'
+# o también:
+jin extensions install jin-bansos
+```
+Y dentro de la TUI interactiva también puedes ejecutar `/bansos install`.
+
+### ¿Qué ofrece?
+- **Modelos gratuitos sin API key**: OpenCode Zen / Inference (`big-pickle`, `gpt-5-nano`, `nemotron-3-super-free`, `minimax-m2.5-free`, `mimo-v2-*-free`, `muse-spark-*`) y KiloCode (`kilo-auto/free`, `qwen/qwen3.6-plus:free`, `deepseek/deepseek-r1:free`, etc.).
+- **Fallback automático a KiloCode**: cuando OpenCode alcanza el límite diario gratuito (`429 FreeUsageLimitError`), el proxy reenvía automáticamente hacia `kilo-auto/free` durante 5 minutos, reescribiendo el modelo y marcando `X-Bansos-Fallback`.
+- **Relays en la nube (`Cloudflare Workers` / `Vercel Edge`)**: pool con rotación automática por salud y despliegue en 1 comando con secreto `x-relay-auth` generado localmente.
+- **Rotación WARP `/64` IPv6 (`wgcf` + `wireproxy`)**: descarga binarios oficiales con verificación **SHA-256**, normaliza el túnel WireGuard para IPv6, registra bloques `/64` gastados (`burnt-blocks.json`), rota reactivamente ante `429`/`403` y proactivamente con `ProactiveHopPolicy`.
+- **Compatibilidad OpenCode v3**: cabeceras y *User-Agent* actualizados desde npm, pool de sesiones `ses_...`/`msg_...` por cliente, aliasing bidireccional de herramientas (`run_command`, `file_read`, `file_edit`, `*_pi`), inyección `<env>` y soporte `Responses API` para Muse.
+- **Modo proxy independiente (`jin bansos proxy`)**: expone `http://127.0.0.1:18080/v1` para que otros editores/IDEs usen los modelos gratuitos locales.
+
+### Referencia CLI y TUI de `jin-bansos`
+- `jin bansos status` / `/bansos status` — Ver proxy, relays, WARP `/64`, catálogo activo e indicador.
+- `jin bansos models [--refresh]` / `/bansos refresh-models` — Listar y actualizar modelos activos.
+- `jin bansos on | off` / `/bansos on | off` — Activar o desactivar envío por relay.
+- `jin bansos url <URL>` / `jin bansos use <URL>` / `jin bansos remove <URL>` / `jin bansos list` — Gestionar pool de relays guardados.
+- `jin bansos deploy [cloudflare|vercel] [--token <T>] [--name <N>]` — Desplegar relay propio en Cloudflare Workers o Vercel Edge.
+- `jin bansos warp setup | on | off | hop | status | proactive <on|off>` — Configurar y rotar WARP `/64`.
+- `jin bansos show | hide` — Mostrar/ocultar el indicador (`relay: ON`, `warp: ON`) en la cabecera de la TUI.
+- `jin bansos proxy [--port 18080]` — Ejecutar solo el proxy HTTP OpenAI-compatible en primer plano.
+- `jin bansos uninstall` — Desinstalar archivos, *skill* y proveedor `bansos`.

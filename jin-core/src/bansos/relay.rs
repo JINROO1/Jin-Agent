@@ -1,0 +1,854 @@
+//! Cloud relay state persistence (`0600`), health-ordered rolling failover pool,
+//! hardened Cloudflare Workers / Vercel Edge relay templates, and one-command
+//! API deployers.
+
+use crate::bansos::core::{agent_state_dir, atomic_write_0600, bansos_log, now_ms};
+use chrono::Utc;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Proxy, Response, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Default built-in relay URL (empty — bring your own via `/bansos deploy` or `/bansos url`).
+pub const DEFAULT_RELAY_URL: &str = "";
+/// Relay connect timeout for replay-safe GETs (ms).
+pub const RELAY_CONNECT_TIMEOUT_MS: u64 = 20_000;
+
+const VERCEL_API: &str = "https://api.vercel.com";
+const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
+
+/// Persisted entry for a user-deployed or manually added cloud relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownRelay {
+    /// Public relay base URL.
+    pub url: String,
+    /// Optional label (e.g. `"deployed relay-xyz"` or `"manual"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// ISO-8601 timestamp when added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<String>,
+    /// Per-deployment 32-byte `x-relay-auth` shared secret for hardened workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+}
+
+/// Status bar visibility preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusBar {
+    /// Show live relay/WARP indicator in the status bar.
+    #[default]
+    Shown,
+    /// Hide indicator from the status bar.
+    Hidden,
+}
+
+/// Persisted WARP `/64` rotation settings inside the relay state file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WarpConfig {
+    /// Primary WARP routing enabled.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional custom HTTP CONNECT / HTTPS proxy override (`BANSOS_OPENCODE_PROXY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
+    /// Whether reactive auto-hop on 429/403 is permitted (default: true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_hop: Option<bool>,
+    /// Maximum automatic hops per turn (default: 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hops: Option<usize>,
+    /// Proactive `/64` rotation before quota exhaustion (default: true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proactive: Option<bool>,
+}
+
+impl Default for WarpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            proxy_url: None,
+            auto_hop: Some(true),
+            max_hops: None,
+            proactive: Some(true),
+        }
+    }
+}
+
+/// Full persisted relay & WARP egress state (`jin-bansos-relay-state.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayState {
+    /// Whether traffic uses the relay pool before direct egress.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Active relay URL (`★`).
+    #[serde(default)]
+    pub url: String,
+    /// Saved relay pool.
+    #[serde(default)]
+    pub relays: Vec<KnownRelay>,
+    /// TUI status-bar display toggle.
+    #[serde(default)]
+    pub status_bar: StatusBar,
+    /// Optional WARP egress configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<WarpConfig>,
+}
+
+impl Default for RelayState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: DEFAULT_RELAY_URL.to_string(),
+            relays: Vec::new(),
+            status_bar: StatusBar::Shown,
+            warp: None,
+        }
+    }
+}
+
+/// Returns path to `~/.jin/agent/jin-bansos-relay-state.json`.
+pub fn relay_state_file() -> PathBuf {
+    agent_state_dir().join("jin-bansos-relay-state.json")
+}
+
+/// Legacy `pi-bansos` state path inspected for automatic read migration.
+pub fn legacy_relay_state_file() -> PathBuf {
+    agent_state_dir().join("pi-bansos-relay-state.json")
+}
+
+/// Loads relay state from a specific directory (migrating from `pi-bansos-relay-state.json` if present).
+pub fn load_relay_state_from_dir(dir: &std::path::Path) -> RelayState {
+    let primary = dir.join("jin-bansos-relay-state.json");
+    let path = if primary.exists() {
+        primary
+    } else {
+        let legacy = dir.join("pi-bansos-relay-state.json");
+        if legacy.exists() {
+            legacy
+        } else {
+            return RelayState::default();
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return RelayState::default();
+    };
+    let mut state = serde_json::from_str::<RelayState>(&raw).unwrap_or_default();
+    state.url = state.url.trim().to_string();
+    if let Some(ref mut w) = state.warp {
+        w.proxy_url = w
+            .proxy_url
+            .take()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        if w.max_hops == Some(0) {
+            w.max_hops = None;
+        }
+    }
+    state
+}
+
+/// Loads relay state from disk (migrating from `pi-bansos-relay-state.json` if present).
+pub fn load_relay_state() -> RelayState {
+    load_relay_state_from_dir(&agent_state_dir())
+}
+
+/// Saves relay state atomically (`0600`) to `jin-bansos-relay-state.json` in `dir`.
+pub fn save_relay_state_to_dir(dir: &std::path::Path, state: &RelayState) -> Result<(), String> {
+    let path = dir.join("jin-bansos-relay-state.json");
+    let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    atomic_write_0600(&path, &bytes).map_err(|e| {
+        bansos_log("warn", "could not persist relay state", Some(&e.to_string()));
+        e.to_string()
+    })
+}
+
+/// Saves relay state atomically (`0600`) to `jin-bansos-relay-state.json`.
+pub fn save_relay_state(state: &RelayState) -> Result<(), String> {
+    save_relay_state_to_dir(&agent_state_dir(), state)
+}
+
+/// Loads relay state and ensures legacy active URLs appear in `relays`.
+pub fn resolve_relay_state() -> RelayState {
+    let mut s = load_relay_state();
+    if s.relays.is_empty() && !s.url.is_empty() {
+        ensure_relay(&mut s, &s.url.clone(), Some("previous"), None);
+    }
+    s
+}
+
+/// Deduplicates and inserts or updates a relay entry inside `state.relays`.
+pub fn ensure_relay(state: &mut RelayState, url: &str, label: Option<&str>, auth: Option<&str>) {
+    let clean = url.trim();
+    if clean.is_empty() {
+        return;
+    }
+    if let Some(existing) = state.relays.iter_mut().find(|r| r.url == clean) {
+        if let Some(a) = auth.filter(|s| !s.is_empty()) {
+            existing.auth = Some(a.to_string());
+        }
+        if existing.label.is_none() {
+            existing.label = label.map(str::to_string);
+        }
+        return;
+    }
+    state.relays.push(KnownRelay {
+        url: clean.to_string(),
+        label: label.map(str::to_string),
+        added_at: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        auth: auth.filter(|s| !s.is_empty()).map(str::to_string),
+    });
+}
+
+/// Removes `url` from `state.relays`.
+pub fn remove_relay(state: &mut RelayState, url: &str) {
+    state.relays.retain(|r| r.url != url);
+}
+
+/// Activates/deactivates relay state and updates `url` + saved pool entry.
+pub fn set_relay(
+    state: &mut RelayState,
+    enabled: bool,
+    url: &str,
+    label: Option<&str>,
+    auth: Option<&str>,
+) {
+    let trimmed = url.trim();
+    state.enabled = enabled;
+    if !trimmed.is_empty() {
+        state.url = trimmed.to_string();
+        ensure_relay(state, trimmed, label, auth);
+    } else if state.url.is_empty() && !DEFAULT_RELAY_URL.is_empty() {
+        state.url = DEFAULT_RELAY_URL.to_string();
+    }
+}
+
+static RELAY_STATE: OnceLock<RwLock<RelayState>> = OnceLock::new();
+static RELAY_HITS: AtomicU64 = AtomicU64::new(0);
+
+fn relay_state_lock() -> &'static RwLock<RelayState> {
+    RELAY_STATE.get_or_init(|| RwLock::new(resolve_relay_state()))
+}
+
+/// Returns a snapshot of the active in-memory relay state.
+pub fn get_relay_state() -> RelayState {
+    relay_state_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Replaces the in-memory relay state.
+pub fn set_relay_state(next: RelayState) {
+    if let Ok(mut g) = relay_state_lock().write() {
+        *g = next;
+    }
+}
+
+/// Re-reads persisted relay state, applies `mutate`, persists atomically (`0600`),
+/// and commits in-memory only when save succeeds.
+pub fn commit_relay_state<F: FnOnce(&mut RelayState)>(mutate: F) -> Result<RelayState, String> {
+    let mut next = resolve_relay_state();
+    mutate(&mut next);
+    save_relay_state(&next)?;
+    set_relay_state(next.clone());
+    Ok(next)
+}
+
+/// Total relayed requests served in this process.
+pub fn get_relay_hits() -> u64 {
+    RELAY_HITS.load(Ordering::Relaxed)
+}
+
+/// Increments relayed request counter.
+pub fn note_relay_hit() {
+    RELAY_HITS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RelayHealthEntry {
+    consecutive_failures: u32,
+    cooldown_until_ms: u64,
+}
+
+/// Tracks per-relay health and exponential failure cooldowns (90s for 429/403, 30s for 5xx/net, cap 15m).
+#[derive(Debug, Default)]
+pub struct RelayPoolHealth {
+    entries: HashMap<String, RelayHealthEntry>,
+}
+
+impl RelayPoolHealth {
+    /// Creates an empty relay health tracker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks `url` healthy after a successful relayed response.
+    pub fn mark_success(&mut self, url: &str) {
+        self.entries.remove(url);
+    }
+
+    /// Records a relay failure with exponential cooldown capped at 15 minutes.
+    pub fn mark_failure_at(&mut self, url: &str, status: Option<u16>, now_millis: u64) {
+        let prev = self.entries.get(url).copied().unwrap_or(RelayHealthEntry {
+            consecutive_failures: 0,
+            cooldown_until_ms: 0,
+        });
+        let consecutive = prev.consecutive_failures.saturating_add(1);
+        let base_ms: u64 = match status {
+            Some(429) | Some(403) => 90_000,
+            _ => 30_000,
+        };
+        let shift = (consecutive - 1).min(10);
+        let cooldown_ms = base_ms.saturating_mul(1u64 << shift).min(15 * 60_000);
+        self.entries.insert(
+            url.to_string(),
+            RelayHealthEntry {
+                consecutive_failures: consecutive,
+                cooldown_until_ms: now_millis.saturating_add(cooldown_ms),
+            },
+        );
+        bansos_log(
+            "warn",
+            "relay cooling down",
+            Some(&format!("url={url} status={} cooldown_ms={cooldown_ms}", status.unwrap_or(0))),
+        );
+    }
+
+    /// Returns `true` when `url` is not currently cooling down.
+    pub fn is_healthy_at(&self, url: &str, now_millis: u64) -> bool {
+        self.entries
+            .get(url)
+            .is_none_or(|e| e.cooldown_until_ms <= now_millis)
+    }
+
+    /// Orders healthy relays with `state.url` prioritized first.
+    pub fn ordered_candidates(&self, state: &RelayState, now_millis: u64) -> Vec<KnownRelay> {
+        let mut healthy: Vec<KnownRelay> = state
+            .relays
+            .iter()
+            .filter(|r| !r.url.is_empty() && self.is_healthy_at(&r.url, now_millis))
+            .cloned()
+            .collect();
+        if !state.url.is_empty() {
+            if let Some(pos) = healthy.iter().position(|r| r.url == state.url) {
+                if pos > 0 {
+                    let active = healthy.remove(pos);
+                    healthy.insert(0, active);
+                }
+            } else if self.is_healthy_at(&state.url, now_millis) {
+                healthy.insert(
+                    0,
+                    KnownRelay {
+                        url: state.url.clone(),
+                        label: None,
+                        added_at: None,
+                        auth: None,
+                    },
+                );
+            }
+        }
+        healthy
+    }
+}
+
+static RELAY_HEALTH: OnceLock<Mutex<RelayPoolHealth>> = OnceLock::new();
+
+fn relay_health() -> &'static Mutex<RelayPoolHealth> {
+    RELAY_HEALTH.get_or_init(|| Mutex::new(RelayPoolHealth::new()))
+}
+
+fn direct_client(proxy_url: Option<&str>, connect_timeout_ms: Option<u64>) -> Result<Client, String> {
+    let mut builder = Client::builder().timeout(Duration::from_secs(300));
+    if let Some(ct) = connect_timeout_ms {
+        builder = builder.connect_timeout(Duration::from_millis(ct));
+    }
+    if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let proxy = Proxy::all(p).map_err(|e| format!("invalid proxy URL '{p}': {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Sends an upstream HTTP request directly or via healthy relays with automatic rolling failover.
+/// Returns `(reqwest::Response, via_label)`.
+pub async fn relay_fetch(
+    target_url: &str,
+    method: Method,
+    headers: &HeaderMap,
+    body: Option<Vec<u8>>,
+    proxy_url: Option<&str>,
+) -> Result<(Response, String), String> {
+    let state = get_relay_state();
+    let parsed_url = Url::parse(target_url).map_err(|e| format!("invalid target URL: {e}"))?;
+    let host_port = match parsed_url.port() {
+        Some(p) => format!("{}:{}", parsed_url.host_str().unwrap_or(""), p),
+        None => parsed_url.host_str().unwrap_or("").to_string(),
+    };
+    let target_origin = format!("{}://{host_port}", parsed_url.scheme());
+    let target_path = match parsed_url.query() {
+        Some(q) => format!("{}?{q}", parsed_url.path()),
+        None => parsed_url.path().to_string(),
+    };
+
+    let candidates = if state.enabled {
+        relay_health()
+            .lock()
+            .map(|h| h.ordered_candidates(&state, now_ms()))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let replay_safe = method != Method::POST;
+    let connect_timeout = if replay_safe {
+        Some(RELAY_CONNECT_TIMEOUT_MS)
+    } else {
+        None
+    };
+
+    for relay in candidates {
+        note_relay_hit();
+        let Ok(client) = direct_client(None, connect_timeout) else {
+            continue;
+        };
+        let mut req_headers = HeaderMap::new();
+        for (k, v) in headers {
+            if k.as_str().eq_ignore_ascii_case("host") {
+                continue;
+            }
+            req_headers.insert(k.clone(), v.clone());
+        }
+        if let Ok(v) = HeaderValue::from_str(&target_origin) {
+            req_headers.insert(HeaderName::from_static("x-relay-target"), v);
+        }
+        if let Ok(v) = HeaderValue::from_str(&target_path) {
+            req_headers.insert(HeaderName::from_static("x-relay-path"), v);
+        }
+        if let Some(ref auth) = relay.auth {
+            if !auth.is_empty() {
+                if let Ok(v) = HeaderValue::from_str(auth) {
+                    req_headers.insert(HeaderName::from_static("x-relay-auth"), v);
+                }
+            }
+        }
+
+        let mut builder = client.request(method.clone(), &relay.url).headers(req_headers);
+        if let Some(ref b) = body {
+            builder = builder.body(b.clone());
+        }
+        match builder.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if status == 401 && relay.auth.is_some() {
+                    let body_txt = resp.text().await.unwrap_or_default();
+                    let worker_unauth = serde_json::from_str::<Value>(&body_txt)
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(|s| s == "unauthorized"))
+                        .unwrap_or(false);
+                    if worker_unauth {
+                        if let Ok(mut h) = relay_health().lock() {
+                            h.mark_failure_at(&relay.url, Some(401), now_ms());
+                        }
+                        continue;
+                    }
+                    // Otherwise re-try direct if needed or treat non-worker 401 as error
+                }
+                if status == 429 || status == 403 || status >= 500 {
+                    if let Ok(mut h) = relay_health().lock() {
+                        h.mark_failure_at(&relay.url, Some(status), now_ms());
+                    }
+                    continue;
+                }
+                if let Ok(mut h) = relay_health().lock() {
+                    h.mark_success(&relay.url);
+                }
+                return Ok((resp, relay.url));
+            }
+            Err(err) => {
+                bansos_log(
+                    "warn",
+                    "relay fetch failed",
+                    Some(&format!("relay={} err={err}", relay.url)),
+                );
+                if let Ok(mut h) = relay_health().lock() {
+                    h.mark_failure_at(&relay.url, None, now_ms());
+                }
+            }
+        }
+    }
+
+    // Direct or explicit proxy (WARP / custom proxy) fallback.
+    let client = direct_client(proxy_url, None)?;
+    let mut builder = client.request(method, target_url).headers(headers.clone());
+    if let Some(b) = body {
+        builder = builder.body(b);
+    }
+    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    let via = proxy_url
+        .filter(|p| !p.trim().is_empty())
+        .map(|_| "warp".to_string())
+        .unwrap_or_else(|| "direct".to_string());
+    Ok((resp, via))
+}
+
+/// Hardened Vercel Edge pass-through relay script (`api/relay.js`).
+pub const VERCEL_RELAY_WORKER: &str = r#"// Only the 2 upstreams jin-bansos talks to. Anything else = open proxy abuse.
+const ALLOWED_TARGETS = ["https://opencode.ai", "https://api.kilo.ai"];
+export const config = { runtime: "edge" };
+export default async function handler(req) {
+  const target = req.headers.get("x-relay-target");
+  const relayPath = req.headers.get("x-relay-path") || "/";
+  if (!target) return new Response(JSON.stringify({ error: "Missing x-relay-target header" }), { status: 400, headers: { "content-type": "application/json" } });
+  const cleanTarget = target.replace(/\/$/, "");
+  if (!ALLOWED_TARGETS.includes(cleanTarget)) return new Response(JSON.stringify({ error: "Forbidden target" }), { status: 403, headers: { "content-type": "application/json" } });
+  if (!relayPath.startsWith("/")) return new Response(JSON.stringify({ error: "Bad path" }), { status: 400, headers: { "content-type": "application/json" } });
+  const targetUrl = cleanTarget + relayPath;
+  const headers = new Headers(req.headers);
+  headers.delete("x-relay-target"); headers.delete("x-relay-path"); headers.delete("host");
+  const response = await fetch(targetUrl, { method: req.method, headers, body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined, duplex: "half" });
+  return new Response(response.body, { status: response.status, headers: response.headers });
+}"#;
+
+/// Generates a hardened Cloudflare Workers relay script with an embedded 32-byte `x-relay-auth` secret.
+pub fn build_cloudflare_relay_worker(relay_auth: &str) -> String {
+    let quoted_auth = serde_json::to_string(relay_auth).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"// jin-bansos relay (cloudflare). Allowlist only — anything else is abuse.
+const ALLOWED_TARGETS = ["https://opencode.ai", "https://api.kilo.ai"];
+const RELAY_AUTH = {quoted_auth};
+const DENY_HEADERS = ["host", "connection", "content-length", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade", "x-relay-target", "x-relay-path", "x-relay-auth"];
+function timingSafeEqualStr(a, b) {{
+  let diff = a.length ^ b.length;
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return diff === 0;
+}}
+const json = (error, status) => new Response(JSON.stringify({{ error }}), {{ status, headers: {{ "content-type": "application/json" }} }});
+export default {{
+  async fetch(request) {{
+    if (!["GET", "POST", "HEAD", "OPTIONS"].includes(request.method)) return json("Method Not Allowed", 405);
+    if (Number(request.headers.get("content-length") || 0) > 32 * 1024 * 1024) return json("Payload Too Large", 413);
+    if (!RELAY_AUTH || !timingSafeEqualStr(request.headers.get("x-relay-auth") || "", RELAY_AUTH)) return json("unauthorized", 401);
+    const target = request.headers.get("x-relay-target");
+    if (!target) return json("Missing x-relay-target header", 400);
+    let targetUrl;
+    try {{ targetUrl = new URL(target); }} catch {{ return json("invalid x-relay-target", 400); }}
+    if (targetUrl.protocol !== "https:") return json("forbidden x-relay-target protocol", 403);
+    if (targetUrl.username || targetUrl.password) return json("forbidden x-relay-target (embedded credentials)", 403);
+    const host = targetUrl.hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".internal."))
+      return json("forbidden x-relay-target (private/loopback host)", 403);
+    if (host.includes(":") && (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb")))
+      return json("forbidden x-relay-target (private/loopback host)", 403);
+    const v4 = host.match(/^(\d{{1,3}})\.(\d{{1,3}})\.(\d{{1,3}})\.(\d{{1,3}})$/);
+    if (v4) {{
+      const [a, b] = [Number(v4[1]), Number(v4[2])];
+      if (a === 0 || a === 10 || a === 127) return json("forbidden x-relay-target (private/loopback host)", 403);
+      if (a === 169 && b === 254) return json("forbidden x-relay-target (private/loopback host)", 403);
+      if (a === 192 && b === 168) return json("forbidden x-relay-target (private/loopback host)", 403);
+      if (a === 172 && b >= 16 && b <= 31) return json("forbidden x-relay-target (private/loopback host)", 403);
+      if (a === 100 && b >= 64 && b <= 127) return json("forbidden x-relay-target (private/loopback host)", 403);
+    }}
+    const cleanTarget = target.replace(/\/$/, "");
+    if (!ALLOWED_TARGETS.includes(cleanTarget)) return json("Forbidden target", 403);
+    const relayPath = request.headers.get("x-relay-path") || "/";
+    if (!relayPath.startsWith("/")) return json("Bad path", 400);
+    const headers = new Headers(request.headers);
+    for (const h of DENY_HEADERS) headers.delete(h);
+    const upstream = await fetch(cleanTarget + relayPath, {{
+      method: request.method,
+      headers,
+      body: request.method !== "GET" && request.method !== "HEAD" ? request.body : undefined,
+    }});
+    return new Response(upstream.body, {{ status: upstream.status, headers: upstream.headers }});
+  }}
+}};"#
+    )
+}
+
+/// Sanitizes a Cloudflare Worker script name (`[a-z0-9-]`, max 58 chars).
+pub fn cloudflare_script_name(name: &str) -> String {
+    let mut slug: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let trimmed = slug.trim_matches('-');
+    let capped: String = trimmed.chars().take(58).collect();
+    if capped.is_empty() {
+        format!("bansos-relay-{}", Utc::now().timestamp())
+    } else {
+        capped
+    }
+}
+
+/// Deploys a public Vercel Edge relay using a user-supplied Vercel API token (not persisted).
+pub async fn deploy_vercel_relay<F: FnMut(&str)>(
+    token: &str,
+    name: &str,
+    mut on_progress: F,
+) -> Result<String, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    on_progress("Uploading relay to Vercel…");
+    let pkg_json = json!({ "name": name, "version": "1.0.0" }).to_string();
+    let vercel_json =
+        json!({ "rewrites": [{ "source": "/(.*)", "destination": "/api/relay" }] }).to_string();
+    let dep_resp = client
+        .post(format!("{VERCEL_API}/v13/deployments"))
+        .bearer_auth(token)
+        .json(&json!({
+            "name": name,
+            "files": [
+                { "file": "api/relay.js", "data": VERCEL_RELAY_WORKER },
+                { "file": "package.json", "data": pkg_json },
+                { "file": "vercel.json", "data": vercel_json }
+            ],
+            "projectSettings": { "framework": Value::Null },
+            "target": "production"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Vercel deploy request failed: {e}"))?;
+
+    if !dep_resp.status().is_success() {
+        let status = dep_resp.status().as_u16();
+        let err_json: Value = dep_resp.json().await.unwrap_or_default();
+        let msg = err_json
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Vercel deploy failed (HTTP {status})"));
+        return Err(msg);
+    }
+
+    let dep_json: Value = dep_resp.json().await.map_err(|e| e.to_string())?;
+    let dep_id = dep_json
+        .get("id")
+        .or_else(|| dep_json.get("uid"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Vercel response missing deployment id".to_string())?;
+    let project_id = dep_json
+        .get("projectId")
+        .and_then(Value::as_str)
+        .unwrap_or(name);
+
+    let _ = client
+        .patch(format!("{VERCEL_API}/v9/projects/{project_id}"))
+        .bearer_auth(token)
+        .json(&json!({ "ssoProtection": Value::Null }))
+        .send()
+        .await;
+
+    on_progress("Waiting for deployment to go live…");
+    let start = now_ms();
+    while now_ms().saturating_sub(start) < 120_000 {
+        let poll = client
+            .get(format!("{VERCEL_API}/v13/deployments/{dep_id}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let j: Value = poll.json().await.map_err(|e| e.to_string())?;
+        match j.get("readyState").and_then(Value::as_str) {
+            Some("READY") => {
+                let url = j
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "deployment ready but URL missing".to_string())?;
+                return Ok(format!("https://{url}"));
+            }
+            Some(st @ ("ERROR" | "CANCELED")) => {
+                return Err(format!("Deployment failed: {st}"));
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    Err("Deployment timed out (120s)".to_string())
+}
+
+fn build_cf_multipart(boundary: &str, script: &str, metadata_json: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(script.len() + metadata_json.len() + 512);
+    let parts = [
+        (
+            "index.js",
+            "index.js",
+            "application/javascript+module",
+            script.as_bytes(),
+        ),
+        (
+            "metadata",
+            "metadata.json",
+            "application/json",
+            metadata_json.as_bytes(),
+        ),
+    ];
+    for (name, filename, ct, bytes) in parts {
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        out.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n")
+                .as_bytes(),
+        );
+        out.extend_from_slice(format!("Content-Type: {ct}\r\n\r\n").as_bytes());
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    out
+}
+
+/// Deploys a hardened Cloudflare Workers relay with a fresh 32-byte `x-relay-auth` secret.
+/// Returns `(relay_url, auth_secret)`. Token is never persisted to disk.
+pub async fn deploy_cloudflare_relay<F: FnMut(&str)>(
+    token: &str,
+    name: &str,
+    mut on_progress: F,
+) -> Result<(String, String), String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    on_progress("Inspecting Cloudflare accounts…");
+    let acc_resp = client
+        .get(format!("{CLOUDFLARE_API}/accounts?per_page=10"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Cloudflare accounts lookup failed: {e}"))?;
+    if !acc_resp.status().is_success() {
+        let status = acc_resp.status().as_u16();
+        let err_txt = acc_resp.text().await.unwrap_or_default();
+        return Err(format!("Cloudflare accounts failed (HTTP {status}): {err_txt}"));
+    }
+    let acc_json: Value = acc_resp.json().await.map_err(|e| e.to_string())?;
+    let account_id = acc_json
+        .get("result")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|a| a.get("id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "No Cloudflare account found for API token".to_string())?
+        .to_string();
+
+    let script_name = cloudflare_script_name(name);
+    let relay_auth = format!(
+        "{}{}",
+        Uuid::new_v4().as_simple(),
+        Uuid::new_v4().as_simple()
+    );
+    let worker_src = build_cloudflare_relay_worker(&relay_auth);
+    let metadata_json = json!({
+        "main_module": "index.js",
+        "compatibility_date": "2024-03-20",
+        "observability": { "enabled": true }
+    })
+    .to_string();
+    let boundary = format!("----jinBansos{}", Uuid::new_v4().as_simple());
+    let multipart_body = build_cf_multipart(&boundary, &worker_src, &metadata_json);
+
+    on_progress("Uploading hardened relay Worker to Cloudflare…");
+    let upload_resp = client
+        .put(format!(
+            "{CLOUDFLARE_API}/accounts/{account_id}/workers/scripts/{script_name}"
+        ))
+        .bearer_auth(token)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(multipart_body)
+        .send()
+        .await
+        .map_err(|e| format!("Cloudflare Worker upload failed: {e}"))?;
+
+    if !upload_resp.status().is_success() {
+        let status = upload_resp.status().as_u16();
+        let err_txt = upload_resp.text().await.unwrap_or_default();
+        return Err(format!("Cloudflare Worker upload failed (HTTP {status}): {err_txt}"));
+    }
+
+    let _ = client
+        .post(format!(
+            "{CLOUDFLARE_API}/accounts/{account_id}/workers/scripts/{script_name}/subdomain"
+        ))
+        .bearer_auth(token)
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await;
+
+    on_progress("Reading workers.dev routing…");
+    let sub_resp = client
+        .get(format!(
+            "{CLOUDFLARE_API}/accounts/{account_id}/workers/subdomain"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await;
+
+    let sub_resp = match sub_resp {
+        Ok(r) => r,
+        Err(e) => {
+            delete_cf_script(&client, &account_id, &script_name, token).await;
+            return Err(format!("Failed to read workers.dev subdomain: {e}"));
+        }
+    };
+    if !sub_resp.status().is_success() {
+        let status = sub_resp.status().as_u16();
+        delete_cf_script(&client, &account_id, &script_name, token).await;
+        return Err(format!("Failed to read workers.dev subdomain (HTTP {status})"));
+    }
+    let sub_json: Value = match sub_resp.json().await {
+        Ok(j) => j,
+        Err(e) => {
+            delete_cf_script(&client, &account_id, &script_name, token).await;
+            return Err(e.to_string());
+        }
+    };
+    let Some(subdomain) = sub_json
+        .pointer("/result/subdomain")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        delete_cf_script(&client, &account_id, &script_name, token).await;
+        return Err("Worker deployed but workers.dev subdomain is unavailable".to_string());
+    };
+
+    on_progress("Relay live — you're behind Cloudflare's egress now");
+    Ok((
+        format!("https://{script_name}.{subdomain}.workers.dev"),
+        relay_auth,
+    ))
+}
+
+async fn delete_cf_script(client: &Client, account_id: &str, script_name: &str, token: &str) {
+    let _ = client
+        .delete(format!(
+            "{CLOUDFLARE_API}/accounts/{account_id}/workers/scripts/{script_name}"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await;
+}

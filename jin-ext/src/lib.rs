@@ -1,6 +1,7 @@
 //! Extensions, `SKILL.md` skills, sandboxed JS codemode execution, dynamic tool
 //! bridges, and MCP client (`stdio` + HTTP streamable) for Jin Agent v0.91.x.
 
+pub mod bansos;
 pub mod bridge;
 pub mod codemode;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod mcp;
 pub mod mcp_server;
 pub mod skills;
 
+pub use bansos::{install_builtin_extension, register_native_bansos_tool};
 pub use bridge::{
     load_mcp_configs, register_mcp_server, register_trusted_extensions, CodemodeTool,
     ExtensionToolAdapter, ExtensionTrustStore, McpRegistrationReport, McpToolAdapter,
@@ -238,5 +240,38 @@ mod tests {
         std::fs::write(src.join("extension.toml"), "name = \"my-ext\"\nversion = \"0.1.0\"\n").expect("write");
         let installed = install_extension_source(&src.to_string_lossy(), &dest_root).expect("install");
         assert!(installed.join("extension.toml").is_file());
+    }
+
+    #[tokio::test]
+    async fn embedded_bansos_extension_installs_and_honors_kill_switch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ext_root = tmp.path().join("extensions");
+        let installed = install_extension_source("jin-bansos", &ext_root).expect("install builtin");
+        assert!(installed.join("extension.toml").is_file());
+        assert!(installed.join("README.md").is_file());
+        assert!(installed.join("SKILL.md").is_file());
+        assert!(tmp.path().join("skills").join("jin-bansos").join("SKILL.md").is_file());
+
+        let mut mgr = ExtensionManager::new();
+        let found = mgr.discover_dir(&ext_root).expect("discover");
+        assert_eq!(found, vec!["jin-bansos"]);
+        mgr.acknowledge("jin-bansos", "reviewed").expect("ack");
+        mgr.trust("jin-bansos", "approved").expect("trust");
+
+        let shared_mgr = Arc::new(RwLock::new(mgr));
+        let registry = ToolRegistry::empty();
+        let tools = register_trusted_extensions(Arc::clone(&shared_mgr), &registry).expect("register");
+        assert!(tools.contains(&"bansos_status".to_string()));
+        assert!(tools.contains(&"bansos_models".to_string()));
+        assert!(tools.contains(&"bansos_relay".to_string()));
+        assert!(tools.contains(&"bansos_warp".to_string()));
+        assert!(tools.contains(&"bansos_proxy".to_string()));
+
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let res = registry.execute("bansos_models", "{}", &ctx).await.expect("bansos_models");
+        assert!(res.output.contains("kilo-auto/free"));
+
+        shared_mgr.write().expect("lock").kill("jin-bansos", "test kill").expect("kill");
+        assert!(registry.execute("bansos_models", "{}", &ctx).await.is_err());
     }
 }
