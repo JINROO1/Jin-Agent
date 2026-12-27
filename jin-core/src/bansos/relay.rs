@@ -429,7 +429,8 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 static DEFAULT_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 static NO_PROXY_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
-fn build_client(
+/// Builds a configured `reqwest::Client` with optional proxy, env-proxy bypass, and DNS pinning.
+pub fn build_client(
     proxy_url: Option<&str>,
     connect_timeout_ms: u64,
     disable_env_proxy: bool,
@@ -757,7 +758,9 @@ async fn resolve_via_doh(host: &str, port: u16) -> Vec<SocketAddr> {
     Vec::new()
 }
 
-async fn resolve_ipv4_addrs(url: &Url, skip_system_dns: bool) -> Option<(String, Vec<SocketAddr>)> {
+/// Resolves IPv4 addresses for `url` using cache, system DNS (unless skipped),
+/// pure-Rust DNS-over-UDP, and DNS-over-HTTPS fallbacks.
+pub async fn resolve_ipv4_addrs(url: &Url, skip_system_dns: bool) -> Option<(String, Vec<SocketAddr>)> {
     let host = url.host_str()?;
     // Skip if already a literal IP address.
     if host.parse::<IpAddr>().is_ok() || host.starts_with('[') {
@@ -791,7 +794,9 @@ async fn resolve_ipv4_addrs(url: &Url, skip_system_dns: bool) -> Option<(String,
     None
 }
 
-async fn send_request_with_fallback(
+/// Sends an HTTP request with automatic Termux/musl DNS-over-UDP, DoH, IPv4,
+/// and no-proxy fallback, returning the full error cause chain on failure.
+pub async fn send_request_with_fallback(
     url: &str,
     method: Method,
     headers: &HeaderMap,

@@ -18,12 +18,31 @@ use std::time::{Duration, Instant};
 /// Slash commands advertised by the autocomplete bar and command palette.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/help", "Open help & shortcuts overlay"),
+    ("/sessions", "Manage sessions: /sessions [filter]"),
+    ("/new", "Start a new session: /new [name]"),
+    ("/resume", "Resume session by id/name (latest if empty)"),
+    ("/fork", "Fork active session: /fork [name]"),
+    ("/delete", "Delete saved session: /delete <id|name>"),
+    ("/save", "Save active session to disk now"),
+    ("/tree", "Open session tree (open/new/fork/rename/delete)"),
+    ("/rename", "Rename active session: /rename <name>"),
+    ("/cd", "Switch working directory: /cd <path>"),
+    ("/context", "Show active context, tokens, tools & instructions"),
+    ("/checkpoints", "List turn file checkpoints for rollback"),
+    ("/rollback", "Restore recent checkpoint(s): /rollback [n]"),
+    ("/mode", "Switch prompt mode: default|chat|code|plan|review"),
+    ("/run", "Run shell command directly: /run <cmd> (or !<cmd>)"),
+    ("/memories", "Search long-term memory bank: /memories [query]"),
+    ("/review", "Run local heuristic code review on Git diff"),
+    ("/commit", "Suggest Conventional Commit or commit staged diff"),
+    ("/stats", "Show session & global usage/cost statistics"),
+    ("/cost", "Alias for /stats"),
+    ("/logs", "Inspect recent diagnostic logs: /logs [n]"),
+    ("/queue", "View or clear queued prompts: /queue [clear]"),
     ("/theme", "Switch theme: /theme <name>"),
     ("/model", "Open searchable model picker"),
     ("/provider", "Open searchable provider picker"),
     ("/login", "Configure provider API key inside TUI"),
-    ("/tree", "Open session tree (open/fork/rename/delete)"),
-    ("/rename", "Rename active session: /rename <name>"),
     ("/compact", "Run context-projection compaction"),
     ("/search", "Search transcript: /search <query>"),
     ("/latest", "Jump to latest message"),
@@ -252,6 +271,14 @@ pub struct AppState {
     pub tree_selected: usize,
     /// Inline rename buffer inside `/tree`.
     pub tree_renaming: Option<String>,
+    /// Live filter text inside `/sessions` / `/tree`.
+    pub tree_filter: String,
+    /// True while typing a live filter inside `/sessions` / `/tree`.
+    pub tree_filtering: bool,
+    /// Two-step delete confirmation inside `/sessions` / `/tree`.
+    pub tree_confirm_delete: bool,
+    /// Active prompt mode (`default`, `chat`, `code`, `plan`, `review`).
+    pub active_mode: String,
     /// Active provider name.
     pub provider: String,
     /// Active model name.
@@ -417,6 +444,10 @@ impl AppState {
             session_tree: Vec::new(),
             tree_selected: 0,
             tree_renaming: None,
+            tree_filter: String::new(),
+            tree_filtering: false,
+            tree_confirm_delete: false,
+            active_mode: "default".into(),
             provider,
             model,
             thinking_level,
@@ -581,6 +612,46 @@ impl AppState {
                     .filter(|n| n.starts_with(&arg))
                     .map(|n| (format!("/export {n}"), "export format".into()))
                     .collect(),
+                "/mode" => [
+                    ("default", "Balanced software engineering agent"),
+                    ("chat", "Concise conversational assistant"),
+                    ("code", "Focused coding, minimal chatter"),
+                    ("plan", "Architecture & step-by-step planning first"),
+                    ("review", "Critical code reviewer & bug hunter"),
+                ]
+                .iter()
+                .filter(|(n, _)| n.starts_with(&arg))
+                .map(|(n, d)| (format!("/mode {n}"), (*d).into()))
+                .collect(),
+                "/logs" => ["10", "25", "50", "100"]
+                    .iter()
+                    .filter(|n| n.starts_with(&arg))
+                    .map(|n| (format!("/logs {n}"), "recent log lines".into()))
+                    .collect(),
+                "/queue" => [("clear", "Clear all queued prompts")]
+                    .iter()
+                    .filter(|(n, _)| n.starts_with(&arg))
+                    .map(|(n, d)| (format!("/queue {n}"), (*d).into()))
+                    .collect(),
+                "/rollback" => ["1", "2", "3", "5"]
+                    .iter()
+                    .filter(|n| n.starts_with(&arg))
+                    .map(|n| (format!("/rollback {n}"), "checkpoints to restore".into()))
+                    .collect(),
+                "/sessions" | "/resume" | "/delete" => self
+                    .session_tree
+                    .iter()
+                    .filter(|s| {
+                        arg.is_empty()
+                            || fuzzy_match(&s.name, &arg)
+                            || s.id.to_ascii_lowercase().starts_with(&arg)
+                    })
+                    .take(12)
+                    .map(|s| {
+                        let short_id: String = s.id.chars().take(8).collect();
+                        (format!("{cmd} {short_id}"), s.name.clone())
+                    })
+                    .collect(),
                 "/provider" => self
                     .available_providers
                     .iter()
@@ -639,6 +710,22 @@ impl AppState {
                 fuzzy_match(cmd, &self.modal_query) || fuzzy_match(desc, &self.modal_query)
             })
             .map(|(c, d)| ((*c).to_string(), (*d).to_string()))
+            .collect()
+    }
+
+    /// Returns sessions matching `tree_filter` inside the unified `/sessions` / `/tree` modal.
+    pub fn filtered_session_tree(&self) -> Vec<&SessionTreeEntry> {
+        let q = self.tree_filter.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.session_tree.iter().collect();
+        }
+        self.session_tree
+            .iter()
+            .filter(|s| {
+                fuzzy_match(&s.name, &q)
+                    || s.id.to_ascii_lowercase().contains(&q)
+                    || s.workdir.to_ascii_lowercase().contains(&q)
+            })
             .collect()
     }
 

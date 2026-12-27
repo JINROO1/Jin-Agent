@@ -433,4 +433,87 @@ mod tests {
         assert!(text.contains("error"));
         assert!(text.contains("timeout reached"));
     }
+
+    #[test]
+    fn new_commands_autocomplete_and_session_tree_filter_work() {
+        let mut state = sample_state();
+        for expected in [
+            "/sessions", "/new", "/resume", "/fork", "/delete", "/save",
+            "/cd", "/context", "/checkpoints", "/rollback", "/mode",
+            "/run", "/memories", "/review", "/commit", "/stats", "/cost",
+            "/logs", "/queue",
+        ] {
+            assert!(
+                SLASH_COMMANDS.iter().any(|(c, _)| *c == expected),
+                "missing slash command {expected}"
+            );
+        }
+
+        state.input.set("/mode p");
+        let mode_sugg = state.slash_suggestions();
+        assert_eq!(mode_sugg.len(), 1);
+        assert_eq!(mode_sugg[0].0, "/mode plan");
+
+        state.input.set("/queue c");
+        assert!(state.slash_suggestions().iter().any(|(c, _)| c == "/queue clear"));
+
+        state.input.set("/logs ");
+        assert!(state.slash_suggestions().len() >= 3);
+
+        state.input.set("/rollback ");
+        assert!(state.slash_suggestions().iter().any(|(c, _)| c == "/rollback 1"));
+
+        state.session_tree = vec![
+            SessionTreeEntry {
+                id: "11111111-1111-1111-1111-111111111111".into(),
+                name: "alpha-termux-dns".into(),
+                parent_id: None,
+                workdir: "/tmp/alpha".into(),
+                message_count: 4,
+            },
+            SessionTreeEntry {
+                id: "22222222-2222-2222-2222-222222222222".into(),
+                name: "beta-refactor".into(),
+                parent_id: Some("11111111-1111-1111-1111-111111111111".into()),
+                workdir: "/tmp/beta".into(),
+                message_count: 9,
+            },
+        ];
+        state.input.set("/sessions dns");
+        let ss = state.slash_suggestions();
+        assert_eq!(ss.len(), 1);
+        assert_eq!(ss[0].0, "/sessions 11111111");
+
+        state.tree_filter = "beta".into();
+        let filtered = state.filtered_session_tree();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "beta-refactor");
+
+        state.modal = ActiveModal::Tree;
+        state.tree_confirm_delete = true;
+        let mut term = Terminal::new(TestBackend::new(90, 24)).expect("backend");
+        term.draw(|f| draw(f, &state)).expect("draw tree modal");
+        let rendered: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(rendered.contains("confirm"));
+        assert!(rendered.contains("beta-refactor"));
+    }
+
+    #[test]
+    fn mode_context_and_stats_formatters_work() {
+        let mut state = sample_state();
+        assert!(runner::mode_system_prompt("plan").is_some());
+        assert!(runner::mode_system_prompt("review").is_some());
+        assert!(runner::mode_system_prompt("invalid").is_none());
+
+        state.active_mode = "code".into();
+        let ctx_text = runner::format_context_summary(&state, 3, &["JIN.md".into()]);
+        assert!(ctx_text.contains("Mode: code"));
+        assert!(ctx_text.contains("Checkpoints: 3"));
+        assert!(ctx_text.contains("JIN.md"));
+
+        state.session.add_tool_result("t1", "git_status", "clean", true);
+        let stats_text = runner::format_stats_summary(&state.session, &[]);
+        assert!(stats_text.contains("Tool calls: 1"));
+        assert!(stats_text.contains("git_status(1)"));
+    }
 }

@@ -82,19 +82,14 @@ pub struct ProviderRegistry {
 impl ProviderRegistry {
     /// Builds a registry from [`JinConfig`].
     pub fn from_config(config: &JinConfig) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(180))
-            .build()
-            .unwrap_or_default();
         let presets = config.all_providers();
         let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
         for preset in &presets {
             let api_key = config.resolve_api_key(preset);
             let p: Arc<dyn Provider> = match preset.protocol {
-                ProviderProtocol::Anthropic => Arc::new(AnthropicProvider { preset: preset.clone(), api_key, client: client.clone() }),
-                ProviderProtocol::OpenAiCompat => Arc::new(OpenAiCompatProvider { preset: preset.clone(), api_key, client: client.clone() }),
-                ProviderProtocol::Gemini => Arc::new(GeminiProvider { preset: preset.clone(), api_key, client: client.clone() }),
+                ProviderProtocol::Anthropic => Arc::new(AnthropicProvider { preset: preset.clone(), api_key }),
+                ProviderProtocol::OpenAiCompat => Arc::new(OpenAiCompatProvider { preset: preset.clone(), api_key }),
+                ProviderProtocol::Gemini => Arc::new(GeminiProvider { preset: preset.clone(), api_key }),
                 ProviderProtocol::LocalEcho => Arc::new(LocalEchoProvider { preset: preset.clone() }),
             };
             providers.insert(preset.id.clone(), p);
@@ -121,7 +116,6 @@ impl ProviderRegistry {
                 Arc::new(OpenAiCompatProvider {
                     preset: bansos_preset,
                     api_key: None,
-                    client,
                 }),
             );
         }
@@ -174,7 +168,7 @@ impl Provider for LocalEchoProvider {
     }
 }
 
-struct AnthropicProvider { preset: ProviderPreset, api_key: Option<String>, client: reqwest::Client }
+struct AnthropicProvider { preset: ProviderPreset, api_key: Option<String> }
 #[async_trait]
 impl Provider for AnthropicProvider {
     fn id(&self) -> &str { &self.preset.id }
@@ -194,7 +188,16 @@ impl Provider for AnthropicProvider {
             body["temperature"] = json!(request.temperature);
         }
         let url = format!("{}/v1/messages", self.preset.base_url.trim_end_matches('/'));
-        let resp = self.client.post(&url).header("x-api-key", key).header("anthropic-version", "2023-06-01").header("content-type", "application/json").json(&body).send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        headers.insert("anthropic-version", reqwest::header::HeaderValue::from_static("2023-06-01"));
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(&key) {
+            headers.insert("x-api-key", val);
+        }
+        let payload = serde_json::to_vec(&body).map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+        let resp = crate::bansos::send_request_with_fallback(&url, reqwest::Method::POST, &headers, Some(&payload), None, Some(20_000))
+            .await
+            .map_err(|message| CoreError::Provider { provider: self.preset.id.clone(), message })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -368,7 +371,7 @@ fn bansos_loopback_client() -> reqwest::Client {
         .clone()
 }
 
-struct OpenAiCompatProvider { preset: ProviderPreset, api_key: Option<String>, client: reqwest::Client }
+struct OpenAiCompatProvider { preset: ProviderPreset, api_key: Option<String> }
 #[async_trait]
 impl Provider for OpenAiCompatProvider {
     fn id(&self) -> &str { &self.preset.id }
@@ -394,10 +397,23 @@ impl Provider for OpenAiCompatProvider {
         if let Some(priority) = request.compat.vllm_priority { body["priority"] = json!(priority); }
         if request.compat.supports_mid_convo_effort && request.thinking_level != ThinkingLevel::Off { body["reasoning_effort"] = json!(request.thinking_level.to_string()); }
         let url = format!("{effective_base_url}/chat/completions");
-        let http = if is_bansos { bansos_loopback_client() } else { self.client.clone() };
-        let mut req_builder = http.post(&url).header("content-type", "application/json").json(&body);
-        if let Some(key) = &self.api_key { req_builder = req_builder.bearer_auth(key); }
-        let resp = req_builder.send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+        let resp = if is_bansos {
+            let mut req_builder = bansos_loopback_client().post(&url).header("content-type", "application/json").json(&body);
+            if let Some(key) = &self.api_key { req_builder = req_builder.bearer_auth(key); }
+            req_builder.send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: crate::bansos::format_reqwest_error(&e) })?
+        } else {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+            if let Some(key) = &self.api_key {
+                if let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
+                    headers.insert(reqwest::header::AUTHORIZATION, val);
+                }
+            }
+            let payload = serde_json::to_vec(&body).map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+            crate::bansos::send_request_with_fallback(&url, reqwest::Method::POST, &headers, Some(&payload), None, Some(20_000))
+                .await
+                .map_err(|message| CoreError::Provider { provider: self.preset.id.clone(), message })?
+        };
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -708,7 +724,7 @@ async fn flush_response_tools(tools: &mut HashMap<String, (String, String)>, tx:
     }
 }
 
-struct GeminiProvider { preset: ProviderPreset, api_key: Option<String>, client: reqwest::Client }
+struct GeminiProvider { preset: ProviderPreset, api_key: Option<String> }
 #[async_trait]
 impl Provider for GeminiProvider {
     fn id(&self) -> &str { &self.preset.id }
@@ -725,7 +741,15 @@ impl Provider for GeminiProvider {
             body["tools"] = json!([{ "functionDeclarations": decls }]);
         }
         let url = format!("{}/models/{}:streamGenerateContent?alt=sse", self.preset.base_url.trim_end_matches('/'), request.model);
-        let resp = self.client.post(&url).header("x-goog-api-key", key).header("content-type", "application/json").json(&body).send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(&key) {
+            headers.insert("x-goog-api-key", val);
+        }
+        let payload = serde_json::to_vec(&body).map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+        let resp = crate::bansos::send_request_with_fallback(&url, reqwest::Method::POST, &headers, Some(&payload), None, Some(20_000))
+            .await
+            .map_err(|message| CoreError::Provider { provider: self.preset.id.clone(), message })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();

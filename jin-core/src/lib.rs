@@ -14,6 +14,7 @@ pub mod resilience;
 pub mod session;
 pub mod subagent_runner;
 pub mod tools;
+pub mod tools_ext;
 
 pub use agent::{Agent, AgentConfig, AgentEvent};
 pub use ast_match::{search_dir as ast_search_dir, search_source_pattern as ast_search_source, AstMatch};
@@ -334,5 +335,144 @@ fn run() {
         assert!(!ld.observe("read", "{}"));
         assert!(!ld.observe("read", "{}"));
         assert!(ld.observe("read", "{}"));
+    }
+
+    #[test]
+    fn session_auto_title_and_checkpoint_summaries_work() {
+        let mut s = Session::new("default", "/tmp");
+        assert!(s.auto_title_if_untitled("Fix the Termux DNS timeout issue\nextra line"));
+        assert_eq!(s.name, "Fix the Termux DNS timeout issue");
+        assert!(!s.auto_title_if_untitled("Another prompt should not overwrite"));
+        assert_eq!(s.name, "Fix the Termux DNS timeout issue");
+
+        let mut cmd_s = Session::new("new", "/tmp");
+        assert!(!cmd_s.auto_title_if_untitled("/help"));
+        assert!(cmd_s.auto_title_if_untitled(&"x".repeat(60)));
+        assert!(cmd_s.name.ends_with('…'));
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let f = tmp.path().join("x.txt");
+        atomic_write_file(&f, b"0").expect("init");
+        let mut cp = CheckpointManager::new(10);
+        cp.begin_turn("t1");
+        cp.snapshot_file(&f);
+        atomic_write_file(&f, b"1").expect("w1");
+        cp.commit_turn();
+        cp.begin_turn("t2");
+        cp.snapshot_file(&f);
+        atomic_write_file(&f, b"2").expect("w2");
+        cp.commit_turn();
+        let summaries = cp.summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].0, "t2");
+        assert_eq!(summaries[1].0, "t1");
+        let undone = cp.rollback_n(2).expect("rollback_n");
+        assert_eq!(undone.len(), 2);
+        assert_eq!(std::fs::read_to_string(&f).expect("read"), "0");
+    }
+
+    #[test]
+    fn web_fetch_ssrf_guard_and_html_stripping() {
+        use crate::tools_ext::{html_to_text, is_globally_routable_ip, validate_fetch_url};
+        use std::net::IpAddr;
+
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://example.com/a",
+            "http://user:pass@example.com/",
+            "http://localhost:3000/",
+            "http://foo.localhost/",
+            "http://127.0.0.1/",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://192.168.1.10/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/",
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            "http://[fc00::1]/",
+            "http://metadata.google.internal/",
+        ] {
+            assert!(validate_fetch_url(bad).is_err(), "expected SSRF block for {bad}");
+        }
+        assert!(validate_fetch_url("https://example.com/docs").is_ok());
+        assert!(is_globally_routable_ip("1.1.1.1".parse::<IpAddr>().expect("ip")));
+        assert!(!is_globally_routable_ip("::ffff:127.0.0.1".parse::<IpAddr>().expect("ip")));
+
+        let html = "<!DOCTYPE html><html><head><style>body{color:red}</style><script>alert(1)</script></head><body><!-- secret --><h1>Hello &amp; Welcome</h1><p>Line <b>two</b> &lt;ok&gt;.</p></body></html>";
+        let text = html_to_text(html);
+        assert!(text.contains("Hello & Welcome"));
+        assert!(text.contains("Line two <ok>."));
+        assert!(!text.contains("alert(1)"));
+        assert!(!text.contains("color:red"));
+        assert!(!text.contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn extended_file_outline_and_git_tools() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
+        let reg = ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None);
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+
+        // Ensure all new tools are registered and read-only classification matches.
+        for t in [
+            "web_fetch", "multi_edit", "delete_file", "move_file",
+            "git_status", "git_diff", "git_log", "git_commit",
+            "symbol_outline", "run_tests", "termux_api",
+        ] {
+            assert!(reg.get_tool(t).is_some(), "missing tool {t}");
+        }
+        assert!(is_read_only_tool("web_fetch"));
+        assert!(is_read_only_tool("git_status"));
+        assert!(is_read_only_tool("symbol_outline"));
+        assert!(!is_read_only_tool("delete_file"));
+
+        // multi_edit atomicity: second failing edit must leave first file untouched.
+        std::fs::write(tmp.path().join("a.rs"), "pub fn alpha() {}\n").expect("a");
+        std::fs::write(tmp.path().join("b.rs"), "pub struct Beta;\n").expect("b");
+        let bad = reg.execute(
+            "multi_edit",
+            r#"{"edits":[{"path":"a.rs","old_text":"alpha","new_text":"gamma"},{"path":"b.rs","old_text":"MISSING","new_text":"Delta"}]}"#,
+            &ctx,
+        ).await;
+        assert!(bad.is_err());
+        assert!(std::fs::read_to_string(tmp.path().join("a.rs")).expect("r").contains("alpha"));
+
+        reg.execute(
+            "multi_edit",
+            r#"{"edits":[{"path":"a.rs","old_text":"alpha","new_text":"gamma"},{"path":"b.rs","old_text":"Beta","new_text":"Delta"}]}"#,
+            &ctx,
+        ).await.expect("multi_edit ok");
+        assert!(std::fs::read_to_string(tmp.path().join("a.rs")).expect("r").contains("gamma"));
+        assert!(std::fs::read_to_string(tmp.path().join("b.rs")).expect("r").contains("Delta"));
+
+        // symbol_outline
+        let outline = reg.execute("symbol_outline", r#"{"path":"a.rs"}"#, &ctx).await.expect("outline");
+        assert!(outline.output.contains("pub fn gamma()"));
+
+        // move_file & delete_file + escape rejection
+        assert!(reg.execute("delete_file", r#"{"path":"../escape.txt"}"#, &ctx).await.is_err());
+        assert!(reg.execute("move_file", r#"{"source":"a.rs","dest":"../escape.rs"}"#, &ctx).await.is_err());
+        reg.execute("move_file", r#"{"source":"a.rs","dest":"sub/gamma.rs"}"#, &ctx).await.expect("move");
+        assert!(!tmp.path().join("a.rs").exists());
+        assert!(tmp.path().join("sub/gamma.rs").exists());
+        reg.execute("delete_file", r#"{"path":"sub/gamma.rs"}"#, &ctx).await.expect("delete");
+        assert!(!tmp.path().join("sub/gamma.rs").exists());
+
+        // git_status / git_commit / git_log / git_diff inside temp git repo
+        let ok = std::process::Command::new("git").arg("init").current_dir(tmp.path()).status().expect("git init").success();
+        assert!(ok);
+        std::process::Command::new("git").args(["config", "user.email", "test@jin.local"]).current_dir(tmp.path()).status().expect("email");
+        std::process::Command::new("git").args(["config", "user.name", "Jin Test"]).current_dir(tmp.path()).status().expect("name");
+        let st = reg.execute("git_status", "{}", &ctx).await.expect("git_status");
+        assert!(st.output.contains("b.rs"));
+        let commit = reg.execute("git_commit", r#"{"message":"feat: initial","stage_all":true}"#, &ctx).await.expect("git_commit");
+        assert!(commit.output.contains("feat: initial"));
+        let log = reg.execute("git_log", r#"{"limit":5}"#, &ctx).await.expect("git_log");
+        assert!(log.output.contains("feat: initial"));
+        std::fs::write(tmp.path().join("b.rs"), "pub struct DeltaV2;\n").expect("b2");
+        let diff = reg.execute("git_diff", "{}", &ctx).await.expect("git_diff");
+        assert!(diff.output.contains("DeltaV2"));
     }
 }

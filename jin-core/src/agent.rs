@@ -178,6 +178,7 @@ impl Agent {
         cancel_rx: Option<watch::Receiver<bool>>,
     ) -> Result<String, CoreError> {
         let sanitized_prompt = self.redactor.redact(prompt);
+        self.session.auto_title_if_untitled(&sanitized_prompt);
         self.session.add_user_message(&sanitized_prompt);
         self.checkpoints.begin_turn(sanitized_prompt.chars().take(40).collect::<String>());
         let mut loop_detector = LoopDetector::default();
@@ -343,10 +344,22 @@ impl Agent {
                         let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
                         continue;
                     }
-                    if matches!(tc.name.as_str(), "write" | "edit" | "hashline_edit") {
+                    if matches!(tc.name.as_str(), "write" | "edit" | "hashline_edit" | "delete_file" | "move_file" | "multi_edit") {
                         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&tc.arguments) {
-                            if let Some(rel) = parsed.get("path").and_then(serde_json::Value::as_str) {
-                                let p = PathBuf::from(rel);
+                            let mut to_snap: Vec<PathBuf> = Vec::new();
+                            for key in ["path", "source", "dest"] {
+                                if let Some(rel) = parsed.get(key).and_then(serde_json::Value::as_str) {
+                                    to_snap.push(PathBuf::from(rel));
+                                }
+                            }
+                            if let Some(edits) = parsed.get("edits").and_then(serde_json::Value::as_array) {
+                                for item in edits {
+                                    if let Some(rel) = item.get("path").and_then(serde_json::Value::as_str) {
+                                        to_snap.push(PathBuf::from(rel));
+                                    }
+                                }
+                            }
+                            for p in to_snap {
                                 let full = if p.is_absolute() { p } else { tool_ctx.workdir.join(p) };
                                 self.checkpoints.snapshot_file(&full);
                             }
@@ -379,6 +392,14 @@ impl Agent {
             .rollback_last()
             .map_err(CoreError::Io)
     }
+    /// Returns `(label, paths)` summaries for committed checkpoints, newest first.
+    pub fn checkpoint_summaries(&self) -> Vec<(String, Vec<PathBuf>)> {
+        self.checkpoints.summaries()
+    }
+    /// Rolls back up to `count` recent committed checkpoints, newest first.
+    pub fn rollback_checkpoints(&mut self, count: usize) -> Result<Vec<(String, Vec<PathBuf>)>, CoreError> {
+        self.checkpoints.rollback_n(count).map_err(CoreError::Io)
+    }
     /// Triggers manual context compaction.
     pub fn compact_now(&mut self) -> (usize, usize) { let r = self.compactor.compact(&mut self.session); self.auto_save(); (r.original_tokens, r.compacted_tokens) }
     /// Session ref.
@@ -387,6 +408,15 @@ impl Agent {
     pub fn session_mut(&mut self) -> &mut Session { &mut self.session }
     /// Replace session.
     pub fn set_session(&mut self, session: Session) { self.session = session; }
+    /// Updates the active session working directory and persists if enabled.
+    pub fn set_workdir(&mut self, workdir: PathBuf) {
+        self.session.set_workdir(workdir);
+        self.auto_save();
+    }
+    /// Returns the active system prompt.
+    pub fn system_prompt(&self) -> &str { &self.config.system_prompt }
+    /// Updates the active system prompt (e.g. for `/mode`).
+    pub fn set_system_prompt(&mut self, prompt: String) { self.config.system_prompt = prompt; }
     /// Config ref.
     pub fn config(&self) -> &AgentConfig { &self.config }
     /// Dynamically update config.

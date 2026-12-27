@@ -116,6 +116,17 @@ impl ToolRegistry {
         reg.register(Arc::new(ReflectTool { memory: Arc::clone(&memory) }));
         reg.register(Arc::new(MemoryEditTool { memory: Arc::clone(&memory) }));
         reg.register(Arc::new(LearnTool { memory }));
+        reg.register(Arc::new(crate::tools_ext::WebFetchTool));
+        reg.register(Arc::new(crate::tools_ext::MultiEditTool));
+        reg.register(Arc::new(crate::tools_ext::DeleteFileTool));
+        reg.register(Arc::new(crate::tools_ext::MoveFileTool));
+        reg.register(Arc::new(crate::tools_ext::GitStatusTool));
+        reg.register(Arc::new(crate::tools_ext::GitDiffTool));
+        reg.register(Arc::new(crate::tools_ext::GitLogTool));
+        reg.register(Arc::new(crate::tools_ext::GitCommitTool));
+        reg.register(Arc::new(crate::tools_ext::SymbolOutlineTool));
+        reg.register(Arc::new(crate::tools_ext::RunTestsTool));
+        reg.register(Arc::new(crate::tools_ext::TermuxApiTool));
         if let Some(mgr) = subagents {
             for spec in SubagentToolRegistry::specs() {
                 reg.register(Arc::new(SubagentBridgeTool { name: spec.name, description: spec.description, schema: spec.schema, manager: Arc::clone(&mgr) }));
@@ -202,7 +213,7 @@ impl ToolRegistry {
     }
 }
 
-fn parse_args(tool: &str, args_json: &str) -> Result<Value, CoreError> {
+pub(crate) fn parse_args(tool: &str, args_json: &str) -> Result<Value, CoreError> {
     if args_json.trim().is_empty() { return Ok(json!({})); }
     serde_json::from_str(args_json).map_err(|e| CoreError::Tool { tool: tool.to_string(), message: format!("invalid JSON arguments: {e}") })
 }

@@ -46,12 +46,14 @@ pub use self::proxy::{
     ProxyState,
 };
 pub use self::relay::{
-    auto_deploy_relay_if_env_available, build_cloudflare_relay_worker, builtin_default_relays,
-    cloudflare_script_name, commit_relay_state, deploy_cloudflare_relay, deploy_vercel_relay,
-    ensure_relay, get_relay_hits, get_relay_state, legacy_relay_state_file, load_relay_state,
-    note_relay_hit, relay_fetch, relay_state_file, remove_relay, resolve_relay_state, save_relay_state,
-    set_relay, set_relay_state, KnownRelay, RelayPoolHealth, RelayState, StatusBar, WarpConfig,
-    DEFAULT_RELAY_URL, FALLBACK_RELAY_URL, RELAY_CONNECT_TIMEOUT_MS, VERCEL_RELAY_WORKER,
+    auto_deploy_relay_if_env_available, build_client, build_cloudflare_relay_worker,
+    builtin_default_relays, cloudflare_script_name, commit_relay_state, deploy_cloudflare_relay,
+    deploy_vercel_relay, ensure_relay, format_reqwest_error, get_relay_hits, get_relay_state,
+    legacy_relay_state_file, load_relay_state, note_relay_hit, relay_fetch, relay_state_file,
+    remove_relay, resolve_ipv4_addrs, resolve_relay_state, save_relay_state,
+    send_request_with_fallback, set_relay, set_relay_state, KnownRelay, RelayPoolHealth,
+    RelayState, StatusBar, WarpConfig, DEFAULT_RELAY_URL, FALLBACK_RELAY_URL,
+    RELAY_CONNECT_TIMEOUT_MS, VERCEL_RELAY_WORKER,
 };
 pub use self::stream::{
     build_kilo_fallback_body, rewrite_model_in_json, rewrite_model_in_sse_line,

@@ -158,6 +158,27 @@ impl CheckpointManager {
         }
         Ok(Some((cp.label, restored)))
     }
+
+    /// Returns `(label, paths)` for committed checkpoints ordered from newest to oldest.
+    pub fn summaries(&self) -> Vec<(String, Vec<PathBuf>)> {
+        self.history
+            .iter()
+            .rev()
+            .map(|cp| (cp.label.clone(), cp.paths()))
+            .collect()
+    }
+
+    /// Rolls back up to `count` of the most recent committed checkpoints, newest first.
+    pub fn rollback_n(&mut self, count: usize) -> io::Result<Vec<(String, Vec<PathBuf>)>> {
+        let mut undone = Vec::new();
+        for _ in 0..count {
+            match self.rollback_last()? {
+                Some(entry) => undone.push(entry),
+                None => break,
+            }
+        }
+        Ok(undone)
+    }
 }
 
 /// Applies multiple file writes atomically as an all-or-nothing transaction.

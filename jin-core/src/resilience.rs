@@ -293,7 +293,20 @@ impl LoopDetector {
 pub fn is_read_only_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "read" | "grep" | "ast_grep" | "find" | "ls" | "current_time" | "web_search" | "recall" | "reflect"
+        "read"
+            | "grep"
+            | "ast_grep"
+            | "find"
+            | "ls"
+            | "current_time"
+            | "web_search"
+            | "web_fetch"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "symbol_outline"
+            | "recall"
+            | "reflect"
     )
 }
 

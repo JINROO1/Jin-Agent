@@ -1356,10 +1356,12 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         Line::from(format!("  {:<10} Jump to latest         {:<10} Search next/prev", kb.jump_latest, "n / N")),
         Line::from(""),
         Line::from(Span::styled("Commands", Style::default().fg(p.accent).add_modifier(Modifier::BOLD))),
-        Line::from("  /model · /provider · /login · /tree · /rename · /compact · /export"),
-        Line::from("  /search · /retry · /undo · /diff · /templates · /agents · /ext · /mcp"),
-        Line::from("  /attach · /pin · /pins · /copy · /doctor · /bansos · /lang · /density"),
-        Line::from("  /bell · /touchbar · /transparent · /ascii · /quit"),
+        Line::from("  /sessions · /new · /resume · /fork · /delete · /save · /tree · /rename"),
+        Line::from("  /cd · /context · /checkpoints · /rollback · /mode · /run (!cmd) · /stats"),
+        Line::from("  /memories · /review · /commit · /logs · /queue · /compact · /export"),
+        Line::from("  /model · /provider · /login · /search · /retry · /undo · /diff · /agents"),
+        Line::from("  /templates · /ext · /mcp · /attach · /pin · /pins · /copy · /doctor"),
+        Line::from("  /bansos · /lang · /density · /bell · /touchbar · /transparent · /ascii"),
         Line::from(""),
         Line::from(Span::styled(tr(state.language, "close_hint"), Style::default().fg(p.muted))),
     ];
@@ -1372,21 +1374,30 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
 }
 
 fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
-    let popup = centered_rect(78, 66, area);
+    let popup = centered_rect(82, 68, area);
     frame.render_widget(Clear, popup);
     let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
-    let total = state.session_tree.len();
+    let entries = state.filtered_session_tree();
+    let total = entries.len();
     let sel = state.tree_selected.min(total.saturating_sub(1));
     let title = if let Some(ref name) = state.tree_renaming {
         format!(" Rename session: {name}_ (Enter save · Esc cancel) ")
+    } else if state.tree_filtering {
+        format!(" Filter sessions: {}_ (Enter keep · Esc clear) ", state.tree_filter)
+    } else if state.tree_confirm_delete {
+        " Delete selected session? Press d again to confirm · Esc cancel ".to_string()
     } else {
-        title_with_pos(
-            "Sessions (Enter=open · f=fork · r=rename · d=delete · Esc)",
-            total,
-            sel,
-            visible_rows,
-        )
+        let base = if state.tree_filter.is_empty() {
+            "Sessions (Enter=open · n=new · f=fork · r=ren · d=del · /=filter · Esc)".to_string()
+        } else {
+            format!(
+                "Sessions [filter: {}] (Enter · n · f · r · d · /=filter · Esc)",
+                state.tree_filter
+            )
+        };
+        title_with_pos(&base, total, sel, visible_rows)
     };
+    let active_id = state.session.id.to_string();
     let items: Vec<ListItem<'_>> = if total == 0 {
         vec![ListItem::new(Span::styled(
             format!("  {}", tr(state.language, "no_sessions")),
@@ -1394,12 +1405,15 @@ fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         ))]
     } else {
         let (start, end) = list_window(total, sel, visible_rows);
-        state.session_tree[start..end]
+        entries[start..end]
             .iter()
             .enumerate()
             .map(|(offset, s)| {
                 let i = start + offset;
-                let prefix = if s.parent_id.is_some() {
+                let is_active = s.id == active_id;
+                let prefix = if is_active {
+                    if state.ascii_mode { "> " } else { "▶ " }
+                } else if s.parent_id.is_some() {
                     if state.ascii_mode { "  +- " } else { "  └─ " }
                 } else if state.ascii_mode {
                     "* "
@@ -1408,11 +1422,14 @@ fn render_tree_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
                 };
                 let style = if i == sel {
                     Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+                } else if is_active {
+                    Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(p.fg)
                 };
+                let short_id: String = s.id.chars().take(8).collect();
                 ListItem::new(Span::styled(
-                    format!("{prefix}{} ({} msgs · {})", s.name, s.message_count, s.workdir),
+                    format!("{prefix}{} [{short_id}] ({} msgs · {})", s.name, s.message_count, s.workdir),
                     style,
                 ))
             })

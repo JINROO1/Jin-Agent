@@ -206,6 +206,43 @@ impl Session {
     pub fn messages(&self) -> &[Message] { &self.messages }
     /// Returns workdir.
     pub fn workdir(&self) -> &Path { &self.workdir }
+    /// Updates the session working directory.
+    pub fn set_workdir(&mut self, workdir: PathBuf) {
+        self.workdir = workdir;
+        self.updated_at = Utc::now();
+    }
+    /// Automatically derives a concise session title from the first user prompt
+    /// when the current name is empty or a generic placeholder.
+    pub fn auto_title_if_untitled(&mut self, first_prompt: &str) -> bool {
+        let lower = self.name.trim().to_ascii_lowercase();
+        let is_generic = lower.is_empty()
+            || matches!(lower.as_str(), "default" | "session" | "new" | "new session" | "untitled");
+        if !is_generic {
+            return false;
+        }
+        let first_line = first_prompt
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        if first_line.is_empty() || first_line.starts_with('/') {
+            return false;
+        }
+        let collapsed: String = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title: String = if collapsed.chars().count() > 48 {
+            let mut s: String = collapsed.chars().take(47).collect();
+            s.push('…');
+            s
+        } else {
+            collapsed
+        };
+        if title.is_empty() {
+            return false;
+        }
+        self.name = title;
+        self.updated_at = Utc::now();
+        true
+    }
     /// Estimates token count (~4 chars/token).
     pub fn token_count(&self) -> usize {
         self.messages.iter().map(|m| m.content.len() / 4 + m.thinking.as_ref().map_or(0, |s| s.len() / 4) + m.tool_calls.iter().map(|c| (c.name.len() + c.arguments.len()) / 4).sum::<usize>() + 4).sum()

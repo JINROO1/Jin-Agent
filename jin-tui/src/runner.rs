@@ -28,8 +28,9 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use jin_core::{
-    Agent, AgentEvent, AskHandler, CoreError, JinConfig, ProviderRegistry, SessionManager,
-    ThinkingLevel, ToolContext,
+    git_diff_staged, git_diff_working, load_hierarchical_instructions, review_diff_findings,
+    suggest_conventional_commit, Agent, AgentEvent, AskHandler, CoreError, JinConfig, MemoryBank,
+    ProviderRegistry, Role, Session, SessionManager, ThinkingLevel, ToolContext, UsageStats,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -941,6 +942,8 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
             }
             if trimmed.starts_with('/') {
                 handle_slash_command(state, trimmed, ctx).await;
+            } else if let Some(shell_cmd) = trimmed.strip_prefix('!').map(str::trim).filter(|s| !s.is_empty()) {
+                run_direct_shell_command(state, shell_cmd).await;
             } else if is_risky_command(trimmed) {
                 state.confirm_state = Some(ConfirmState {
                     message: "This prompt mentions a potentially destructive command.".into(),
@@ -1004,11 +1007,15 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 match key.code {
                     KeyCode::Esc => state.dirty = true,
                     KeyCode::Enter => {
-                        if let Some(entry) = state.session_tree.get(state.tree_selected) {
+                        let target_id = state
+                            .filtered_session_tree()
+                            .get(state.tree_selected)
+                            .map(|e| e.id.clone());
+                        if let Some(id) = target_id {
                             let new_name = buf.trim().to_string();
                             if !new_name.is_empty() {
                                 if let Some(ref mgr) = ctx.session_manager {
-                                    if let Ok(updated) = mgr.rename_by_id(&entry.id, &new_name) {
+                                    if let Ok(updated) = mgr.rename_by_id(&id, &new_name) {
                                         if updated.id == state.session.id {
                                             state.session.name = new_name.clone();
                                         }
@@ -1033,9 +1040,70 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 }
                 return;
             }
+            if state.tree_filtering {
+                match key.code {
+                    KeyCode::Esc => {
+                        state.tree_filter.clear();
+                        state.tree_filtering = false;
+                        state.tree_selected = 0;
+                        state.dirty = true;
+                    }
+                    KeyCode::Enter => {
+                        state.tree_filtering = false;
+                        let max_idx = state.filtered_session_tree().len().saturating_sub(1);
+                        state.tree_selected = state.tree_selected.min(max_idx);
+                        state.dirty = true;
+                    }
+                    KeyCode::Backspace => {
+                        state.tree_filter.pop();
+                        state.tree_selected = 0;
+                        state.dirty = true;
+                    }
+                    KeyCode::Char(c) => {
+                        state.tree_filter.push(c);
+                        state.tree_selected = 0;
+                        state.dirty = true;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if state.tree_confirm_delete {
+                if key.code == KeyCode::Char('d') {
+                    state.tree_confirm_delete = false;
+                    let selected_entry = state
+                        .filtered_session_tree()
+                        .get(state.tree_selected)
+                        .cloned()
+                        .cloned();
+                    if let (Some(entry), Some(mgr)) = (selected_entry, &ctx.session_manager) {
+                        match mgr.delete_by_id(&entry.id) {
+                            Ok(_) => {
+                                if entry.id == state.session.id.to_string() {
+                                    create_new_session(state, ctx, "").await;
+                                    state.modal = ActiveModal::Tree;
+                                }
+                                state.push_toast(format!("Deleted '{}'", entry.name), false);
+                                open_tree_modal(state, ctx);
+                            }
+                            Err(e) => state.push_toast(e.to_string(), true),
+                        }
+                    }
+                } else {
+                    state.tree_confirm_delete = false;
+                    state.dirty = true;
+                }
+                return;
+            }
+            let filtered_len = state.filtered_session_tree().len();
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     state.modal = ActiveModal::None;
+                    state.tree_confirm_delete = false;
+                    state.dirty = true;
+                }
+                KeyCode::Char('/') => {
+                    state.tree_filtering = true;
                     state.dirty = true;
                 }
                 KeyCode::Up => {
@@ -1043,7 +1111,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     state.dirty = true;
                 }
                 KeyCode::Down => {
-                    if state.tree_selected + 1 < state.session_tree.len() {
+                    if state.tree_selected + 1 < filtered_len {
                         state.tree_selected += 1;
                     }
                     state.dirty = true;
@@ -1053,8 +1121,8 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     state.dirty = true;
                 }
                 KeyCode::PageDown => {
-                    if !state.session_tree.is_empty() {
-                        state.tree_selected = (state.tree_selected + 8).min(state.session_tree.len() - 1);
+                    if filtered_len > 0 {
+                        state.tree_selected = (state.tree_selected + 8).min(filtered_len - 1);
                     }
                     state.dirty = true;
                 }
@@ -1063,24 +1131,37 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     state.dirty = true;
                 }
                 KeyCode::End => {
-                    if !state.session_tree.is_empty() {
-                        state.tree_selected = state.session_tree.len() - 1;
+                    if filtered_len > 0 {
+                        state.tree_selected = filtered_len - 1;
                     }
                     state.dirty = true;
                 }
+                KeyCode::Char('n') => {
+                    create_new_session(state, ctx, "").await;
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
                 KeyCode::Enter => {
-                    if let (Some(entry), Some(mgr)) =
-                        (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
-                    {
+                    let selected_entry = state
+                        .filtered_session_tree()
+                        .get(state.tree_selected)
+                        .cloned()
+                        .cloned();
+                    if let (Some(entry), Some(mgr)) = (selected_entry, &ctx.session_manager) {
                         match mgr.load_by_id_or_path(&entry.id) {
                             Ok(loaded) => {
                                 let name = loaded.name.clone();
                                 {
                                     let mut guard = ctx.agent.lock().await;
+                                    guard.save_now();
                                     guard.set_session(loaded.clone());
                                 }
                                 state.session = loaded;
+                                state.streaming_text.clear();
+                                state.streaming_thinking.clear();
                                 state.scroll_from_bottom = 0;
+                                state.unseen_while_scrolled = 0;
+                                state.recompute_search_matches();
                                 state.refresh_metrics();
                                 state.modal = ActiveModal::None;
                                 state.push_toast(format!("Loaded session '{name}'"), false);
@@ -1090,16 +1171,22 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                 }
                 KeyCode::Char('f') => {
-                    if let (Some(entry), Some(mgr)) =
-                        (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
-                    {
+                    let selected_entry = state
+                        .filtered_session_tree()
+                        .get(state.tree_selected)
+                        .cloned()
+                        .cloned();
+                    if let (Some(entry), Some(mgr)) = (selected_entry, &ctx.session_manager) {
                         let workdir = state.session.workdir().to_path_buf();
                         let fork_name = format!("{}-fork", entry.name);
                         match mgr.fork_to_workdir(&entry.id, &fork_name, &workdir) {
                             Ok(forked) => {
                                 let mut guard = ctx.agent.lock().await;
+                                guard.save_now();
                                 guard.set_session(forked.clone());
                                 state.session = forked;
+                                state.scroll_from_bottom = 0;
+                                state.recompute_search_matches();
                                 state.refresh_metrics();
                                 state.modal = ActiveModal::None;
                                 state.push_toast(format!("Forked '{fork_name}'"), false);
@@ -1109,22 +1196,15 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                 }
                 KeyCode::Char('r') => {
-                    if let Some(entry) = state.session_tree.get(state.tree_selected) {
+                    if let Some(entry) = state.filtered_session_tree().get(state.tree_selected) {
                         state.tree_renaming = Some(entry.name.clone());
                         state.dirty = true;
                     }
                 }
                 KeyCode::Char('d') => {
-                    if let (Some(entry), Some(mgr)) =
-                        (state.session_tree.get(state.tree_selected).cloned(), &ctx.session_manager)
-                    {
-                        match mgr.delete_by_id(&entry.id) {
-                            Ok(_) => {
-                                state.push_toast(format!("Deleted '{}'", entry.name), false);
-                                open_tree_modal(state, ctx);
-                            }
-                            Err(e) => state.push_toast(e.to_string(), true),
-                        }
+                    if state.filtered_session_tree().get(state.tree_selected).is_some() {
+                        state.tree_confirm_delete = true;
+                        state.dirty = true;
                     }
                 }
                 _ => {}
@@ -1867,6 +1947,16 @@ async fn apply_provider_model(
 }
 
 fn open_tree_modal(state: &mut AppState, ctx: &RuntimeCtx) {
+    refresh_session_tree_cache(state, ctx);
+    state.tree_confirm_delete = false;
+    state.tree_filtering = false;
+    let max_idx = state.filtered_session_tree().len().saturating_sub(1);
+    state.tree_selected = state.tree_selected.min(max_idx);
+    state.modal = ActiveModal::Tree;
+    state.dirty = true;
+}
+
+fn refresh_session_tree_cache(state: &mut AppState, ctx: &RuntimeCtx) {
     if let Some(mgr) = &ctx.session_manager {
         if let Ok(list) = mgr.list_all() {
             state.session_tree = list
@@ -1881,11 +1971,197 @@ fn open_tree_modal(state: &mut AppState, ctx: &RuntimeCtx) {
                 .collect();
         }
     }
-    state.tree_selected = state
-        .tree_selected
-        .min(state.session_tree.len().saturating_sub(1));
-    state.modal = ActiveModal::Tree;
+}
+
+pub(crate) fn mode_system_prompt(mode: &str) -> Option<&'static str> {
+    match mode {
+        "default" => Some("You are Jin Agent, a fast, precise software engineering agent written in Rust."),
+        "chat" => Some("You are Jin Agent in chat mode. Respond concisely, clearly, and conversationally without unnecessary tool calls unless asked."),
+        "code" => Some("You are Jin Agent in code mode. Focus on minimal, production-grade code changes, verify with tests, and keep explanations brief."),
+        "plan" => Some("You are Jin Agent in plan mode. Always analyze requirements, inspect relevant files, and present a clear step-by-step plan before making edits."),
+        "review" => Some("You are Jin Agent in code-review mode. Critically inspect diffs and code for bugs, security risks, race conditions, and missing tests without editing files unless asked."),
+        _ => None,
+    }
+}
+
+fn push_system_note(state: &mut AppState, text: String) {
+    state.session.add_system_message(&text);
+    state.scroll_from_bottom = 0;
+    state.unseen_while_scrolled = 0;
+    state.recompute_search_matches();
     state.dirty = true;
+}
+
+async fn create_new_session(state: &mut AppState, ctx: &RuntimeCtx, raw_name: &str) {
+    let workdir = state.session.workdir().to_path_buf();
+    let name = if raw_name.trim().is_empty() {
+        "new session".to_string()
+    } else {
+        raw_name.trim().to_string()
+    };
+    let next = if ctx.session_manager.is_some() {
+        Session::new(name.clone(), workdir)
+    } else {
+        Session::ephemeral(name.clone(), workdir)
+    };
+    {
+        let mut guard = ctx.agent.lock().await;
+        guard.save_now();
+        guard.set_session(next.clone());
+        guard.save_now();
+    }
+    state.session = next;
+    state.streaming_text.clear();
+    state.streaming_thinking.clear();
+    state.running_tool = None;
+    state.tool_summaries.clear();
+    state.search_query = None;
+    state.search_matches.clear();
+    state.scroll_from_bottom = 0;
+    state.unseen_while_scrolled = 0;
+    state.refresh_metrics();
+    refresh_session_tree_cache(state, ctx);
+    state.push_toast(format!("New session '{name}'"), false);
+}
+
+fn resolve_saved_session(mgr: &SessionManager, query: &str) -> Result<Session, String> {
+    let q = query.trim();
+    if let Ok(s) = mgr.load_by_id_or_path(q) {
+        return Ok(s);
+    }
+    let all = mgr.list_all().map_err(|e| e.to_string())?;
+    let ql = q.to_ascii_lowercase();
+    if let Some(s) = all.iter().find(|s| s.id.to_string().to_ascii_lowercase().starts_with(&ql)) {
+        return Ok(s.clone());
+    }
+    if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(q)) {
+        return Ok(s.clone());
+    }
+    if let Some(s) = all.iter().find(|s| s.name.to_ascii_lowercase().contains(&ql)) {
+        return Ok(s.clone());
+    }
+    Err(format!("No session matched '{q}'"))
+}
+
+async fn run_direct_shell_command(state: &mut AppState, cmd: &str) {
+    let workdir = state.session.workdir().to_path_buf();
+    let mut proc = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    let fut = proc.current_dir(&workdir).output();
+    match tokio::time::timeout(Duration::from_secs(30), fut).await {
+        Ok(Ok(out)) => {
+            let code = out.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let mut body = format!("$ {cmd} (exit={code})");
+            if !stdout.trim().is_empty() {
+                let s: String = stdout.trim_end().chars().take(6000).collect();
+                body.push_str("\n");
+                body.push_str(&s);
+            }
+            if !stderr.trim().is_empty() {
+                let s: String = stderr.trim_end().chars().take(3000).collect();
+                body.push_str("\n[stderr]\n");
+                body.push_str(&s);
+            }
+            push_system_note(state, body);
+        }
+        Ok(Err(e)) => push_system_note(state, format!("$ {cmd}\nError: {e}")),
+        Err(_) => push_system_note(state, format!("$ {cmd}\nError: timed out after 30s")),
+    }
+}
+
+pub(crate) fn format_context_summary(
+    state: &AppState,
+    checkpoint_count: usize,
+    instruction_files: &[String],
+) -> String {
+    let tokens = state.session.token_count();
+    let limit = state.context_limit.max(1);
+    let pct = (tokens as f64 / limit as f64) * 100.0;
+    let msgs = state.session.messages();
+    let user_n = msgs.iter().filter(|m| m.role == Role::User).count();
+    let asst_n = msgs.iter().filter(|m| m.role == Role::Assistant).count();
+    let tool_n = msgs.iter().filter(|m| m.role == Role::Tool).count();
+    let pin_n = msgs.iter().filter(|m| m.pinned).count();
+    let branch = state.git_branch.as_deref().unwrap_or("(none)");
+    let instr = if instruction_files.is_empty() {
+        "none".to_string()
+    } else {
+        instruction_files.join(", ")
+    };
+    format!(
+        "Context summary\n\
+         - Session: {} ({})\n\
+         - Workdir: {}\n\
+         - Provider / Model: {} / {}\n\
+         - Mode: {} | Thinking: {}\n\
+         - Tokens: ~{tokens} / {limit} ({pct:.1}%) | Est. cost: ${:.4}\n\
+         - Messages: {} (user={user_n}, assistant={asst_n}, tool={tool_n}, pinned={pin_n})\n\
+         - Active tools: {} | Checkpoints: {checkpoint_count} | Queue: {}\n\
+         - Git: {branch} (dirty={})\n\
+         - Instructions: {instr}",
+        state.session.name,
+        state.session.id,
+        state.session.workdir().display(),
+        state.provider,
+        state.model,
+        state.active_mode,
+        state.thinking_level,
+        state.estimated_cost_usd,
+        msgs.len(),
+        state.active_tool_count,
+        state.prompt_queue.len(),
+        state.git_dirty_count,
+    )
+}
+
+pub(crate) fn format_stats_summary(active: &Session, all_saved: &[Session]) -> String {
+    let scope_sessions: Vec<Session> = if all_saved.is_empty() {
+        vec![active.clone()]
+    } else {
+        let mut v = all_saved.to_vec();
+        if !v.iter().any(|s| s.id == active.id) {
+            v.push(active.clone());
+        }
+        v
+    };
+    let stats = UsageStats::from_sessions(&scope_sessions);
+    let active_tokens = active.token_count();
+    let mut top_tools: Vec<(&String, &usize)> = stats.tool_breakdown.iter().collect();
+    top_tools.sort_by(|a, b| b.1.cmp(a.1));
+    let tools_line = if top_tools.is_empty() {
+        "none".to_string()
+    } else {
+        top_tools
+            .iter()
+            .take(8)
+            .map(|(k, v)| format!("{k}({v})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "Usage & cost stats\n\
+         - Active session: ~{active_tokens} tokens ({} msgs)\n\
+         - Total sessions: {} | Total msgs: {}\n\
+         - Total est. tokens: {} | Est. cost (@$3/1M blended): ${:.4}\n\
+         - Tool calls: {} (errors: {})\n\
+         - Top tools: {tools_line}",
+        active.messages().len(),
+        stats.sessions,
+        stats.messages,
+        stats.estimated_tokens,
+        stats.estimated_usd(),
+        stats.tool_calls,
+        stats.tool_errors,
+    )
 }
 
 async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut RuntimeCtx) {
@@ -2233,7 +2509,360 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             state.dirty = true;
         }
         "/bansos" => handle_tui_bansos_command(state, arg, ctx).await,
-        "/tree" => open_tree_modal(state, ctx),
+        "/tree" => {
+            state.tree_filter.clear();
+            open_tree_modal(state, ctx);
+        }
+        "/sessions" => {
+            state.tree_filter = arg.to_string();
+            state.tree_selected = 0;
+            open_tree_modal(state, ctx);
+        }
+        "/new" => {
+            if state.is_busy {
+                state.push_toast("Wait or press Esc to cancel first", true);
+            } else {
+                create_new_session(state, ctx, arg).await;
+            }
+        }
+        "/resume" => {
+            if state.is_busy {
+                state.push_toast("Wait or press Esc to cancel first", true);
+                return;
+            }
+            let Some(ref mgr) = ctx.session_manager else {
+                state.push_toast("Session persistence is disabled (--no-session)", true);
+                return;
+            };
+            let target = if arg.is_empty() {
+                mgr.load_latest_for_workdir(state.session.workdir())
+                    .map_err(|e| e.to_string())
+            } else {
+                resolve_saved_session(mgr, arg)
+            };
+            match target {
+                Ok(loaded) => {
+                    let name = loaded.name.clone();
+                    {
+                        let mut guard = ctx.agent.lock().await;
+                        guard.save_now();
+                        guard.set_session(loaded.clone());
+                    }
+                    state.session = loaded;
+                    state.streaming_text.clear();
+                    state.streaming_thinking.clear();
+                    state.scroll_from_bottom = 0;
+                    state.unseen_while_scrolled = 0;
+                    state.recompute_search_matches();
+                    state.refresh_metrics();
+                    refresh_session_tree_cache(state, ctx);
+                    state.push_toast(format!("Resumed session '{name}'"), false);
+                }
+                Err(e) => state.push_toast(e, true),
+            }
+        }
+        "/fork" => {
+            let fork_name = if arg.is_empty() {
+                format!("{}-fork", state.session.name)
+            } else {
+                arg.to_string()
+            };
+            let workdir = state.session.workdir().to_path_buf();
+            let forked = state.session.fork(&fork_name, &workdir);
+            {
+                let mut guard = ctx.agent.lock().await;
+                guard.save_now();
+                guard.set_session(forked.clone());
+                guard.save_now();
+            }
+            state.session = forked;
+            state.scroll_from_bottom = 0;
+            state.refresh_metrics();
+            refresh_session_tree_cache(state, ctx);
+            state.push_toast(format!("Forked session '{fork_name}'"), false);
+        }
+        "/delete" => {
+            if arg.is_empty() {
+                state.push_toast("Usage: /delete <id|name>", true);
+                return;
+            }
+            let Some(ref mgr) = ctx.session_manager else {
+                state.push_toast("Session persistence is disabled (--no-session)", true);
+                return;
+            };
+            match resolve_saved_session(mgr, arg) {
+                Ok(target) => {
+                    let tid = target.id.to_string();
+                    match mgr.delete_by_id(&tid) {
+                        Ok(true) => {
+                            if target.id == state.session.id {
+                                create_new_session(state, ctx, "").await;
+                            }
+                            refresh_session_tree_cache(state, ctx);
+                            state.push_toast(format!("Deleted session '{}'", target.name), false);
+                        }
+                        Ok(false) => state.push_toast("Session file not found", true),
+                        Err(e) => state.push_toast(e.to_string(), true),
+                    }
+                }
+                Err(e) => state.push_toast(e, true),
+            }
+        }
+        "/save" => {
+            let Some(ref mgr) = ctx.session_manager else {
+                state.push_toast("Session persistence is disabled (--no-session)", true);
+                return;
+            };
+            let res = {
+                let guard = ctx.agent.lock().await;
+                mgr.save(guard.session())
+            };
+            match res {
+                Ok(Some(path)) => {
+                    refresh_session_tree_cache(state, ctx);
+                    state.push_toast(format!("Saved to {}", path.display()), false);
+                }
+                Ok(None) => state.push_toast("Active session is ephemeral (not saved)", true),
+                Err(e) => state.push_toast(format!("Save failed: {e}"), true),
+            }
+        }
+        "/cd" => {
+            if arg.is_empty() {
+                push_system_note(state, format!("Current workdir: {}", state.session.workdir().display()));
+                return;
+            }
+            let raw = std::path::Path::new(arg);
+            let candidate = if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                state.session.workdir().join(raw)
+            };
+            if !candidate.is_dir() {
+                state.push_toast(format!("Not a directory: {}", candidate.display()), true);
+                return;
+            }
+            let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            {
+                let mut guard = ctx.agent.lock().await;
+                guard.set_workdir(resolved.clone());
+                state.session = guard.session().clone();
+            }
+            ctx.refresh_git(state, false);
+            state.push_toast(format!("Workdir: {}", resolved.display()), false);
+        }
+        "/context" => {
+            let cp_count = ctx.agent.lock().await.checkpoint_summaries().len();
+            let home = JinConfig::default_home_dir();
+            let instr: Vec<String> = load_hierarchical_instructions(Some(&home), state.session.workdir())
+                .into_iter()
+                .map(|f| f.path.display().to_string())
+                .collect();
+            let summary = format_context_summary(state, cp_count, &instr);
+            push_system_note(state, summary);
+        }
+        "/checkpoints" => {
+            let list = ctx.agent.lock().await.checkpoint_summaries();
+            if list.is_empty() {
+                push_system_note(state, "No turn checkpoints recorded yet.".into());
+            } else {
+                let mut out = format!("Checkpoints ({} available, newest first):", list.len());
+                for (i, (label, paths)) in list.iter().enumerate() {
+                    let preview = paths
+                        .iter()
+                        .take(4)
+                        .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let more = if paths.len() > 4 { format!(" +{}", paths.len() - 4) } else { String::new() };
+                    out.push_str(&format!("\n  #{} {} ({} file(s): {preview}{more})", i + 1, label, paths.len()));
+                }
+                out.push_str("\nUse /rollback [n] to restore.");
+                push_system_note(state, out);
+            }
+        }
+        "/rollback" => {
+            let count = if arg.is_empty() {
+                1usize
+            } else {
+                match arg.parse::<usize>() {
+                    Ok(n) if n >= 1 => n.min(20),
+                    _ => {
+                        state.push_toast("Usage: /rollback [1..20]", true);
+                        return;
+                    }
+                }
+            };
+            let res = ctx.agent.lock().await.rollback_checkpoints(count);
+            match res {
+                Ok(undone) if undone.is_empty() => state.push_toast("No checkpoints to roll back", true),
+                Ok(undone) => {
+                    let total_files: usize = undone.iter().map(|(_, p)| p.len()).sum();
+                    let lines = undone
+                        .iter()
+                        .map(|(lbl, p)| format!("  - {lbl} ({} file(s))", p.len()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    push_system_note(state, format!("Rolled back {} checkpoint(s) ({total_files} file(s)):\n{lines}", undone.len()));
+                    state.push_toast(format!("Rolled back {} checkpoint(s)", undone.len()), false);
+                }
+                Err(e) => state.push_toast(format!("Rollback failed: {e}"), true),
+            }
+        }
+        "/mode" => {
+            if arg.is_empty() {
+                push_system_note(
+                    state,
+                    format!("Active mode: {}\nAvailable modes: default | chat | code | plan | review", state.active_mode),
+                );
+                return;
+            }
+            let lower = arg.to_ascii_lowercase();
+            let Some(prompt) = mode_system_prompt(&lower) else {
+                state.push_toast("Unknown mode (default|chat|code|plan|review)", true);
+                return;
+            };
+            ctx.agent.lock().await.set_system_prompt(prompt.to_string());
+            state.active_mode = lower.clone();
+            state.push_toast(format!("Mode: {lower}"), false);
+        }
+        "/run" => {
+            if arg.is_empty() {
+                state.push_toast("Usage: /run <command> (or !<command>)", true);
+            } else {
+                run_direct_shell_command(state, arg).await;
+            }
+        }
+        "/memories" => {
+            let bank = MemoryBank::new(JinConfig::default_memory_dir(), None);
+            let res = if arg.is_empty() {
+                bank.load_all()
+            } else {
+                bank.recall(arg, 15)
+            };
+            match res {
+                Ok(entries) if entries.is_empty() => {
+                    push_system_note(state, if arg.is_empty() { "Memory bank is empty.".into() } else { format!("No memories matched '{arg}'.") });
+                }
+                Ok(entries) => {
+                    let mut out = format!("Memories ({}):", entries.len());
+                    for m in entries.iter().take(15) {
+                        let short_id: String = m.id.to_string().chars().take(8).collect();
+                        let snippet: String = m.content.lines().next().unwrap_or("").chars().take(120).collect();
+                        out.push_str(&format!("\n  [{short_id} | {:?} | imp={}] {snippet}", m.kind, m.importance));
+                    }
+                    push_system_note(state, out);
+                }
+                Err(e) => state.push_toast(format!("Memory load failed: {e}"), true),
+            }
+        }
+        "/review" => {
+            let wd = state.session.workdir().to_path_buf();
+            let staged = git_diff_staged(&wd).unwrap_or_default();
+            let diff = if !staged.trim().is_empty() {
+                staged
+            } else {
+                git_diff_working(&wd).unwrap_or_default()
+            };
+            if diff.trim().is_empty() {
+                push_system_note(state, "Local review: no Git diff changes to inspect.".into());
+            } else {
+                let findings = review_diff_findings(&diff);
+                if findings.is_empty() {
+                    push_system_note(state, "Local review: no issues detected in current diff.".into());
+                } else {
+                    let mut out = format!("Local review ({} finding(s)):", findings.len());
+                    for f in findings.iter().take(25) {
+                        out.push_str(&format!("\n  [{}] {}: {}", f.severity, f.file, f.message));
+                    }
+                    push_system_note(state, out);
+                }
+            }
+        }
+        "/commit" => {
+            let wd = state.session.workdir().to_path_buf();
+            let staged = git_diff_staged(&wd).unwrap_or_default();
+            if arg.is_empty() {
+                let diff = if !staged.trim().is_empty() {
+                    staged
+                } else {
+                    git_diff_working(&wd).unwrap_or_default()
+                };
+                if diff.trim().is_empty() {
+                    push_system_note(state, "Nothing to commit: working tree diff is empty.".into());
+                } else {
+                    let suggestion = suggest_conventional_commit(&diff);
+                    push_system_note(
+                        state,
+                        format!("Suggested commit:\n  {suggestion}\n\nStage files and run:\n  /commit {suggestion}"),
+                    );
+                }
+                return;
+            }
+            if staged.trim().is_empty() {
+                state.push_toast("No staged changes. Run `!git add <files>` first.", true);
+                return;
+            }
+            match tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(&wd)
+                .args(["commit", "-m", arg])
+                .output()
+                .await
+            {
+                Ok(out) if out.status.success() => {
+                    let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    push_system_note(state, format!("Committed:\n{msg}"));
+                    ctx.refresh_git(state, false);
+                    state.push_toast("Git commit created", false);
+                }
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    state.push_toast(format!("Commit failed: {err}"), true);
+                }
+                Err(e) => state.push_toast(format!("git failed: {e}"), true),
+            }
+        }
+        "/stats" | "/cost" => {
+            let all = ctx
+                .session_manager
+                .as_ref()
+                .and_then(|m| m.list_all().ok())
+                .unwrap_or_default();
+            let summary = format_stats_summary(&state.session, &all);
+            push_system_note(state, summary);
+        }
+        "/logs" => {
+            let n = if arg.is_empty() {
+                20usize
+            } else {
+                arg.parse::<usize>().unwrap_or(20).clamp(1, 200)
+            };
+            let lines = jin_core::bansos::recent_logs(n);
+            if lines.is_empty() {
+                push_system_note(state, "No recent diagnostic logs recorded.".into());
+            } else {
+                push_system_note(state, format!("Recent logs (last {}):\n{}", lines.len(), lines.join("\n")));
+            }
+        }
+        "/queue" => {
+            if arg.eq_ignore_ascii_case("clear") {
+                let n = state.prompt_queue.len();
+                state.prompt_queue.clear();
+                state.dirty = true;
+                state.push_toast(format!("Cleared {n} queued prompt(s)"), false);
+            } else if state.prompt_queue.is_empty() {
+                push_system_note(state, "Prompt queue is empty.".into());
+            } else {
+                let list = state
+                    .prompt_queue
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| format!("  {}. {}", i + 1, p.chars().take(100).collect::<String>()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                push_system_note(state, format!("Queued prompts ({}):\n{list}\nUse /queue clear to empty.", state.prompt_queue.len()));
+            }
+        }
         other => {
             state.push_toast(format!("Unknown command: {other}"), true);
         }
