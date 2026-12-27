@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::error::Error as StdError;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Default built-in community Edge relay URL.
@@ -473,23 +473,322 @@ fn no_proxy_client() -> Result<Client, String> {
     Ok(c)
 }
 
-async fn resolve_ipv4_addrs(url: &Url) -> Option<(String, Vec<SocketAddr>)> {
+const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
+
+static DNS_CACHE: OnceLock<Mutex<HashMap<(String, u16), (Vec<SocketAddr>, Instant)>>> =
+    OnceLock::new();
+static DNS_BYPASS_SYSTEM: AtomicBool = AtomicBool::new(false);
+
+fn dns_cache() -> &'static Mutex<HashMap<(String, u16), (Vec<SocketAddr>, Instant)>> {
+    DNS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_dns(host: &str, port: u16) -> Option<Vec<SocketAddr>> {
+    let guard = dns_cache().lock().ok()?;
+    let (addrs, fetched_at) = guard.get(&(host.to_ascii_lowercase(), port))?;
+    if fetched_at.elapsed() < DNS_CACHE_TTL && !addrs.is_empty() {
+        Some(addrs.clone())
+    } else {
+        None
+    }
+}
+
+fn put_cached_dns(host: &str, port: u16, addrs: &[SocketAddr]) {
+    if addrs.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = dns_cache().lock() {
+        guard.insert(
+            (host.to_ascii_lowercase(), port),
+            (addrs.to_vec(), Instant::now()),
+        );
+    }
+}
+
+fn parse_nameservers_from_resolv_conf(contents: &str) -> Vec<IpAddr> {
+    let mut out = Vec::new();
+    for line in contents.lines() {
+        let stripped = line.split('#').next().unwrap_or("").split(';').next().unwrap_or("").trim();
+        let mut parts = stripped.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(ip_str) = parts.next() {
+                if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                    if !out.contains(&ip) {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn dns_nameservers() -> Vec<SocketAddr> {
+    let mut ips: Vec<IpAddr> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = prefix.trim();
+        if !p.is_empty() {
+            paths.push(PathBuf::from(p).join("etc").join("resolv.conf"));
+        }
+    }
+    paths.push(PathBuf::from("/data/data/com.termux/files/usr/etc/resolv.conf"));
+    paths.push(PathBuf::from("/etc/resolv.conf"));
+
+    let on_termux = is_termux_or_android();
+    for path in paths {
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            for ip in parse_nameservers_from_resolv_conf(&contents) {
+                if on_termux && ip.is_loopback() {
+                    continue;
+                }
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+    }
+    // Always include well-known public resolvers as fallback when Android has no resolv.conf.
+    for fallback in [
+        IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+        IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+        IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)),
+    ] {
+        if !ips.contains(&fallback) {
+            ips.push(fallback);
+        }
+    }
+    ips.into_iter().map(|ip| SocketAddr::new(ip, 53)).collect()
+}
+
+fn build_dns_a_query(host: &str, tx_id: u16) -> Option<Vec<u8>> {
+    let clean = host.trim().trim_end_matches('.');
+    if clean.is_empty() || clean.len() > 253 {
+        return None;
+    }
+    let mut pkt = Vec::with_capacity(32 + clean.len());
+    pkt.extend_from_slice(&tx_id.to_be_bytes());
+    pkt.extend_from_slice(&[0x01, 0x00]); // Flags: standard query, RD=1
+    pkt.extend_from_slice(&[0x00, 0x01]); // QDCOUNT = 1
+    pkt.extend_from_slice(&[0x00, 0x00]); // ANCOUNT = 0
+    pkt.extend_from_slice(&[0x00, 0x00]); // NSCOUNT = 0
+    pkt.extend_from_slice(&[0x00, 0x00]); // ARCOUNT = 0
+    for label in clean.split('.') {
+        if label.is_empty() || label.len() > 63 || !label.is_ascii() {
+            return None;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0x00); // root label
+    pkt.extend_from_slice(&[0x00, 0x01]); // QTYPE = A
+    pkt.extend_from_slice(&[0x00, 0x01]); // QCLASS = IN
+    Some(pkt)
+}
+
+fn skip_dns_name(packet: &[u8], mut pos: usize) -> Option<usize> {
+    let mut steps = 0usize;
+    loop {
+        if pos >= packet.len() || steps > packet.len() {
+            return None;
+        }
+        steps += 1;
+        let len = packet[pos];
+        if len == 0 {
+            return Some(pos + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            return if pos + 1 < packet.len() {
+                Some(pos + 2)
+            } else {
+                None
+            };
+        }
+        if (len & 0xC0) != 0 {
+            return None;
+        }
+        pos = pos.checked_add(1 + len as usize)?;
+        if pos > packet.len() {
+            return None;
+        }
+    }
+}
+
+fn parse_dns_a_response(packet: &[u8], expected_id: u16) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    if packet.len() < 12 {
+        return out;
+    }
+    let id = u16::from_be_bytes([packet[0], packet[1]]);
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    if id != expected_id || (flags & 0x8000) == 0 || (flags & 0x000F) != 0 {
+        return out;
+    }
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        let Some(next) = skip_dns_name(packet, pos) else {
+            return out;
+        };
+        if next + 4 > packet.len() {
+            return out;
+        }
+        pos = next + 4;
+    }
+    for _ in 0..ancount {
+        let Some(name_end) = skip_dns_name(packet, pos) else {
+            return out;
+        };
+        if name_end + 10 > packet.len() {
+            return out;
+        }
+        let rtype = u16::from_be_bytes([packet[name_end], packet[name_end + 1]]);
+        let rclass = u16::from_be_bytes([packet[name_end + 2], packet[name_end + 3]]);
+        let rdlen = u16::from_be_bytes([packet[name_end + 8], packet[name_end + 9]]) as usize;
+        let data_start = name_end + 10;
+        let Some(data_end) = data_start.checked_add(rdlen) else {
+            return out;
+        };
+        if data_end > packet.len() {
+            return out;
+        }
+        if rtype == 1 && rclass == 1 && rdlen == 4 {
+            let ip = Ipv4Addr::new(
+                packet[data_start],
+                packet[data_start + 1],
+                packet[data_start + 2],
+                packet[data_start + 3],
+            );
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+        pos = data_end;
+    }
+    out
+}
+
+async fn resolve_via_dns_udp(host: &str, port: u16) -> Vec<SocketAddr> {
+    let tx_id = (now_ms() & 0xFFFF) as u16 ^ 0x5A3C;
+    let Some(query) = build_dns_a_query(host, tx_id) else {
+        return Vec::new();
+    };
+    let servers = dns_nameservers();
+    let mut recv_buf = [0u8; 1500];
+    for server in servers {
+        let bind_addr = if server.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let Ok(sock) = tokio::net::UdpSocket::bind(bind_addr).await else {
+            continue;
+        };
+        if sock.send_to(&query, server).await.is_err() {
+            continue;
+        }
+        let recv_res = tokio::time::timeout(Duration::from_millis(2_500), sock.recv(&mut recv_buf)).await;
+        if let Ok(Ok(n)) = recv_res {
+            let ips = parse_dns_a_response(&recv_buf[..n], tx_id);
+            if !ips.is_empty() {
+                bansos_log(
+                    "info",
+                    "DNS resolved via UDP fallback",
+                    Some(&format!("host={host} server={server} count={}", ips.len())),
+                );
+                return ips
+                    .into_iter()
+                    .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+async fn resolve_via_doh(host: &str, port: u16) -> Vec<SocketAddr> {
+    let Ok(client) = build_client(None, 4_000, true, None) else {
+        return Vec::new();
+    };
+    // Literal IP endpoints require zero DNS lookup (TLS IP-SAN verified by webpki-roots).
+    for doh_url in [
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/dns-query",
+    ] {
+        let req = client
+            .get(doh_url)
+            .query(&[("name", host), ("type", "A")])
+            .header("Accept", "application/dns-json")
+            .timeout(Duration::from_secs(4));
+        let Ok(resp) = req.send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(val) = resp.json::<Value>().await else {
+            continue;
+        };
+        let mut addrs = Vec::new();
+        if let Some(answers) = val.get("Answer").and_then(Value::as_array) {
+            for ans in answers {
+                if ans.get("type").and_then(Value::as_u64) == Some(1) {
+                    if let Some(ip_str) = ans.get("data").and_then(Value::as_str) {
+                        if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                            let sa = SocketAddr::new(IpAddr::V4(ip), port);
+                            if !addrs.contains(&sa) {
+                                addrs.push(sa);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !addrs.is_empty() {
+            bansos_log(
+                "info",
+                "DNS resolved via DoH fallback",
+                Some(&format!("host={host} doh={doh_url} count={}", addrs.len())),
+            );
+            return addrs;
+        }
+    }
+    Vec::new()
+}
+
+async fn resolve_ipv4_addrs(url: &Url, skip_system_dns: bool) -> Option<(String, Vec<SocketAddr>)> {
     let host = url.host_str()?;
     // Skip if already a literal IP address.
-    if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
+    if host.parse::<IpAddr>().is_ok() || host.starts_with('[') {
         return None;
     }
     let port = url.port_or_known_default()?;
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .ok()?
-        .filter(|a| a.is_ipv4())
-        .collect();
-    if addrs.is_empty() {
-        None
-    } else {
-        Some((host.to_string(), addrs))
+    if let Some(cached) = get_cached_dns(host, port) {
+        return Some((host.to_string(), cached));
     }
+    if !skip_system_dns {
+        if let Ok(iter) = tokio::net::lookup_host((host, port)).await {
+            let addrs: Vec<SocketAddr> = iter.filter(|a| a.is_ipv4()).collect();
+            if !addrs.is_empty() {
+                put_cached_dns(host, port, &addrs);
+                return Some((host.to_string(), addrs));
+            }
+        }
+    }
+    // Pure-Rust DNS-over-UDP (works even for static musl binaries on Termux/Android with no /etc/resolv.conf).
+    let udp_addrs = resolve_via_dns_udp(host, port).await;
+    if !udp_addrs.is_empty() {
+        put_cached_dns(host, port, &udp_addrs);
+        return Some((host.to_string(), udp_addrs));
+    }
+    // Final DNS fallback: DNS-over-HTTPS by literal IP (works even if UDP port 53 is blocked).
+    let doh_addrs = resolve_via_doh(host, port).await;
+    if !doh_addrs.is_empty() {
+        put_cached_dns(host, port, &doh_addrs);
+        return Some((host.to_string(), doh_addrs));
+    }
+    None
 }
 
 async fn send_request_with_fallback(
@@ -502,6 +801,23 @@ async fn send_request_with_fallback(
 ) -> Result<Response, String> {
     let ct = connect_timeout_ms.unwrap_or(15_000);
     let has_explicit_proxy = proxy_url.is_some_and(|s| !s.trim().is_empty());
+
+    // Fast path when a previous request already detected broken system/musl DNS (e.g., Termux).
+    if !has_explicit_proxy && DNS_BYPASS_SYSTEM.load(Ordering::Relaxed) {
+        if let Ok(parsed) = Url::parse(url) {
+            if let Some((host, ipv4_addrs)) = resolve_ipv4_addrs(&parsed, true).await {
+                if let Ok(v4_client) = build_client(None, ct, true, Some((&host, &ipv4_addrs))) {
+                    let mut b = v4_client.request(method.clone(), url).headers(headers.clone());
+                    if let Some(payload) = body {
+                        b = b.body(payload.to_vec());
+                    }
+                    if let Ok(resp) = b.send().await {
+                        return Ok(resp);
+                    }
+                }
+            }
+        }
+    }
 
     let primary_client = direct_client(proxy_url, connect_timeout_ms)?;
     let mut builder = primary_client.request(method.clone(), url).headers(headers.clone());
@@ -520,16 +836,22 @@ async fn send_request_with_fallback(
         return Err(first_detail);
     }
 
+    let looks_like_dns = {
+        let lower = first_detail.to_ascii_lowercase();
+        lower.contains("dns error") || lower.contains("failed to lookup address")
+    };
+
     bansos_log(
         "warn",
-        "primary fetch failed, trying IPv4/no-proxy fallback",
+        "primary fetch failed, trying IPv4/DNS/no-proxy fallback",
         Some(&format!("url={url} err={first_detail}")),
     );
 
-    // Retry 1: bypass broken/unreachable IPv6 on mobile networks (Termux/Android).
-    let mut last_err = first_detail;
+    // Retry 1: resolve via system IPv4, pure-Rust DNS-over-UDP (Termux resolv.conf + 1.1.1.1/8.8.8.8),
+    // or DNS-over-HTTPS (bypasses both broken IPv6 and missing /etc/resolv.conf in static musl binaries).
+    let mut last_err = first_detail.clone();
     if let Ok(parsed) = Url::parse(url) {
-        if let Some((host, ipv4_addrs)) = resolve_ipv4_addrs(&parsed).await {
+        if let Some((host, ipv4_addrs)) = resolve_ipv4_addrs(&parsed, looks_like_dns).await {
             if let Ok(v4_client) = build_client(None, ct, true, Some((&host, &ipv4_addrs))) {
                 let mut b = v4_client.request(method.clone(), url).headers(headers.clone());
                 if let Some(payload) = body {
@@ -537,7 +859,10 @@ async fn send_request_with_fallback(
                 }
                 match b.send().await {
                     Ok(resp) => {
-                        bansos_log("info", "upstream recovered via IPv4 no-proxy fallback", Some(url));
+                        if looks_like_dns {
+                            DNS_BYPASS_SYSTEM.store(true, Ordering::Relaxed);
+                        }
+                        bansos_log("info", "upstream recovered via IPv4/DNS fallback", Some(url));
                         return Ok(resp);
                     }
                     Err(e) => {
@@ -548,19 +873,21 @@ async fn send_request_with_fallback(
         }
     }
 
-    // Retry 2: if env HTTP_PROXY/HTTPS_PROXY was stale/unreachable (or DNS preferred IPv4 retry).
-    if let Ok(np_client) = no_proxy_client() {
-        let mut b = np_client.request(method, url).headers(headers.clone());
-        if let Some(payload) = body {
-            b = b.body(payload.to_vec());
-        }
-        match b.send().await {
-            Ok(resp) => {
-                bansos_log("info", "upstream recovered via no-proxy fallback", Some(url));
-                return Ok(resp);
+    // Retry 2: if env HTTP_PROXY/HTTPS_PROXY was stale/unreachable.
+    if !looks_like_dns {
+        if let Ok(np_client) = no_proxy_client() {
+            let mut b = np_client.request(method, url).headers(headers.clone());
+            if let Some(payload) = body {
+                b = b.body(payload.to_vec());
             }
-            Err(e) => {
-                last_err = format_reqwest_error(&e);
+            match b.send().await {
+                Ok(resp) => {
+                    bansos_log("info", "upstream recovered via no-proxy fallback", Some(url));
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    last_err = format_reqwest_error(&e);
+                }
             }
         }
     }
@@ -1112,5 +1439,80 @@ pub async fn auto_deploy_relay_if_env_available() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dns_tests {
+    use super::*;
+
+    #[test]
+    fn parse_nameservers_handles_comments_v4_v6_and_dedup() {
+        let raw = "\
+# Termux generated
+nameserver 1.1.1.1 ; primary
+nameserver 8.8.8.8
+nameserver 1.1.1.1
+nameserver 2606:4700:4700::1111
+nameserver not-an-ip
+search local
+";
+        let ns = parse_nameservers_from_resolv_conf(raw);
+        assert_eq!(
+            ns,
+            vec![
+                "1.1.1.1".parse::<IpAddr>().unwrap(),
+                "8.8.8.8".parse::<IpAddr>().unwrap(),
+                "2606:4700:4700::1111".parse::<IpAddr>().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dns_a_query_and_response_parser_handle_cname_and_pointers() {
+        let q = build_dns_a_query("opencode.ai", 0x1234).expect("valid query");
+        assert_eq!(&q[0..2], &[0x12, 0x34]);
+        assert_eq!(&q[4..6], &[0x00, 0x01]);
+        assert!(build_dns_a_query("", 1).is_none());
+        assert!(build_dns_a_query("a..b", 1).is_none());
+
+        // Build synthetic DNS response echoing question, one CNAME, and two A records.
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&0x1234u16.to_be_bytes()); // id
+        resp.extend_from_slice(&0x8180u16.to_be_bytes()); // QR=1, RD=1, RA=1, NOERROR
+        resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+        resp.extend_from_slice(&3u16.to_be_bytes()); // ANCOUNT=3
+        resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+        // Question: opencode.ai A IN
+        resp.extend_from_slice(&q[12..]);
+        // Answer 1: CNAME (type 5) with compression pointer to offset 12
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&5u16.to_be_bytes()); // CNAME
+        resp.extend_from_slice(&1u16.to_be_bytes()); // IN
+        resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+        resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
+        resp.extend_from_slice(&[0x01, b'x', 0x00, 0x00]);
+        // Answer 2: A record 104.18.1.2
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&1u16.to_be_bytes()); // A
+        resp.extend_from_slice(&1u16.to_be_bytes()); // IN
+        resp.extend_from_slice(&60u32.to_be_bytes());
+        resp.extend_from_slice(&4u16.to_be_bytes());
+        resp.extend_from_slice(&[104, 18, 1, 2]);
+        // Answer 3: A record 104.18.1.3
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&1u16.to_be_bytes()); // A
+        resp.extend_from_slice(&1u16.to_be_bytes()); // IN
+        resp.extend_from_slice(&60u32.to_be_bytes());
+        resp.extend_from_slice(&4u16.to_be_bytes());
+        resp.extend_from_slice(&[104, 18, 1, 3]);
+
+        assert_eq!(
+            parse_dns_a_response(&resp, 0x1234),
+            vec![Ipv4Addr::new(104, 18, 1, 2), Ipv4Addr::new(104, 18, 1, 3)]
+        );
+        assert!(parse_dns_a_response(&resp, 0x9999).is_empty());
+        assert!(parse_dns_a_response(&resp[..10], 0x1234).is_empty());
     }
 }
