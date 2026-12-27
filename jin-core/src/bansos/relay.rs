@@ -11,6 +11,8 @@ use reqwest::{Client, Method, Proxy, Response, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::error::Error as StdError;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -409,16 +411,161 @@ fn relay_health() -> &'static Mutex<RelayPoolHealth> {
     RELAY_HEALTH.get_or_init(|| Mutex::new(RelayPoolHealth::new()))
 }
 
-fn direct_client(proxy_url: Option<&str>, connect_timeout_ms: Option<u64>) -> Result<Client, String> {
-    let ct = connect_timeout_ms.unwrap_or(15_000);
+/// Formats a `reqwest::Error` including its full `source()` cause chain so
+/// DNS, IPv6/ENETUNREACH, TLS, proxy, and socket errors are never hidden.
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur: Option<&(dyn StdError + 'static)> = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && parts.last().is_none_or(|prev| prev != &s) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(": ")
+}
+
+static DEFAULT_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+static NO_PROXY_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn build_client(
+    proxy_url: Option<&str>,
+    connect_timeout_ms: u64,
+    disable_env_proxy: bool,
+    resolve_override: Option<(&str, &[SocketAddr])>,
+) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .connect_timeout(Duration::from_millis(ct))
+        .connect_timeout(Duration::from_millis(connect_timeout_ms))
         .timeout(Duration::from_secs(300));
-    if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+    if disable_env_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = Proxy::all(p).map_err(|e| format!("invalid proxy URL '{p}': {e}"))?;
         builder = builder.proxy(proxy);
     }
+    if let Some((host, addrs)) = resolve_override {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
     builder.build().map_err(|e| e.to_string())
+}
+
+fn direct_client(proxy_url: Option<&str>, connect_timeout_ms: Option<u64>) -> Result<Client, String> {
+    let ct = connect_timeout_ms.unwrap_or(15_000);
+    let has_proxy = proxy_url.is_some_and(|s| !s.trim().is_empty());
+    if !has_proxy && ct == 15_000 {
+        if let Some(c) = DEFAULT_HTTP_CLIENT.get() {
+            return Ok(c.clone());
+        }
+        let c = build_client(None, ct, false, None)?;
+        let _ = DEFAULT_HTTP_CLIENT.set(c.clone());
+        return Ok(c);
+    }
+    build_client(proxy_url, ct, false, None)
+}
+
+fn no_proxy_client() -> Result<Client, String> {
+    if let Some(c) = NO_PROXY_HTTP_CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = build_client(None, 15_000, true, None)?;
+    let _ = NO_PROXY_HTTP_CLIENT.set(c.clone());
+    Ok(c)
+}
+
+async fn resolve_ipv4_addrs(url: &Url) -> Option<(String, Vec<SocketAddr>)> {
+    let host = url.host_str()?;
+    // Skip if already a literal IP address.
+    if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
+        return None;
+    }
+    let port = url.port_or_known_default()?;
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .ok()?
+        .filter(|a| a.is_ipv4())
+        .collect();
+    if addrs.is_empty() {
+        None
+    } else {
+        Some((host.to_string(), addrs))
+    }
+}
+
+async fn send_request_with_fallback(
+    url: &str,
+    method: Method,
+    headers: &HeaderMap,
+    body: Option<&[u8]>,
+    proxy_url: Option<&str>,
+    connect_timeout_ms: Option<u64>,
+) -> Result<Response, String> {
+    let ct = connect_timeout_ms.unwrap_or(15_000);
+    let has_explicit_proxy = proxy_url.is_some_and(|s| !s.trim().is_empty());
+
+    let primary_client = direct_client(proxy_url, connect_timeout_ms)?;
+    let mut builder = primary_client.request(method.clone(), url).headers(headers.clone());
+    if let Some(b) = body {
+        builder = builder.body(b.to_vec());
+    }
+    let first_err = match builder.send().await {
+        Ok(resp) => return Ok(resp),
+        Err(err) => err,
+    };
+
+    let should_retry_network = !has_explicit_proxy
+        && (first_err.is_connect() || first_err.is_timeout());
+    let first_detail = format_reqwest_error(&first_err);
+    if !should_retry_network {
+        return Err(first_detail);
+    }
+
+    bansos_log(
+        "warn",
+        "primary fetch failed, trying IPv4/no-proxy fallback",
+        Some(&format!("url={url} err={first_detail}")),
+    );
+
+    // Retry 1: bypass broken/unreachable IPv6 on mobile networks (Termux/Android).
+    let mut last_err = first_detail;
+    if let Ok(parsed) = Url::parse(url) {
+        if let Some((host, ipv4_addrs)) = resolve_ipv4_addrs(&parsed).await {
+            if let Ok(v4_client) = build_client(None, ct, true, Some((&host, &ipv4_addrs))) {
+                let mut b = v4_client.request(method.clone(), url).headers(headers.clone());
+                if let Some(payload) = body {
+                    b = b.body(payload.to_vec());
+                }
+                match b.send().await {
+                    Ok(resp) => {
+                        bansos_log("info", "upstream recovered via IPv4 no-proxy fallback", Some(url));
+                        return Ok(resp);
+                    }
+                    Err(e) => {
+                        last_err = format_reqwest_error(&e);
+                    }
+                }
+            }
+        }
+    }
+
+    // Retry 2: if env HTTP_PROXY/HTTPS_PROXY was stale/unreachable (or DNS preferred IPv4 retry).
+    if let Ok(np_client) = no_proxy_client() {
+        let mut b = np_client.request(method, url).headers(headers.clone());
+        if let Some(payload) = body {
+            b = b.body(payload.to_vec());
+        }
+        match b.send().await {
+            Ok(resp) => {
+                bansos_log("info", "upstream recovered via no-proxy fallback", Some(url));
+                return Ok(resp);
+            }
+            Err(e) => {
+                last_err = format_reqwest_error(&e);
+            }
+        }
+    }
+
+    Err(last_err)
 }
 
 /// Sends an upstream HTTP request directly or via healthy relays with automatic rolling failover.
@@ -461,11 +608,9 @@ pub async fn relay_fetch(
         None
     };
 
+    let mut relay_errors: Vec<String> = Vec::new();
     for relay in candidates {
         note_relay_hit();
-        let Ok(client) = direct_client(None, connect_timeout) else {
-            continue;
-        };
         let mut req_headers = HeaderMap::new();
         for (k, v) in headers {
             if k.as_str().eq_ignore_ascii_case("host") {
@@ -487,11 +632,16 @@ pub async fn relay_fetch(
             }
         }
 
-        let mut builder = client.request(method.clone(), &relay.url).headers(req_headers);
-        if let Some(ref b) = body {
-            builder = builder.body(b.clone());
-        }
-        match builder.send().await {
+        match send_request_with_fallback(
+            &relay.url,
+            method.clone(),
+            &req_headers,
+            body.as_deref(),
+            None,
+            connect_timeout,
+        )
+        .await
+        {
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 if (status == 401 && relay.auth.is_some())
@@ -502,6 +652,7 @@ pub async fn relay_fetch(
                     || status == 408
                     || status >= 500
                 {
+                    relay_errors.push(format!("{} -> HTTP {status}", relay.url));
                     if let Ok(mut h) = relay_health().lock() {
                         h.mark_failure_at(&relay.url, Some(status), now_ms());
                     }
@@ -512,12 +663,13 @@ pub async fn relay_fetch(
                 }
                 return Ok((resp, relay.url));
             }
-            Err(err) => {
+            Err(err_detail) => {
                 bansos_log(
                     "warn",
                     "relay fetch failed",
-                    Some(&format!("relay={} err={err}", relay.url)),
+                    Some(&format!("relay={} err={err_detail}", relay.url)),
                 );
+                relay_errors.push(format!("{} -> {err_detail}", relay.url));
                 if let Ok(mut h) = relay_health().lock() {
                     h.mark_failure_at(&relay.url, None, now_ms());
                 }
@@ -534,20 +686,28 @@ pub async fn relay_fetch(
         }
         direct_headers.insert(k.clone(), v.clone());
     }
-    let client = direct_client(proxy_url, Some(15_000))?;
-    let mut builder = client.request(method, target_url).headers(direct_headers);
-    if let Some(b) = body {
-        builder = builder.body(b);
-    }
-    let resp = builder.send().await.map_err(|e| {
+    let resp = send_request_with_fallback(
+        target_url,
+        method,
+        &direct_headers,
+        body.as_deref(),
+        proxy_url,
+        Some(15_000),
+    )
+    .await
+    .map_err(|err_detail| {
         if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
             bansos_log(
                 "warn",
                 "proxied upstream fetch failed",
-                Some(&format!("proxy={p} target={target_url} err={e}")),
+                Some(&format!("proxy={p} target={target_url} err={err_detail}")),
             );
         }
-        e.to_string()
+        if relay_errors.is_empty() {
+            err_detail
+        } else {
+            format!("{err_detail} (relays failed: {})", relay_errors.join("; "))
+        }
     })?;
     let via = proxy_url
         .filter(|p| !p.trim().is_empty())

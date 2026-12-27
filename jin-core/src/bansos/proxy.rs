@@ -970,9 +970,10 @@ async fn handle_connection(
                 .and_then(|w| w.proxy_url.clone())
         });
         let want_warp = !is_loopback_upstream
-            && (cur_state.warp.as_ref().is_some_and(|w| w.enabled)
-                || (rt.cfg.warp_auto_recovery && is_warp_auto_activated())
-                || custom_proxy.is_some());
+            && (custom_proxy.is_some()
+                || (is_warp_auto_recovery_env()
+                    && (cur_state.warp.as_ref().is_some_and(|w| w.enabled)
+                        || (rt.cfg.warp_auto_recovery && is_warp_auto_activated()))));
 
         let sent_session = current_opencode_session(&client_key);
         let serialize_body = |for_relay: bool| -> Vec<u8> {

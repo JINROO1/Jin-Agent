@@ -549,6 +549,11 @@ async fn proxy_returns_json_502_instead_of_dropping_socket_on_error() {
     assert_eq!(resp.status().as_u16(), 502);
     let body = resp.text().await.expect("502 body");
     assert!(body.contains("proxy_error"), "unexpected body: {body}");
+    let lower = body.to_ascii_lowercase();
+    assert!(
+        lower.contains("connect") || lower.contains("refused") || lower.contains("reset"),
+        "expected detailed source cause chain in 502 body, got: {body}"
+    );
 
     handle.shutdown();
 }
