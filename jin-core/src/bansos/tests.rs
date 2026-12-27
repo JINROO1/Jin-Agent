@@ -518,3 +518,74 @@ async fn proxy_routes_opencode_overload_retry_alias_restore_and_kilo_fallback() 
 
     handle.shutdown();
 }
+
+#[tokio::test]
+async fn proxy_returns_json_502_instead_of_dropping_socket_on_error() {
+    let cfg = ProxyConfig {
+        port: Some(0),
+        opencode_origin: "http://127.0.0.1:1".to_string(),
+        kilo_chat_url: "http://127.0.0.1:1/kilo".to_string(),
+        kilo_fallback_enabled: false,
+        warp_auto_recovery: false,
+        ..ProxyConfig::default()
+    };
+    let mut handle = start_proxy_with_config(cfg).await.expect("proxy start");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client");
+
+    let resp = client
+        .post(format!("http://127.0.0.1:{}/v1/chat/completions", handle.port))
+        .json(&json!({
+            "model": "big-pickle",
+            "stream": false,
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .expect("should receive 502 JSON instead of closed socket");
+    assert_eq!(resp.status().as_u16(), 502);
+    let body = resp.text().await.expect("502 body");
+    assert!(body.contains("proxy_error"), "unexpected body: {body}");
+
+    handle.shutdown();
+}
+
+#[test]
+fn warp_auto_flags_respect_explicit_env_overrides() {
+    // Save prior state and restore before returning.
+    let prev_auto = std::env::var("BANSOS_WARP_AUTO").ok();
+    let prev_setup = std::env::var("BANSOS_WARP_AUTO_SETUP").ok();
+    let prev_termux = std::env::var("TERMUX_VERSION").ok();
+
+    std::env::set_var("TERMUX_VERSION", "0.118.0");
+    std::env::remove_var("BANSOS_WARP_AUTO");
+    std::env::remove_var("BANSOS_WARP_AUTO_SETUP");
+    assert!(super::core::is_termux_or_android());
+    assert!(!super::warp::is_warp_auto_recovery_env());
+    assert!(!super::warp::is_warp_auto_setup_env());
+    let warp_cfg = super::relay::WarpConfig::default();
+    assert!(!warp_cfg.enabled);
+    assert_eq!(warp_cfg.auto_hop, Some(false));
+    assert_eq!(warp_cfg.proactive, Some(false));
+
+    std::env::set_var("BANSOS_WARP_AUTO", "1");
+    std::env::set_var("BANSOS_WARP_AUTO_SETUP", "1");
+    assert!(super::warp::is_warp_auto_recovery_env());
+    assert!(super::warp::is_warp_auto_setup_env());
+
+    match prev_auto {
+        Some(v) => std::env::set_var("BANSOS_WARP_AUTO", v),
+        None => std::env::remove_var("BANSOS_WARP_AUTO"),
+    }
+    match prev_setup {
+        Some(v) => std::env::set_var("BANSOS_WARP_AUTO_SETUP", v),
+        None => std::env::remove_var("BANSOS_WARP_AUTO_SETUP"),
+    }
+    match prev_termux {
+        Some(v) => std::env::set_var("TERMUX_VERSION", v),
+        None => std::env::remove_var("TERMUX_VERSION"),
+    }
+}

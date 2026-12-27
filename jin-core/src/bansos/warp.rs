@@ -2,7 +2,9 @@
 //! installer (with pure-Rust gzip/tar extraction), proactive `/64` rotation
 //! policy, and UTC-day spent-block ledger (`burnt-blocks.json`).
 
-use crate::bansos::core::{agent_state_dir, atomic_write_0600, bansos_log, now_ms, DAY_MS};
+use crate::bansos::core::{
+    agent_state_dir, atomic_write_0600, bansos_log, is_termux_or_android, now_ms, DAY_MS,
+};
 use crate::bansos::relay::get_relay_state;
 use crate::bansos::wire::burn_opencode_session;
 use reqwest::{Client, Proxy};
@@ -1474,14 +1476,26 @@ pub fn proactive_policy() -> &'static Mutex<ProactiveHopPolicy> {
     PROACTIVE_POLICY.get_or_init(|| Mutex::new(ProactiveHopPolicy::new(proactive_hop_settings_from_env())))
 }
 
-/// Returns true if WARP auto-recovery is permitted (`BANSOS_WARP_AUTO != "0"`).
+/// Returns true if WARP auto-recovery is permitted.
+/// Defaults to `true` on desktop Linux/macOS/Windows and `false` on Termux/Android
+/// (unless explicitly overridden via `BANSOS_WARP_AUTO=1` or `BANSOS_WARP_AUTO=0`).
 pub fn is_warp_auto_recovery_env() -> bool {
-    std::env::var("BANSOS_WARP_AUTO").ok().as_deref() != Some("0")
+    match std::env::var("BANSOS_WARP_AUTO").ok().as_deref() {
+        Some("1") | Some("true") => true,
+        Some("0") | Some("false") => false,
+        _ => !is_termux_or_android(),
+    }
 }
 
-/// Returns true if WARP auto-setup is permitted (`BANSOS_WARP_AUTO_SETUP != "0"`).
+/// Returns true if WARP auto-setup is permitted.
+/// Defaults to `true` on desktop Linux/macOS/Windows and `false` on Termux/Android
+/// (unless explicitly overridden via `BANSOS_WARP_AUTO_SETUP=1` or `BANSOS_WARP_AUTO_SETUP=0`).
 pub fn is_warp_auto_setup_env() -> bool {
-    std::env::var("BANSOS_WARP_AUTO_SETUP").ok().as_deref() != Some("0")
+    match std::env::var("BANSOS_WARP_AUTO_SETUP").ok().as_deref() {
+        Some("1") | Some("true") => true,
+        Some("0") | Some("false") => false,
+        _ => !is_termux_or_android(),
+    }
 }
 
 /// Returns true when reactive WARP auto-activated in this process.

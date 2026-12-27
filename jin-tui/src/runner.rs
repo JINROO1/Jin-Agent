@@ -367,6 +367,9 @@ pub async fn run_tui_with_options(
     });
 
     let mut ticker = tokio::time::interval(Duration::from_millis(30));
+    let stream_draw_interval = Duration::from_millis(33);
+    let mut last_stream_draw = Instant::now() - stream_draw_interval;
+    let mut pending_stream_draw = false;
 
     while !state.should_quit {
         // Dirty-flag rendering: skip redundant redraws while idle (saves battery/CPU on Termux!).
@@ -378,6 +381,8 @@ pub async fn run_tui_with_options(
             }
             terminal.draw(|f| draw(f, &state))?;
             state.dirty = false;
+            pending_stream_draw = false;
+            last_stream_draw = Instant::now();
         }
         if state.pending_bell {
             state.pending_bell = false;
@@ -385,16 +390,58 @@ pub async fn run_tui_with_options(
             let _ = io::stdout().flush();
         }
 
+        let mut immediate_draw = false;
+
         tokio::select! {
             _ = ticker.tick() => {
                 update(&mut state, AppEvent::Tick);
+                if pending_stream_draw && last_stream_draw.elapsed() >= stream_draw_interval {
+                    immediate_draw = true;
+                }
             }
-            Some(ae) = agent_rx.recv() => {
-                let finished = matches!(ae, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
-                update(&mut state, AppEvent::Agent(ae));
+            Some(first_ae) = agent_rx.recv() => {
+                let mut events = vec![first_ae];
+                while let Ok(next_ae) = agent_rx.try_recv() {
+                    events.push(next_ae);
+                    if events.len() >= 256 {
+                        break;
+                    }
+                }
+                let mut finished = false;
+                let mut last_error: Option<String> = None;
+                let mut only_stream_chunks = true;
+                for ae in events {
+                    match &ae {
+                        AgentEvent::TokenChunk { .. } | AgentEvent::ThinkingChunk { .. } => {}
+                        AgentEvent::Finished { .. } => {
+                            only_stream_chunks = false;
+                            finished = true;
+                        }
+                        AgentEvent::Error { message } => {
+                            only_stream_chunks = false;
+                            finished = true;
+                            last_error = Some(message.clone());
+                        }
+                        _ => {
+                            only_stream_chunks = false;
+                        }
+                    }
+                    update(&mut state, AppEvent::Agent(ae));
+                }
                 if finished {
                     ctx.cancel_tx = None;
                     ctx.sync_session_from_agent(&mut state).await;
+                    if let Some(err_msg) = last_error {
+                        let formatted = format!("Error: {err_msg}");
+                        let already_present = state
+                            .session
+                            .messages()
+                            .last()
+                            .is_some_and(|m| m.content == formatted);
+                        if !already_present {
+                            state.session.add_system_message(&formatted);
+                        }
+                    }
                     ctx.refresh_git(&mut state, false);
                     state.refresh_bansos_indicator();
                     if !state.is_busy {
@@ -402,6 +449,16 @@ pub async fn run_tui_with_options(
                             ctx.start_prompt(&mut state, next_prompt);
                         }
                     }
+                    immediate_draw = true;
+                } else if only_stream_chunks {
+                    if last_stream_draw.elapsed() >= stream_draw_interval {
+                        immediate_draw = true;
+                    } else {
+                        pending_stream_draw = true;
+                        state.dirty = false;
+                    }
+                } else {
+                    immediate_draw = true;
                 }
             }
             Some(ask_req) = ask_rx.recv() => {
@@ -414,6 +471,7 @@ pub async fn run_tui_with_options(
                 });
                 state.modal = ActiveModal::Ask;
                 state.dirty = true;
+                immediate_draw = true;
             }
             Some(sub_evt) = async {
                 match subagent_rx.as_mut() {
@@ -422,6 +480,7 @@ pub async fn run_tui_with_options(
                 }
             } => {
                 update(&mut state, AppEvent::Agent(AgentEvent::SubagentWakeup { event: sub_evt }));
+                immediate_draw = true;
             }
             Some(tev) = term_rx.recv() => {
                 match tev {
@@ -445,10 +504,11 @@ pub async fn run_tui_with_options(
                         handle_key(&mut state, k, &mut ctx).await;
                     }
                 }
+                immediate_draw = true;
             }
         }
 
-        if state.dirty {
+        if immediate_draw && (state.dirty || pending_stream_draw) {
             if let Ok(size) = terminal.size() {
                 let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
                 state.touch_regions = compute_touch_regions(area, &state);
@@ -456,6 +516,8 @@ pub async fn run_tui_with_options(
             }
             terminal.draw(|f| draw(f, &state))?;
             state.dirty = false;
+            pending_stream_draw = false;
+            last_stream_draw = Instant::now();
         }
     }
 

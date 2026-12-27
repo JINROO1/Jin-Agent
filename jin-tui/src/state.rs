@@ -919,9 +919,18 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             state.push_toast(message, is_error);
         }
         AppEvent::TurnCancelled => {
-            if !state.streaming_text.is_empty() {
-                let partial = format!("{}\n\n_(cancelled)_", state.streaming_text);
-                state.session.add_assistant_message(&partial, None, Vec::new());
+            if !state.streaming_text.is_empty() || !state.streaming_thinking.is_empty() {
+                let partial = if state.streaming_text.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n\n_(cancelled)_", state.streaming_text)
+                };
+                let thinking = if state.streaming_thinking.is_empty() {
+                    None
+                } else {
+                    Some(std::mem::take(&mut state.streaming_thinking))
+                };
+                state.session.add_assistant_message(&partial, thinking, Vec::new());
             }
             state.streaming_text.clear();
             state.streaming_thinking.clear();
@@ -958,6 +967,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 tool,
                 args,
             } => {
+                flush_streaming_buffers(state, None);
                 let summary = summarize_tool_args(&tool, &args);
                 state
                     .tool_summaries
@@ -1045,9 +1055,13 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                     state.push_toast(format!("Subagent '{name}' stopped"), false);
                 }
             },
-            AgentEvent::IterationFinished { .. } => {}
+            AgentEvent::IterationFinished { .. } => {
+                if flush_streaming_buffers(state, None) {
+                    state.dirty = true;
+                }
+            }
             AgentEvent::Finished { response, .. } => {
-                if !response.is_empty() || !state.streaming_text.is_empty() {
+                if !response.is_empty() || !state.streaming_text.is_empty() || !state.streaming_thinking.is_empty() {
                     let body = if !response.is_empty() {
                         response
                     } else {
@@ -1083,6 +1097,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 state.dirty = true;
             }
             AgentEvent::Error { message } => {
+                flush_streaming_buffers(state, Some("_(incomplete: stream interrupted)_"));
                 state.is_busy = false;
                 state.running_tool = None;
                 state.turn_started_at = None;
@@ -1094,6 +1109,27 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             }
         },
     }
+}
+
+fn flush_streaming_buffers(state: &mut AppState, suffix: Option<&str>) -> bool {
+    if state.streaming_text.is_empty() && state.streaming_thinking.is_empty() {
+        return false;
+    }
+    let text = if state.streaming_text.is_empty() {
+        String::new()
+    } else if let Some(sfx) = suffix {
+        format!("{}\n\n{sfx}", state.streaming_text)
+    } else {
+        std::mem::take(&mut state.streaming_text)
+    };
+    state.streaming_text.clear();
+    let thinking = if state.streaming_thinking.is_empty() {
+        None
+    } else {
+        Some(std::mem::take(&mut state.streaming_thinking))
+    };
+    state.session.add_assistant_message(&text, thinking, Vec::new());
+    true
 }
 
 fn update_subagent_record(state: &mut AppState, id: &str, name: &str, status: &str, detail: &str) {

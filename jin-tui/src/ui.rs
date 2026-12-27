@@ -436,7 +436,14 @@ fn build_transcript_lines<'a>(
         render_welcome(state, palette, &mut lines);
     }
 
+    let rule_width = area.width.saturating_sub(4).clamp(16, 68) as usize;
     let user_bg = palette.user_bg;
+    let rail = if state.ascii_mode { "|" } else { "│" };
+    let user_bar = if state.ascii_mode { "| " } else { "▌ " };
+    let branch = if state.ascii_mode { "|-" } else { "├─" };
+    let corner = if state.ascii_mode { "`-" } else { "└─" };
+    let dots = if state.ascii_mode { "..." } else { "⋯" };
+
     for (msg_idx, msg) in state.session.messages().iter().enumerate() {
         let time_str = msg.timestamp.format("%H:%M").to_string();
         let pin_badge = if msg.pinned {
@@ -451,9 +458,15 @@ fn build_transcript_lines<'a>(
 
         match msg.role {
             Role::User => {
-                if !compact && msg_idx > 0 {
-                    let rule = if state.ascii_mode { "  ---" } else { "  ────────────────────────" };
-                    lines.push(Line::from(Span::styled(rule, Style::default().fg(palette.border))));
+                if msg_idx > 0 {
+                    if !compact {
+                        lines.push(Line::from(""));
+                    }
+                    let rule_char = if state.ascii_mode { "-" } else { "─" };
+                    lines.push(Line::from(Span::styled(
+                        format!("  {}", rule_char.repeat(rule_width)),
+                        Style::default().fg(palette.border),
+                    )));
                 }
                 let tag = if state.ascii_mode { "> you" } else { "▸ you" };
                 lines.push(Line::from(vec![
@@ -465,57 +478,127 @@ fn build_transcript_lines<'a>(
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        format!(" {time_str}{pin_badge}"),
+                        format!(" {time_str}{pin_badge} "),
                         Style::default().fg(palette.muted).bg(user_bg),
                     ),
                 ]));
                 for raw in msg.content.lines() {
-                    let mut l = styled_search_spans(
-                        vec![Span::styled(
-                            format!("  {raw}"),
+                    let mut spans = vec![
+                        Span::styled(
+                            format!("  {user_bar}"),
+                            Style::default().fg(palette.user_tag).bg(user_bg),
+                        ),
+                        Span::styled(
+                            raw.to_string(),
                             Style::default().fg(palette.fg).bg(user_bg),
-                        )],
-                        search.as_deref(),
-                        palette,
-                    );
+                        ),
+                    ];
                     if is_active_match {
-                        l.spans.insert(0, Span::styled("►", Style::default().fg(palette.accent)));
+                        spans.insert(0, Span::styled("►", Style::default().fg(palette.accent)));
                     }
-                    lines.push(l);
+                    lines.push(styled_search_spans(spans, search.as_deref(), palette));
+                }
+                if msg.content.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {user_bar}"),
+                        Style::default().fg(palette.user_tag).bg(user_bg),
+                    )));
                 }
                 if !compact {
                     lines.push(Line::from(""));
                 }
             }
             Role::Assistant => {
+                let prev_is_assistant_or_tool = msg_idx > 0
+                    && matches!(
+                        state.session.messages()[msg_idx - 1].role,
+                        Role::Assistant | Role::Tool
+                    );
                 let tag = if state.ascii_mode { "* jin" } else { "◈ jin" };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!(" {tag} "),
-                        Style::default()
-                            .fg(palette.assistant_tag)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!(" {time_str}{pin_badge}"),
-                        Style::default().fg(palette.muted),
-                    ),
-                ]));
-                if let Some(thinking) = &msg.thinking {
-                    let dots = if state.ascii_mode { "..." } else { "⋯" };
-                    let label = if state.tools_expanded {
-                        format!("  {dots} thinking: {thinking}")
-                    } else {
-                        format!("  {dots} thinking ({} chars · Ctrl+O)", thinking.len())
-                    };
-                    lines.push(Line::from(Span::styled(
-                        label,
-                        Style::default()
-                            .fg(palette.thinking)
-                            .add_modifier(Modifier::ITALIC),
-                    )));
+                if !prev_is_assistant_or_tool {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!(" {tag} "),
+                            Style::default()
+                                .fg(palette.assistant_tag)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" {} · {time_str}{pin_badge}", state.model),
+                            Style::default().fg(palette.muted),
+                        ),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("  {branch} "),
+                            Style::default().fg(palette.border),
+                        ),
+                        Span::styled(
+                            format!("{tag} "),
+                            Style::default()
+                                .fg(palette.assistant_tag)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("{time_str}{pin_badge}"),
+                            Style::default().fg(palette.muted),
+                        ),
+                    ]));
                 }
-                render_markdown_block(&msg.content, search.as_deref(), palette, state.ascii_mode, &mut lines);
+                if let Some(thinking) = &msg.thinking {
+                    let trimmed = thinking.trim();
+                    if !trimmed.is_empty() {
+                        if state.tools_expanded {
+                            lines.push(Line::from(Span::styled(
+                                format!("  {dots} thinking ({} chars)", trimmed.len()),
+                                Style::default()
+                                    .fg(palette.thinking)
+                                    .add_modifier(Modifier::ITALIC | Modifier::BOLD),
+                            )));
+                            for tline in trimmed.lines() {
+                                lines.push(Line::from(vec![
+                                    Span::styled(
+                                        format!("  {rail} "),
+                                        Style::default().fg(palette.thinking),
+                                    ),
+                                    Span::styled(
+                                        tline.to_string(),
+                                        Style::default()
+                                            .fg(palette.thinking)
+                                            .add_modifier(Modifier::ITALIC),
+                                    ),
+                                ]));
+                            }
+                        } else {
+                            let preview: String = trimmed
+                                .lines()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or("")
+                                .trim()
+                                .chars()
+                                .take(56)
+                                .collect();
+                            let suffix = if preview.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {preview}")
+                            };
+                            lines.push(Line::from(Span::styled(
+                                format!(
+                                    "  {dots} thinking ({} chars · Ctrl+O){suffix}",
+                                    trimmed.len()
+                                ),
+                                Style::default()
+                                    .fg(palette.thinking)
+                                    .add_modifier(Modifier::ITALIC),
+                            )));
+                        }
+                    }
+                }
+                if !msg.content.is_empty() {
+                    render_markdown_block(&msg.content, search.as_deref(), palette, state.ascii_mode, &mut lines);
+                }
                 if !compact {
                     lines.push(Line::from(""));
                 }
@@ -545,9 +628,14 @@ fn build_transcript_lines<'a>(
                 } else {
                     format!(" · {arg_summary}")
                 };
+                let total_lines = msg.content.lines().count();
                 lines.push(Line::from(vec![
                     Span::styled(
-                        format!("  [{icon} {name}]{dur_str}"),
+                        format!("  {branch} "),
+                        Style::default().fg(palette.border),
+                    ),
+                    Span::styled(
+                        format!("[{icon} {name}]{dur_str}"),
                         Style::default().fg(color).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -562,18 +650,19 @@ fn build_transcript_lines<'a>(
                                 .chars()
                                 .take(48)
                                 .collect();
-                            format!("{ctx_str}  {preview} (Ctrl+O)")
+                            format!("{ctx_str}  {preview} ({total_lines}L · Ctrl+O)")
                         },
                         Style::default().fg(palette.muted),
                     ),
                 ]));
                 if state.tools_expanded {
+                    let max_lines = 200usize;
                     let is_diff = matches!(name, "edit" | "hashline_edit") || looks_like_diff(&msg.content);
-                    let pipe = if state.ascii_mode { "    | " } else { "    │ " };
-                    for raw in msg.content.lines().take(32) {
+                    let pipe = if state.ascii_mode { "  |   " } else { "  │   " };
+                    for raw in msg.content.lines().take(max_lines) {
                         if is_diff {
                             let mut dl = style_diff_line(raw, palette);
-                            dl.spans.insert(0, Span::styled(pipe, Style::default().fg(palette.muted)));
+                            dl.spans.insert(0, Span::styled(pipe, Style::default().fg(palette.border)));
                             lines.push(dl);
                         } else {
                             lines.push(Line::from(Span::styled(
@@ -582,31 +671,92 @@ fn build_transcript_lines<'a>(
                             )));
                         }
                     }
+                    if total_lines > max_lines {
+                        lines.push(Line::from(Span::styled(
+                            format!("  {corner} … (+{} more lines)", total_lines - max_lines),
+                            Style::default()
+                                .fg(palette.muted)
+                                .add_modifier(Modifier::ITALIC),
+                        )));
+                    }
                 }
             }
             Role::System => {
-                let bullet = if state.ascii_mode { "*" } else { "•" };
-                lines.push(Line::from(Span::styled(
-                    format!("  {bullet} {}", msg.content),
-                    Style::default()
-                        .fg(palette.muted)
-                        .add_modifier(Modifier::ITALIC),
-                )));
+                if let Some(err_body) = msg.content.strip_prefix("Error:").or_else(|| msg.content.strip_prefix("error:")) {
+                    let err_icon = if state.ascii_mode { "!" } else { "✗" };
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("  {err_icon} error "),
+                            Style::default()
+                                .fg(palette.tool_err)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(time_str, Style::default().fg(palette.muted)),
+                    ]));
+                    for eline in err_body.trim().lines() {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                format!("  {rail} "),
+                                Style::default().fg(palette.tool_err),
+                            ),
+                            Span::styled(
+                                eline.to_string(),
+                                Style::default().fg(palette.fg),
+                            ),
+                        ]));
+                    }
+                    if !compact {
+                        lines.push(Line::from(""));
+                    }
+                } else {
+                    let bullet = if state.ascii_mode { "*" } else { "•" };
+                    lines.push(Line::from(Span::styled(
+                        format!("  {bullet} {}", msg.content),
+                        Style::default()
+                            .fg(palette.muted)
+                            .add_modifier(Modifier::ITALIC),
+                    )));
+                }
             }
         }
     }
 
+    let elapsed_secs = state
+        .turn_started_at
+        .map(|t| t.elapsed().as_secs_f64())
+        .unwrap_or(0.0);
+
     if !state.streaming_thinking.is_empty() {
+        let trimmed = state.streaming_thinking.trim();
         lines.push(Line::from(Span::styled(
             format!(
-                "  {} thinking ({} chars)...",
+                "  {} thinking ({} chars · {elapsed_secs:.1}s)",
                 state.spinner_glyph(),
-                state.streaming_thinking.len()
+                trimmed.len()
             ),
             Style::default()
                 .fg(palette.thinking)
-                .add_modifier(Modifier::ITALIC),
+                .add_modifier(Modifier::ITALIC | Modifier::BOLD),
         )));
+        let non_empty: Vec<&str> = trimmed
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let skip = non_empty.len().saturating_sub(4);
+        for tline in non_empty.into_iter().skip(skip) {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {rail} "),
+                    Style::default().fg(palette.thinking),
+                ),
+                Span::styled(
+                    tline.to_string(),
+                    Style::default()
+                        .fg(palette.thinking)
+                        .add_modifier(Modifier::ITALIC),
+                ),
+            ]));
+        }
     }
     if let Some(tool) = &state.running_tool {
         let elapsed = tool.started_at.elapsed().as_secs_f64();
@@ -617,7 +767,7 @@ fn build_transcript_lines<'a>(
         };
         lines.push(Line::from(Span::styled(
             format!(
-                "  {} `{}` ({elapsed:.1}s){preview}",
+                "  {branch} {} `{}` ({elapsed:.1}s){preview}",
                 state.spinner_glyph(),
                 tool.tool
             ),
@@ -628,13 +778,44 @@ fn build_transcript_lines<'a>(
     }
     if !state.streaming_text.is_empty() {
         let tag = if state.ascii_mode { "* jin" } else { "◈ jin" };
-        lines.push(Line::from(Span::styled(
-            format!(" {tag}"),
-            Style::default()
-                .fg(palette.assistant_tag)
-                .add_modifier(Modifier::BOLD),
-        )));
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {tag} "),
+                Style::default()
+                    .fg(palette.assistant_tag)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} · streaming ({} chars · {elapsed_secs:.1}s)", state.model, state.streaming_text.len()),
+                Style::default().fg(palette.muted),
+            ),
+        ]));
         render_markdown_block(&state.streaming_text, search.as_deref(), palette, state.ascii_mode, &mut lines);
+        let cursor = if state.ascii_mode { "_" } else { "▍" };
+        if let Some(last) = lines.last_mut() {
+            last.spans.push(Span::styled(
+                cursor,
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            lines.push(Line::from(Span::styled(
+                format!("  {cursor}"),
+                Style::default().fg(palette.accent),
+            )));
+        }
+    } else if state.is_busy && state.streaming_thinking.is_empty() && state.running_tool.is_none() {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  {} waiting for {} ({elapsed_secs:.1}s)…",
+                state.spinner_glyph(),
+                state.model
+            ),
+            Style::default()
+                .fg(palette.accent_alt)
+                .add_modifier(Modifier::ITALIC),
+        )));
     }
 
     lines

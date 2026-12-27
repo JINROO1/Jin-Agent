@@ -279,7 +279,30 @@ pub async fn start_proxy_with_config(cfg: ProxyConfig) -> Result<ProxyHandle, St
                     let peer_ip = addr.ip().to_string();
                     let rt = Arc::clone(&shared);
                     tokio::spawn(async move {
-                        let _ = handle_connection(stream, &peer_ip, rt).await;
+                        let mut stream = stream;
+                        let mut headers_sent = false;
+                        if let Err(err) =
+                            handle_connection(&mut stream, &peer_ip, rt, &mut headers_sent).await
+                        {
+                            bansos_log("warn", "proxy connection error", Some(&err));
+                            if !headers_sent {
+                                let body = json!({
+                                    "error": {
+                                        "message": err,
+                                        "type": "proxy_error"
+                                    }
+                                })
+                                .to_string();
+                                let _ = write_json_response(
+                                    &mut stream,
+                                    502,
+                                    "Bad Gateway",
+                                    &[],
+                                    &body,
+                                )
+                                .await;
+                            }
+                        }
                     });
                 }
             }
@@ -303,18 +326,21 @@ pub async fn shared_proxy() -> Result<u16, String> {
         return Ok(handle.port);
     }
     set_proxy_state(ProxyState::Starting);
-    let _ = ensure_alive_catalog().await;
-    tokio::spawn(async {
-        refresh_opencode_ua().await;
-        auto_deploy_relay_if_env_available().await;
-        let mut eng = warp_engine().lock().await;
-        let _ = eng.ensure_started().await;
-    });
     match start_proxy_with_config(ProxyConfig::default()).await {
         Ok(handle) => {
             let port = handle.port;
             *guard = Some(handle);
             set_proxy_state(ProxyState::Listening { port });
+            tokio::spawn(async {
+                let _ = ensure_alive_catalog().await;
+                refresh_opencode_ua().await;
+                auto_deploy_relay_if_env_available().await;
+                let warp_enabled = get_relay_state().warp.as_ref().is_some_and(|w| w.enabled);
+                if warp_enabled && is_warp_auto_recovery_env() {
+                    let mut eng = warp_engine().lock().await;
+                    let _ = eng.ensure_started().await;
+                }
+            });
             Ok(port)
         }
         Err(err) => {
@@ -371,7 +397,10 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, Stri
         if buf.len() > 64 * 1024 {
             return Err("request headers too large".to_string());
         }
-        let n = stream.read(&mut tmp).await.map_err(|e| e.to_string())?;
+        let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut tmp))
+            .await
+            .map_err(|_| "request header read timeout".to_string())?
+            .map_err(|e| e.to_string())?;
         if n == 0 {
             return Err("EOF before request headers".to_string());
         }
@@ -414,7 +443,10 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, Stri
             if buf.len() > MAX_BODY_BYTES {
                 return Err("chunked payload too large".to_string());
             }
-            let n = stream.read(&mut tmp).await.map_err(|e| e.to_string())?;
+            let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut tmp))
+                .await
+                .map_err(|_| "chunked request body read timeout".to_string())?
+                .map_err(|e| e.to_string())?;
             if n == 0 {
                 return Err("truncated chunked body".to_string());
             }
@@ -422,7 +454,10 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, Stri
         }
     } else {
         while buf.len() < body_start + content_length {
-            let n = stream.read(&mut tmp).await.map_err(|e| e.to_string())?;
+            let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut tmp))
+                .await
+                .map_err(|_| "request body read timeout".to_string())?
+                .map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
@@ -466,6 +501,7 @@ async fn forward_streaming_response(
     aliases: Option<&HashMap<String, String>>,
     rewrite_model: Option<String>,
     extra_headers: &[(&str, String)],
+    headers_sent: &mut bool,
 ) -> Result<(), String> {
     let status = resp.status().as_u16();
     let reason = resp.status().canonical_reason().unwrap_or("OK");
@@ -490,6 +526,7 @@ async fn forward_streaming_response(
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str("\r\n");
+    *headers_sent = true;
     stream
         .write_all(head.as_bytes())
         .await
@@ -550,6 +587,7 @@ async fn try_serve_kilo_fallback(
     requested_model: &str,
     client_ip: &str,
     rt: &Arc<RuntimeShared>,
+    headers_sent: &mut bool,
 ) -> Result<bool, String> {
     if !rt.cfg.kilo_fallback_enabled {
         return Ok(false);
@@ -630,6 +668,7 @@ async fn try_serve_kilo_fallback(
             None,
             Some(requested_model.to_string()),
             &extra,
+            headers_sent,
         )
         .await?;
     } else {
@@ -638,6 +677,7 @@ async fn try_serve_kilo_fallback(
         let text = resp.text().await.unwrap_or_default();
         let out = rewrite_model_in_json(&text, requested_model);
         let fb_val = format!("kilo:{fb_model}");
+        *headers_sent = true;
         let _ = write_json_response(
             stream,
             status,
@@ -651,23 +691,27 @@ async fn try_serve_kilo_fallback(
 }
 
 async fn handle_connection(
-    mut stream: TcpStream,
+    stream: &mut TcpStream,
     client_ip: &str,
     rt: Arc<RuntimeShared>,
+    headers_sent: &mut bool,
 ) -> Result<(), String> {
-    let req = read_http_request(&mut stream).await?;
+    let req = read_http_request(stream).await?;
     let relay_state = get_relay_state();
 
     if !matches!(req.method.as_str(), "GET" | "POST" | "OPTIONS" | "HEAD") {
-        let _ = write_json_response(&mut stream, 405, "Method Not Allowed", &[], r#"{"error":"method not allowed"}"#).await;
+        *headers_sent = true;
+        let _ = write_json_response(stream, 405, "Method Not Allowed", &[], r#"{"error":"method not allowed"}"#).await;
         return Ok(());
     }
     if req.method == "OPTIONS" {
+        *headers_sent = true;
         let head = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Max-Age: 86400\r\nConnection: close\r\n\r\n";
         let _ = stream.write_all(head.as_bytes()).await;
         return Ok(());
     }
     if req.method == "GET" && (req.target == "/health" || req.target == "/health/") {
+        *headers_sent = true;
         let ws = warp_engine().lock().await.status();
         let body = json!({
             "ok": true,
@@ -678,10 +722,11 @@ async fn handle_connection(
             "models": get_alive_catalog().len()
         })
         .to_string();
-        let _ = write_json_response(&mut stream, 200, "OK", &[], &body).await;
+        let _ = write_json_response(stream, 200, "OK", &[], &body).await;
         return Ok(());
     }
     if req.method == "GET" && (req.target == "/v1/models" || req.target == "/v1/models/") {
+        *headers_sent = true;
         let data: Vec<Value> = get_alive_catalog()
             .into_iter()
             .map(|m| {
@@ -694,12 +739,13 @@ async fn handle_connection(
             })
             .collect();
         let body = json!({ "object": "list", "data": data }).to_string();
-        let _ = write_json_response(&mut stream, 200, "OK", &[], &body).await;
+        let _ = write_json_response(stream, 200, "OK", &[], &body).await;
         return Ok(());
     }
 
     let Some(clean_path) = validate_proxy_path(&req.target) else {
-        let _ = write_json_response(&mut stream, 403, "Forbidden", &[], r#"{"error":"forbidden"}"#).await;
+        *headers_sent = true;
+        let _ = write_json_response(stream, 403, "Forbidden", &[], r#"{"error":"forbidden"}"#).await;
         return Ok(());
     };
 
@@ -748,7 +794,9 @@ async fn handle_connection(
             .is_some_and(|c| c.kind == UpstreamErrorKind::Quota);
         if parked || quota_cd {
             kilo_fallback_tried = true;
-            if let Ok(true) = try_serve_kilo_fallback(&mut stream, &req.body, &model, client_ip, &rt).await
+            if let Ok(true) =
+                try_serve_kilo_fallback(stream, &req.body, &model, client_ip, &rt, headers_sent)
+                    .await
             {
                 return Ok(());
             }
@@ -765,8 +813,9 @@ async fn handle_connection(
             "retry_after_secs": wait
         })
         .to_string();
+        *headers_sent = true;
         let _ = write_json_response(
-            &mut stream,
+            stream,
             429,
             "Too Many Requests",
             &[("Retry-After", &wait_str)],
@@ -813,7 +862,8 @@ async fn handle_connection(
                 )
             };
             let body = json!({ "error": msg, "retry_after_secs": wait }).to_string();
-            let _ = write_json_response(&mut stream, status, reason, &[("Retry-After", &wait_str)], &body).await;
+            *headers_sent = true;
+            let _ = write_json_response(stream, status, reason, &[("Retry-After", &wait_str)], &body).await;
             return Ok(());
         }
     }
@@ -850,8 +900,9 @@ async fn handle_connection(
                 .await
                 .record_failure(Upstream::Kilo, &model, status, &text, ra.as_deref(), now_ms());
             if let Some(clamped) = client_retry_after_header(ra.as_deref(), now_ms()) {
+                *headers_sent = true;
                 let _ = write_json_response(
-                    &mut stream,
+                    stream,
                     status,
                     if status == 429 { "Too Many Requests" } else { "Forbidden" },
                     &[("Retry-After", &clamped)],
@@ -859,7 +910,8 @@ async fn handle_connection(
                 )
                 .await;
             } else {
-                let _ = write_json_response(&mut stream, status, "Upstream Error", &[], &text).await;
+                *headers_sent = true;
+                let _ = write_json_response(stream, status, "Upstream Error", &[], &text).await;
             }
             return Ok(());
         }
@@ -867,11 +919,12 @@ async fn handle_connection(
             rt.health.lock().await.record_success(Upstream::Kilo, &model);
         }
         if is_stream {
-            forward_streaming_response(&mut stream, resp, None, None, &[]).await?;
+            forward_streaming_response(stream, resp, None, None, &[], headers_sent).await?;
         } else {
             let reason = resp.status().canonical_reason().unwrap_or("OK");
             let data = resp.text().await.unwrap_or_default();
-            let _ = write_json_response(&mut stream, status, reason, &[], &data).await;
+            *headers_sent = true;
+            let _ = write_json_response(stream, status, reason, &[], &data).await;
         }
         return Ok(());
     }
@@ -978,23 +1031,8 @@ async fn handle_connection(
             }
         }
 
-        if response.is_none() && cur_state.enabled && !cur_state.url.is_empty() {
-            let relay_host = reqwest::Url::parse(&cur_state.url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_else(|| target_host.clone());
-            let body_bytes = serialize_body(true);
-            let hdrs = sanitize_opencode_headers(&req.headers, &relay_host, &client_key);
-            if let Ok((resp, v)) =
-                relay_fetch(&full_url, Method::POST, &hdrs, Some(body_bytes), None).await
-            {
-                response = Some(resp);
-                via = v;
-            }
-        }
-
         if response.is_none() {
-            let body_bytes = serialize_body(false);
+            let body_bytes = serialize_body(cur_state.enabled && !cur_state.url.is_empty());
             let hdrs = sanitize_opencode_headers(&req.headers, &target_host, &client_key);
             let (resp, v) =
                 relay_fetch(&full_url, Method::POST, &hdrs, Some(body_bytes), None).await?;
@@ -1038,7 +1076,10 @@ async fn handle_connection(
 
             if kind == UpstreamErrorKind::Quota && warp_hops_used >= 1 && !kilo_fallback_tried && !muse_responses {
                 kilo_fallback_tried = true;
-                if let Ok(true) = try_serve_kilo_fallback(&mut stream, &req.body, &model, client_ip, &rt).await {
+                if let Ok(true) =
+                    try_serve_kilo_fallback(stream, &req.body, &model, client_ip, &rt, headers_sent)
+                        .await
+                {
                     let mut map = rt.opencode_fallback_until.lock().await;
                     map.entry(fallback_key.clone()).or_insert_with(|| now_ms() + OPENCODE_FALLBACK_TTL_MS);
                     return Ok(());
@@ -1063,7 +1104,10 @@ async fn handle_connection(
 
             if kind == UpstreamErrorKind::Quota && !kilo_fallback_tried && !muse_responses {
                 kilo_fallback_tried = true;
-                if let Ok(true) = try_serve_kilo_fallback(&mut stream, &req.body, &model, client_ip, &rt).await {
+                if let Ok(true) =
+                    try_serve_kilo_fallback(stream, &req.body, &model, client_ip, &rt, headers_sent)
+                        .await
+                {
                     let mut map = rt.opencode_fallback_until.lock().await;
                     map.entry(fallback_key.clone()).or_insert_with(|| now_ms() + OPENCODE_FALLBACK_TTL_MS);
                     return Ok(());
@@ -1088,8 +1132,9 @@ async fn handle_connection(
                 now_ms(),
             );
             if let Some(clamped) = client_retry_after_header(ra.as_deref(), now_ms()) {
+                *headers_sent = true;
                 let _ = write_json_response(
-                    &mut stream,
+                    stream,
                     status,
                     if status == 429 { "Too Many Requests" } else { "Forbidden" },
                     &[("Retry-After", &clamped)],
@@ -1097,7 +1142,8 @@ async fn handle_connection(
                 )
                 .await;
             } else {
-                let _ = write_json_response(&mut stream, status, "Upstream Error", &[], &text).await;
+                *headers_sent = true;
+                let _ = write_json_response(stream, status, "Upstream Error", &[], &text).await;
             }
             return Ok(());
         }
@@ -1119,14 +1165,15 @@ async fn handle_connection(
             if let Some(restorer) = ToolAliasRestorer::from_aliases(&tool_aliases) {
                 data = restorer.restore(&data);
             }
-            let _ = write_json_response(&mut stream, status, reason, &[], &data).await;
+            *headers_sent = true;
+            let _ = write_json_response(stream, status, reason, &[], &data).await;
         } else {
             let aliases_opt = if tool_aliases.is_empty() {
                 None
             } else {
                 Some(&tool_aliases)
             };
-            forward_streaming_response(&mut stream, resp, aliases_opt, None, &[]).await?;
+            forward_streaming_response(stream, resp, aliases_opt, None, &[], headers_sent).await?;
         }
         return Ok(());
     }

@@ -233,6 +233,15 @@ impl Agent {
             let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
             while let Some(chunk_res) = stream.recv().await {
                 if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    if !assistant_text.is_empty() || !thinking_text.is_empty() {
+                        let partial = if assistant_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{assistant_text}\n\n_(cancelled)_")
+                        };
+                        self.session.add_assistant_message(&partial, if thinking_text.is_empty() { None } else { Some(thinking_text) }, Vec::new());
+                        self.auto_save();
+                    }
                     self.checkpoints.commit_turn();
                     return Err(CoreError::Cancelled);
                 }
@@ -242,6 +251,15 @@ impl Agent {
                     Ok(StreamChunk::ToolCall { id, name, arguments }) => tool_calls.push(ToolCallRecord { id, name, arguments }),
                     Ok(StreamChunk::Done) => break,
                     Err(e) => {
+                        if !assistant_text.is_empty() || !thinking_text.is_empty() {
+                            let partial = if assistant_text.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{assistant_text}\n\n_(incomplete: stream interrupted)_")
+                            };
+                            self.session.add_assistant_message(&partial, if thinking_text.is_empty() { None } else { Some(thinking_text) }, Vec::new());
+                            self.auto_save();
+                        }
                         let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await;
                         self.checkpoints.commit_turn();
                         return Err(e);

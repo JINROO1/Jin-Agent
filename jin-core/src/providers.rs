@@ -82,7 +82,11 @@ pub struct ProviderRegistry {
 impl ProviderRegistry {
     /// Builds a registry from [`JinConfig`].
     pub fn from_config(config: &JinConfig) -> Self {
-        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(180)).build().unwrap_or_default();
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .timeout(std::time::Duration::from_secs(180))
+            .build()
+            .unwrap_or_default();
         let presets = config.all_providers();
         let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
         for preset in &presets {
@@ -196,47 +200,172 @@ impl Provider for AnthropicProvider {
             let text = resp.text().await.unwrap_or_default();
             return Err(CoreError::Provider { provider: self.preset.id.clone(), message: format!("HTTP {status}: {text}") });
         }
-        let (tx, rx) = mpsc::channel(128);
+        let is_json_body = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"));
+        let (tx, rx) = mpsc::channel(256);
         let pid = self.preset.id.clone();
+        if is_json_body {
+            let text = resp.text().await.unwrap_or_default();
+            tokio::spawn(async move {
+                if let Err(e) = emit_anthropic_json_response(&text, &pid, &tx).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+                let _ = tx.send(Ok(StreamChunk::Done)).await;
+            });
+            return Ok(rx);
+        }
         tokio::spawn(async move {
             let mut stream = resp.bytes_stream();
             let mut line_buf = Utf8LineBuffer::default();
             let mut active_tool: Option<(String, String, String)> = None;
+            let mut saw_sse = false;
+            let mut raw_fallback = String::new();
             while let Some(item) = stream.next().await {
                 let bytes = match item { Ok(b) => b, Err(e) => { let _ = tx.send(Err(CoreError::Provider { provider: pid.clone(), message: e.to_string() })).await; return; } };
                 for line in line_buf.push(&bytes) {
-                    if let Some(data) = line.strip_prefix("data:").map(str::trim_start) {
-                        if let Ok(val) = serde_json::from_str::<Value>(data) {
-                            match val.get("type").and_then(|t| t.as_str()) {
-                                Some("content_block_start") => {
-                                    let cb = &val["content_block"];
-                                    if cb.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
-                                        active_tool = Some((cb["id"].as_str().unwrap_or_default().to_string(), cb["name"].as_str().unwrap_or_default().to_string(), String::new()));
-                                    }
-                                }
-                                Some("content_block_delta") => {
-                                    let delta = &val["delta"];
-                                    match delta.get("type").and_then(|t| t.as_str()) {
-                                        Some("text_delta") => if let Some(t) = delta.get("text").and_then(|v| v.as_str()) { let _ = tx.send(Ok(StreamChunk::Text(t.to_string()))).await; }
-                                        Some("thinking_delta") => if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) { let _ = tx.send(Ok(StreamChunk::Thinking(t.to_string()))).await; }
-                                        Some("input_json_delta") => if let (Some(ref mut tool), Some(part)) = (&mut active_tool, delta.get("partial_json").and_then(|v| v.as_str())) { tool.2.push_str(part); }
-                                        _ => {}
-                                    }
-                                }
-                                Some("content_block_stop") => if let Some((id, name, args)) = active_tool.take() {
-                                    let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
-                                }
-                                Some("message_stop") => { let _ = tx.send(Ok(StreamChunk::Done)).await; return; }
-                                _ => {}
-                            }
-                        }
+                    if process_anthropic_line(&line, &pid, &mut active_tool, &mut saw_sse, &mut raw_fallback, &tx).await {
+                        return;
                     }
+                }
+            }
+            if let Some(tail) = line_buf.flush() {
+                if process_anthropic_line(&tail, &pid, &mut active_tool, &mut saw_sse, &mut raw_fallback, &tx).await {
+                    return;
+                }
+            }
+            if !saw_sse && !raw_fallback.trim().is_empty() {
+                if let Err(e) = emit_anthropic_json_response(&raw_fallback, &pid, &tx).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+            }
+            if let Some((id, name, args)) = active_tool.take() {
+                if !name.is_empty() {
+                    let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
                 }
             }
             let _ = tx.send(Ok(StreamChunk::Done)).await;
         });
         Ok(rx)
     }
+}
+
+async fn process_anthropic_line(
+    line: &str,
+    pid: &str,
+    active_tool: &mut Option<(String, String, String)>,
+    saw_sse: &mut bool,
+    raw_fallback: &mut String,
+    tx: &mpsc::Sender<Result<StreamChunk, CoreError>>,
+) -> bool {
+    let Some(data) = line.strip_prefix("data:").map(str::trim_start) else {
+        if !*saw_sse && !line.is_empty() {
+            raw_fallback.push_str(line);
+            raw_fallback.push('\n');
+        }
+        return false;
+    };
+    *saw_sse = true;
+    if data == "[DONE]" {
+        if let Some((id, name, args)) = active_tool.take() {
+            if !name.is_empty() {
+                let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+            }
+        }
+        let _ = tx.send(Ok(StreamChunk::Done)).await;
+        return true;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(data) {
+        if let Some(err) = val.get("error") {
+            let msg = err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
+            let _ = tx.send(Err(CoreError::Provider { provider: pid.to_string(), message: msg })).await;
+            return true;
+        }
+        match val.get("type").and_then(|t| t.as_str()) {
+            Some("content_block_start") => {
+                let cb = &val["content_block"];
+                if cb.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
+                    *active_tool = Some((cb["id"].as_str().unwrap_or_default().to_string(), cb["name"].as_str().unwrap_or_default().to_string(), String::new()));
+                }
+            }
+            Some("content_block_delta") => {
+                let delta = &val["delta"];
+                match delta.get("type").and_then(|t| t.as_str()) {
+                    Some("text_delta") => if let Some(t) = delta.get("text").and_then(|v| v.as_str()) { let _ = tx.send(Ok(StreamChunk::Text(t.to_string()))).await; }
+                    Some("thinking_delta") => if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) { let _ = tx.send(Ok(StreamChunk::Thinking(t.to_string()))).await; }
+                    Some("input_json_delta") => if let (Some(ref mut tool), Some(part)) = (active_tool.as_mut(), delta.get("partial_json").and_then(|v| v.as_str())) { tool.2.push_str(part); }
+                    _ => {}
+                }
+            }
+            Some("content_block_stop") => if let Some((id, name, args)) = active_tool.take() {
+                if !name.is_empty() {
+                    let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+                }
+            }
+            Some("message_stop") => {
+                if let Some((id, name, args)) = active_tool.take() {
+                    if !name.is_empty() {
+                        let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+                    }
+                }
+                let _ = tx.send(Ok(StreamChunk::Done)).await;
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+async fn emit_anthropic_json_response(
+    raw: &str,
+    pid: &str,
+    tx: &mpsc::Sender<Result<StreamChunk, CoreError>>,
+) -> Result<(), CoreError> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| CoreError::Provider {
+        provider: pid.to_string(),
+        message: format!("invalid JSON response: {e}"),
+    })?;
+    if let Some(err) = val.get("error") {
+        let msg = err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
+        return Err(CoreError::Provider { provider: pid.to_string(), message: msg });
+    }
+    if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("thinking") => if let Some(t) = block.get("thinking").and_then(Value::as_str) { if !t.is_empty() { let _ = tx.send(Ok(StreamChunk::Thinking(t.to_string()))).await; } }
+                Some("text") => if let Some(t) = block.get("text").and_then(Value::as_str) { if !t.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(t.to_string()))).await; } }
+                Some("tool_use") => {
+                    let id = block.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let arguments = block.get("input").map(|v| v.to_string()).unwrap_or_else(|| "{}".to_string());
+                    if !name.is_empty() {
+                        let _ = tx.send(Ok(StreamChunk::ToolCall { id: if id.is_empty() { uuid::Uuid::new_v4().to_string() } else { id }, name, arguments })).await;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bansos_loopback_client() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(300))
+                .build()
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 struct OpenAiCompatProvider { preset: ProviderPreset, api_key: Option<String>, client: reqwest::Client }
@@ -249,7 +378,8 @@ impl Provider for OpenAiCompatProvider {
         if requires_key && self.api_key.is_none() {
             return Err(CoreError::Provider { provider: self.preset.id.clone(), message: format!("missing API key; set {} or run `jin login`", self.preset.api_key_env) });
         }
-        let effective_base_url = if self.preset.id == "bansos" {
+        let is_bansos = self.preset.id == "bansos";
+        let effective_base_url = if is_bansos {
             let port = crate::bansos::shared_proxy().await.map_err(|e| CoreError::Provider {
                 provider: self.preset.id.clone(),
                 message: format!("failed to start jin-bansos local proxy: {e}"),
@@ -264,7 +394,8 @@ impl Provider for OpenAiCompatProvider {
         if let Some(priority) = request.compat.vllm_priority { body["priority"] = json!(priority); }
         if request.compat.supports_mid_convo_effort && request.thinking_level != ThinkingLevel::Off { body["reasoning_effort"] = json!(request.thinking_level.to_string()); }
         let url = format!("{effective_base_url}/chat/completions");
-        let mut req_builder = self.client.post(&url).header("content-type", "application/json").json(&body);
+        let http = if is_bansos { bansos_loopback_client() } else { self.client.clone() };
+        let mut req_builder = http.post(&url).header("content-type", "application/json").json(&body);
         if let Some(key) = &self.api_key { req_builder = req_builder.bearer_auth(key); }
         let resp = req_builder.send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
         if !resp.status().is_success() {
@@ -272,45 +403,289 @@ impl Provider for OpenAiCompatProvider {
             let text = resp.text().await.unwrap_or_default();
             return Err(CoreError::Provider { provider: self.preset.id.clone(), message: format!("HTTP {status}: {text}") });
         }
-        let (tx, rx) = mpsc::channel(128);
+        let is_json_body = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"));
+        let (tx, rx) = mpsc::channel(256);
         let pid = self.preset.id.clone();
+        if is_json_body {
+            let text = resp.text().await.unwrap_or_default();
+            tokio::spawn(async move {
+                if let Err(e) = emit_openai_json_response(&text, &pid, &tx).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+                let _ = tx.send(Ok(StreamChunk::Done)).await;
+            });
+            return Ok(rx);
+        }
         tokio::spawn(async move {
             let mut stream = resp.bytes_stream();
             let mut line_buf = Utf8LineBuffer::default();
             let mut partial_tools: HashMap<usize, (String, String, String)> = HashMap::new();
+            let mut response_tools: HashMap<String, (String, String)> = HashMap::new();
+            let mut saw_sse = false;
+            let mut raw_fallback = String::new();
             while let Some(item) = stream.next().await {
                 let bytes = match item { Ok(b) => b, Err(e) => { let _ = tx.send(Err(CoreError::Provider { provider: pid.clone(), message: e.to_string() })).await; return; } };
                 for line in line_buf.push(&bytes) {
-                    let Some(data) = line.strip_prefix("data:").map(str::trim_start) else { continue; };
-                    if data == "[DONE]" { flush_partial_tools(&mut partial_tools, &tx).await; let _ = tx.send(Ok(StreamChunk::Done)).await; return; }
-                    if let Ok(val) = serde_json::from_str::<Value>(data) {
-                        if let Some(delta) = val.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("delta")) {
-                            if let Some(r) = delta.get("reasoning_content").or_else(|| delta.get("reasoning")).and_then(|v| v.as_str()) {
-                                if !r.is_empty() { let _ = tx.send(Ok(StreamChunk::Thinking(r.to_string()))).await; }
-                            }
-                            if let Some(c) = delta.get("content").and_then(|v| v.as_str()) {
-                                if !c.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(c.to_string()))).await; }
-                            }
-                            if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
-                                for tc in tcs {
-                                    let idx = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
-                                    let entry = partial_tools.entry(idx).or_insert_with(|| (uuid::Uuid::new_v4().to_string(), String::new(), String::new()));
-                                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) { if !id.is_empty() { entry.0 = id.to_string(); } }
-                                    if let Some(func) = tc.get("function") {
-                                        if let Some(name) = func.get("name").and_then(|v| v.as_str()) { entry.1.push_str(name); }
-                                        if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) { entry.2.push_str(args); }
-                                    }
-                                }
-                            }
-                        }
+                    if process_openai_line(&line, &pid, &mut partial_tools, &mut response_tools, &mut saw_sse, &mut raw_fallback, &tx).await {
+                        return;
                     }
                 }
             }
+            if let Some(tail) = line_buf.flush() {
+                if process_openai_line(&tail, &pid, &mut partial_tools, &mut response_tools, &mut saw_sse, &mut raw_fallback, &tx).await {
+                    return;
+                }
+            }
+            if !saw_sse && !raw_fallback.trim().is_empty() {
+                if let Err(e) = emit_openai_json_response(&raw_fallback, &pid, &tx).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+            }
             flush_partial_tools(&mut partial_tools, &tx).await;
+            flush_response_tools(&mut response_tools, &tx).await;
             let _ = tx.send(Ok(StreamChunk::Done)).await;
         });
         Ok(rx)
     }
+}
+
+fn extract_content_text(val: &Value) -> String {
+    if let Some(s) = val.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = val.as_array() {
+        let mut out = String::new();
+        for part in arr {
+            if let Some(t) = part.get("text").and_then(Value::as_str) {
+                out.push_str(t);
+            }
+        }
+        return out;
+    }
+    String::new()
+}
+
+fn extract_reasoning_text(obj: &Value) -> String {
+    if let Some(r) = obj.get("reasoning_content").or_else(|| obj.get("reasoning")).and_then(Value::as_str) {
+        if !r.is_empty() {
+            return r.to_string();
+        }
+    }
+    if let Some(arr) = obj.get("reasoning_details").and_then(Value::as_array) {
+        let mut out = String::new();
+        for item in arr {
+            if let Some(t) = item.get("text").or_else(|| item.get("summary")).and_then(Value::as_str) {
+                out.push_str(t);
+            }
+        }
+        return out;
+    }
+    String::new()
+}
+
+async fn process_openai_line(
+    line: &str,
+    pid: &str,
+    partial_tools: &mut HashMap<usize, (String, String, String)>,
+    response_tools: &mut HashMap<String, (String, String)>,
+    saw_sse: &mut bool,
+    raw_fallback: &mut String,
+    tx: &mpsc::Sender<Result<StreamChunk, CoreError>>,
+) -> bool {
+    let Some(data) = line.strip_prefix("data:").map(str::trim_start) else {
+        if !*saw_sse && !line.is_empty() {
+            raw_fallback.push_str(line);
+            raw_fallback.push('\n');
+        }
+        return false;
+    };
+    *saw_sse = true;
+    if data == "[DONE]" {
+        flush_partial_tools(partial_tools, tx).await;
+        flush_response_tools(response_tools, tx).await;
+        let _ = tx.send(Ok(StreamChunk::Done)).await;
+        return true;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(data) else {
+        return false;
+    };
+    if let Some(err) = val.get("error") {
+        if !err.is_null() {
+            let msg = err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
+            let _ = tx.send(Err(CoreError::Provider { provider: pid.to_string(), message: msg })).await;
+            return true;
+        }
+    }
+    // OpenAI Responses API SSE events (e.g. Muse models via jin-bansos).
+    if let Some(evt_type) = val.get("type").and_then(Value::as_str) {
+        match evt_type {
+            "response.output_text.delta" => {
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    if !d.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(d.to_string()))).await; }
+                }
+                return false;
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    if !d.is_empty() { let _ = tx.send(Ok(StreamChunk::Thinking(d.to_string()))).await; }
+                }
+                return false;
+            }
+            "response.output_item.added" => {
+                if let Some(item) = val.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        let id = item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str).unwrap_or_default().to_string();
+                        let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let args = item.get("arguments").and_then(Value::as_str).unwrap_or_default().to_string();
+                        if !id.is_empty() {
+                            response_tools.insert(id, (name, args));
+                        }
+                    }
+                }
+                return false;
+            }
+            "response.function_call_arguments.delta" => {
+                let id = val.get("item_id").or_else(|| val.get("call_id")).and_then(Value::as_str).unwrap_or_default().to_string();
+                let delta = val.get("delta").and_then(Value::as_str).unwrap_or_default();
+                if !id.is_empty() && !delta.is_empty() {
+                    let entry = response_tools.entry(id).or_insert_with(|| (String::new(), String::new()));
+                    entry.1.push_str(delta);
+                }
+                return false;
+            }
+            "response.function_call_arguments.done" => {
+                let id = val.get("item_id").or_else(|| val.get("call_id")).and_then(Value::as_str).unwrap_or_default().to_string();
+                if let Some((mut name, mut args)) = response_tools.remove(&id) {
+                    if name.is_empty() {
+                        name = val.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    }
+                    if let Some(done_args) = val.get("arguments").and_then(Value::as_str) {
+                        if !done_args.is_empty() { args = done_args.to_string(); }
+                    }
+                    if !name.is_empty() {
+                        let _ = tx.send(Ok(StreamChunk::ToolCall { id: if id.is_empty() { uuid::Uuid::new_v4().to_string() } else { id }, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+                    }
+                }
+                return false;
+            }
+            "response.completed" => {
+                flush_response_tools(response_tools, tx).await;
+                let _ = tx.send(Ok(StreamChunk::Done)).await;
+                return true;
+            }
+            "response.failed" => {
+                let msg = val.get("response").and_then(|r| r.get("error")).map(|e| e.to_string()).unwrap_or_else(|| "response failed".to_string());
+                let _ = tx.send(Err(CoreError::Provider { provider: pid.to_string(), message: msg })).await;
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(choice) = val.get("choices").and_then(|c| c.get(0)) {
+        if let Some(delta) = choice.get("delta") {
+            let reasoning = extract_reasoning_text(delta);
+            if !reasoning.is_empty() { let _ = tx.send(Ok(StreamChunk::Thinking(reasoning))).await; }
+            if let Some(content_val) = delta.get("content") {
+                let text = extract_content_text(content_val);
+                if !text.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(text))).await; }
+            }
+            if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in tcs {
+                    let idx = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                    let entry = partial_tools.entry(idx).or_insert_with(|| (uuid::Uuid::new_v4().to_string(), String::new(), String::new()));
+                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) { if !id.is_empty() { entry.0 = id.to_string(); } }
+                    if let Some(func) = tc.get("function") {
+                        if let Some(name) = func.get("name").and_then(|v| v.as_str()) { entry.1.push_str(name); }
+                        if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) { entry.2.push_str(args); }
+                    }
+                }
+            }
+        } else if let Some(msg) = choice.get("message") {
+            let reasoning = extract_reasoning_text(msg);
+            if !reasoning.is_empty() { let _ = tx.send(Ok(StreamChunk::Thinking(reasoning))).await; }
+            if let Some(content_val) = msg.get("content") {
+                let text = extract_content_text(content_val);
+                if !text.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(text))).await; }
+            }
+            if let Some(tcs) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in tcs {
+                    let id = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                    let name = tc.get("function").and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or_default().to_string();
+                    let args = tc.get("function").and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("{}").to_string();
+                    if !name.is_empty() {
+                        let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+async fn emit_openai_json_response(
+    raw: &str,
+    pid: &str,
+    tx: &mpsc::Sender<Result<StreamChunk, CoreError>>,
+) -> Result<(), CoreError> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| CoreError::Provider {
+        provider: pid.to_string(),
+        message: format!("invalid JSON response: {e}"),
+    })?;
+    if let Some(err) = val.get("error") {
+        if !err.is_null() {
+            let msg = err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
+            return Err(CoreError::Provider { provider: pid.to_string(), message: msg });
+        }
+    }
+    if let Some(msg) = val.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")) {
+        let reasoning = extract_reasoning_text(msg);
+        if !reasoning.is_empty() { let _ = tx.send(Ok(StreamChunk::Thinking(reasoning))).await; }
+        if let Some(content_val) = msg.get("content") {
+            let text = extract_content_text(content_val);
+            if !text.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(text))).await; }
+        }
+        if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
+            for tc in tcs {
+                let id = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let name = tc.get("function").and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or_default().to_string();
+                let args = tc.get("function").and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("{}").to_string();
+                if !name.is_empty() {
+                    let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+                }
+            }
+        }
+    } else if let Some(outputs) = val.get("output").and_then(Value::as_array) {
+        // OpenAI Responses API non-streaming fallback.
+        for item in outputs {
+            match item.get("type").and_then(Value::as_str) {
+                Some("message") => {
+                    if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                        for p in parts {
+                            if let Some(t) = p.get("text").and_then(Value::as_str) {
+                                if !t.is_empty() { let _ = tx.send(Ok(StreamChunk::Text(t.to_string()))).await; }
+                            }
+                        }
+                    }
+                }
+                Some("function_call") => {
+                    let id = item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}").to_string();
+                    if !name.is_empty() {
+                        let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn flush_partial_tools(partial: &mut HashMap<usize, (String, String, String)>, tx: &mpsc::Sender<Result<StreamChunk, CoreError>>) {
@@ -321,6 +696,14 @@ async fn flush_partial_tools(partial: &mut HashMap<usize, (String, String, Strin
             if !name.is_empty() {
                 let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
             }
+        }
+    }
+}
+
+async fn flush_response_tools(tools: &mut HashMap<String, (String, String)>, tx: &mpsc::Sender<Result<StreamChunk, CoreError>>) {
+    for (id, (name, args)) in tools.drain() {
+        if !name.is_empty() {
+            let _ = tx.send(Ok(StreamChunk::ToolCall { id: if id.is_empty() { uuid::Uuid::new_v4().to_string() } else { id }, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
         }
     }
 }
@@ -348,30 +731,59 @@ impl Provider for GeminiProvider {
             let text = resp.text().await.unwrap_or_default();
             return Err(CoreError::Provider { provider: self.preset.id.clone(), message: format!("HTTP {status}: {text}") });
         }
-        let (tx, rx) = mpsc::channel(128);
+        let is_json_body = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"));
+        let (tx, rx) = mpsc::channel(256);
         let pid = self.preset.id.clone();
+        if is_json_body {
+            let text = resp.text().await.unwrap_or_default();
+            tokio::spawn(async move {
+                if let Err(e) = emit_gemini_json_payload(&text, &pid, &tx).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+                let _ = tx.send(Ok(StreamChunk::Done)).await;
+            });
+            return Ok(rx);
+        }
         tokio::spawn(async move {
             let mut stream = resp.bytes_stream();
             let mut line_buf = Utf8LineBuffer::default();
+            let mut saw_sse = false;
+            let mut raw_fallback = String::new();
             while let Some(item) = stream.next().await {
                 let bytes = match item { Ok(b) => b, Err(e) => { let _ = tx.send(Err(CoreError::Provider { provider: pid.clone(), message: e.to_string() })).await; return; } };
                 for line in line_buf.push(&bytes) {
-                    let Some(data) = line.strip_prefix("data:").map(str::trim_start) else { continue; };
-                    if let Ok(val) = serde_json::from_str::<Value>(data) {
-                        if let Some(parts) = val.get("candidates").and_then(|c| c.get(0)).and_then(|c| c.get("content")).and_then(|c| c.get("parts")).and_then(|p| p.as_array()) {
-                            for part in parts {
-                                let is_thought = part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false);
-                                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                                    let _ = tx.send(Ok(if is_thought { StreamChunk::Thinking(text.to_string()) } else { StreamChunk::Text(text.to_string()) })).await;
-                                }
-                                if let Some(fc) = part.get("functionCall") {
-                                    let name = fc["name"].as_str().unwrap_or_default().to_string();
-                                    let arguments = fc.get("args").map(|a| a.to_string()).unwrap_or_else(|| "{}".to_string());
-                                    if !name.is_empty() { let _ = tx.send(Ok(StreamChunk::ToolCall { id: uuid::Uuid::new_v4().to_string(), name, arguments })).await; }
-                                }
-                            }
+                    if let Some(data) = line.strip_prefix("data:").map(str::trim_start) {
+                        saw_sse = true;
+                        if let Err(e) = emit_gemini_json_payload(data, &pid, &tx).await {
+                            let _ = tx.send(Err(e)).await;
+                            return;
                         }
+                    } else if !saw_sse && !line.is_empty() {
+                        raw_fallback.push_str(&line);
+                        raw_fallback.push('\n');
                     }
+                }
+            }
+            if let Some(tail) = line_buf.flush() {
+                if let Some(data) = tail.strip_prefix("data:").map(str::trim_start) {
+                    saw_sse = true;
+                    if let Err(e) = emit_gemini_json_payload(data, &pid, &tx).await {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                } else if !saw_sse && !tail.is_empty() {
+                    raw_fallback.push_str(&tail);
+                }
+            }
+            if !saw_sse && !raw_fallback.trim().is_empty() {
+                if let Err(e) = emit_gemini_json_payload(&raw_fallback, &pid, &tx).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
                 }
             }
             let _ = tx.send(Ok(StreamChunk::Done)).await;
@@ -380,7 +792,36 @@ impl Provider for GeminiProvider {
     }
 }
 
-/// Incremental UTF-8 safe SSE line buffer preventing corruption of multi-byte characters split across TCP chunks.
+async fn emit_gemini_json_payload(
+    data: &str,
+    pid: &str,
+    tx: &mpsc::Sender<Result<StreamChunk, CoreError>>,
+) -> Result<(), CoreError> {
+    let Ok(val) = serde_json::from_str::<Value>(data) else {
+        return Ok(());
+    };
+    if let Some(err) = val.get("error") {
+        let msg = err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
+        return Err(CoreError::Provider { provider: pid.to_string(), message: msg });
+    }
+    if let Some(parts) = val.get("candidates").and_then(|c| c.get(0)).and_then(|c| c.get("content")).and_then(|c| c.get("parts")).and_then(|p| p.as_array()) {
+        for part in parts {
+            let is_thought = part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                let _ = tx.send(Ok(if is_thought { StreamChunk::Thinking(text.to_string()) } else { StreamChunk::Text(text.to_string()) })).await;
+            }
+            if let Some(fc) = part.get("functionCall") {
+                let name = fc["name"].as_str().unwrap_or_default().to_string();
+                let arguments = fc.get("args").map(|a| a.to_string()).unwrap_or_else(|| "{}".to_string());
+                if !name.is_empty() { let _ = tx.send(Ok(StreamChunk::ToolCall { id: uuid::Uuid::new_v4().to_string(), name, arguments })).await; }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Incremental UTF-8 safe SSE line buffer preventing corruption of multi-byte characters split across TCP chunks
+/// and ensuring trailing lines without a newline are emitted on EOF via [`Self::flush`].
 #[derive(Default)]
 struct Utf8LineBuffer {
     raw: Vec<u8>,
@@ -388,27 +829,54 @@ struct Utf8LineBuffer {
 }
 
 impl Utf8LineBuffer {
+    fn drain_valid_utf8(&mut self, flush_tail: bool) {
+        loop {
+            match std::str::from_utf8(&self.raw) {
+                Ok(s) => {
+                    self.text.push_str(s);
+                    self.raw.clear();
+                    break;
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    if valid > 0 {
+                        if let Ok(s) = std::str::from_utf8(&self.raw[..valid]) {
+                            self.text.push_str(s);
+                        }
+                        self.raw.drain(..valid);
+                        continue;
+                    }
+                    if let Some(bad_len) = e.error_len() {
+                        self.text.push('\u{FFFD}');
+                        self.raw.drain(..bad_len);
+                        continue;
+                    }
+                    if flush_tail && !self.raw.is_empty() {
+                        self.text.push_str(&String::from_utf8_lossy(&self.raw));
+                        self.raw.clear();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     fn push(&mut self, bytes: &[u8]) -> Vec<String> {
         self.raw.extend_from_slice(bytes);
-        let valid_len = match std::str::from_utf8(&self.raw) {
-            Ok(_) => self.raw.len(),
-            Err(e) => e.valid_up_to(),
-        };
-        if valid_len > 0 {
-            if let Ok(s) = std::str::from_utf8(&self.raw[..valid_len]) {
-                self.text.push_str(s);
-            }
-            self.raw.drain(..valid_len);
-        } else if self.raw.len() > 8 {
-            self.text.push_str(&String::from_utf8_lossy(&self.raw));
-            self.raw.clear();
-        }
+        self.drain_valid_utf8(false);
         let mut lines = Vec::new();
         while let Some(nl) = self.text.find('\n') {
             lines.push(self.text[..nl].trim().to_string());
             self.text.drain(..=nl);
         }
         lines
+    }
+
+    fn flush(&mut self) -> Option<String> {
+        self.drain_valid_utf8(true);
+        let tail = std::mem::take(&mut self.text);
+        let trimmed = tail.trim();
+        if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
     }
 }
 
@@ -486,4 +954,101 @@ fn build_anthropic_messages(messages: &[Message]) -> Vec<Value> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_line_buffer_flushes_tail_and_recovers_invalid_bytes() {
+        let mut buf = Utf8LineBuffer::default();
+        // Multi-byte UTF-8 split across chunks + invalid byte 0xFF + trailing line without '\n'.
+        let part1 = b"data: {\"text\":\"hol";
+        let part2 = "á\"}\nline2".as_bytes();
+        assert!(buf.push(part1).is_empty());
+        let lines = buf.push(part2);
+        assert_eq!(lines, vec!["data: {\"text\":\"holá\"}"]);
+        assert_eq!(buf.flush().as_deref(), Some("line2"));
+
+        let mut bad = Utf8LineBuffer::default();
+        let bad_lines = bad.push(&[b'a', 0xFF, b'b', b'\n']);
+        assert_eq!(bad_lines, vec!["a\u{FFFD}b"]);
+        assert_eq!(bad.flush(), None);
+    }
+
+    #[tokio::test]
+    async fn openai_responses_sse_and_json_fallback_emit_all_output() {
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut partial_tools = HashMap::new();
+        let mut response_tools = HashMap::new();
+        let mut saw_sse = false;
+        let mut raw_fallback = String::new();
+
+        process_openai_line(
+            r#"data: {"type":"response.reasoning_summary_text.delta","delta":"step 1"}"#,
+            "bansos",
+            &mut partial_tools,
+            &mut response_tools,
+            &mut saw_sse,
+            &mut raw_fallback,
+            &tx,
+        )
+        .await;
+        process_openai_line(
+            r#"data: {"type":"response.output_text.delta","delta":"hello "}"#,
+            "bansos",
+            &mut partial_tools,
+            &mut response_tools,
+            &mut saw_sse,
+            &mut raw_fallback,
+            &tx,
+        )
+        .await;
+        process_openai_line(
+            r#"data: {"type":"response.output_text.delta","delta":"world"}"#,
+            "bansos",
+            &mut partial_tools,
+            &mut response_tools,
+            &mut saw_sse,
+            &mut raw_fallback,
+            &tx,
+        )
+        .await;
+        process_openai_line(
+            r#"data: {"type":"response.completed"}"#,
+            "bansos",
+            &mut partial_tools,
+            &mut response_tools,
+            &mut saw_sse,
+            &mut raw_fallback,
+            &tx,
+        )
+        .await;
+        drop(tx);
+
+        let mut thinking = String::new();
+        let mut text = String::new();
+        let mut saw_done = false;
+        while let Some(item) = rx.recv().await {
+            match item.expect("chunk ok") {
+                StreamChunk::Thinking(s) => thinking.push_str(&s),
+                StreamChunk::Text(s) => text.push_str(&s),
+                StreamChunk::Done => saw_done = true,
+                _ => {}
+            }
+        }
+        assert_eq!(thinking, "step 1");
+        assert_eq!(text, "hello world");
+        assert!(saw_done);
+
+        let (tx2, mut rx2) = mpsc::channel(8);
+        let raw_json = r#"{"choices":[{"message":{"reasoning_content":"why","content":[{"type":"text","text":"ans"}]}}]}"#;
+        emit_openai_json_response(raw_json, "bansos", &tx2)
+            .await
+            .expect("json fallback ok");
+        drop(tx2);
+        assert!(matches!(rx2.recv().await, Some(Ok(StreamChunk::Thinking(s))) if s == "why"));
+        assert!(matches!(rx2.recv().await, Some(Ok(StreamChunk::Text(s))) if s == "ans"));
+    }
 }

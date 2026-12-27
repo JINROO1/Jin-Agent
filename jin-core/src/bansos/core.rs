@@ -115,6 +115,12 @@ pub fn configured_port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
+/// Returns `true` when running inside Termux or on Android where bundled Linux
+/// `wgcf`/`wireproxy` binaries cannot run reliably by default.
+pub fn is_termux_or_android() -> bool {
+    crate::resilience::is_termux() || cfg!(target_os = "android")
+}
+
 /// Writes `bytes` atomically with `0600` permissions on Unix.
 pub fn atomic_write_0600(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {

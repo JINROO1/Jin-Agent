@@ -2,7 +2,9 @@
 //! hardened Cloudflare Workers / Vercel Edge relay templates, and one-command
 //! API deployers.
 
-use crate::bansos::core::{agent_state_dir, atomic_write_0600, bansos_log, now_ms};
+use crate::bansos::core::{
+    agent_state_dir, atomic_write_0600, bansos_log, is_termux_or_android, now_ms,
+};
 use chrono::Utc;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Proxy, Response, Url};
@@ -95,12 +97,13 @@ pub struct WarpConfig {
 
 impl Default for WarpConfig {
     fn default() -> Self {
+        let on_termux = is_termux_or_android();
         Self {
-            enabled: true,
+            enabled: !on_termux,
             proxy_url: None,
-            auto_hop: Some(true),
+            auto_hop: Some(!on_termux),
             max_hops: None,
-            proactive: Some(true),
+            proactive: Some(!on_termux),
         }
     }
 }
@@ -407,10 +410,10 @@ fn relay_health() -> &'static Mutex<RelayPoolHealth> {
 }
 
 fn direct_client(proxy_url: Option<&str>, connect_timeout_ms: Option<u64>) -> Result<Client, String> {
-    let mut builder = Client::builder().timeout(Duration::from_secs(300));
-    if let Some(ct) = connect_timeout_ms {
-        builder = builder.connect_timeout(Duration::from_millis(ct));
-    }
+    let ct = connect_timeout_ms.unwrap_or(15_000);
+    let mut builder = Client::builder()
+        .connect_timeout(Duration::from_millis(ct))
+        .timeout(Duration::from_secs(300));
     if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = Proxy::all(p).map_err(|e| format!("invalid proxy URL '{p}': {e}"))?;
         builder = builder.proxy(proxy);
@@ -494,6 +497,9 @@ pub async fn relay_fetch(
                 if (status == 401 && relay.auth.is_some())
                     || status == 429
                     || status == 403
+                    || status == 404
+                    || status == 405
+                    || status == 408
                     || status >= 500
                 {
                     if let Ok(mut h) = relay_health().lock() {
@@ -520,12 +526,29 @@ pub async fn relay_fetch(
     }
 
     // Direct or explicit proxy (WARP / custom proxy) fallback.
-    let client = direct_client(proxy_url, None)?;
-    let mut builder = client.request(method, target_url).headers(headers.clone());
+    // Strip any relay-specific Host header so reqwest computes Host from target_url.
+    let mut direct_headers = HeaderMap::new();
+    for (k, v) in headers {
+        if k.as_str().eq_ignore_ascii_case("host") {
+            continue;
+        }
+        direct_headers.insert(k.clone(), v.clone());
+    }
+    let client = direct_client(proxy_url, Some(15_000))?;
+    let mut builder = client.request(method, target_url).headers(direct_headers);
     if let Some(b) = body {
         builder = builder.body(b);
     }
-    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    let resp = builder.send().await.map_err(|e| {
+        if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
+            bansos_log(
+                "warn",
+                "proxied upstream fetch failed",
+                Some(&format!("proxy={p} target={target_url} err={e}")),
+            );
+        }
+        e.to_string()
+    })?;
     let via = proxy_url
         .filter(|p| !p.trim().is_empty())
         .map(|_| "warp".to_string())

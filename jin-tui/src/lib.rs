@@ -354,4 +354,83 @@ mod tests {
         let stext: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(stext.contains(&expected_cmd));
     }
+
+    #[test]
+    fn streaming_preserves_multi_iteration_and_error_output() {
+        let mut state = sample_state();
+        let base = state.session.messages().len();
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::ThinkingChunk {
+                text: "First pass thought".into(),
+            }),
+        );
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::TokenChunk {
+                text: "Checking files...".into(),
+            }),
+        );
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::ToolExecutionStarted {
+                call_id: "c1".into(),
+                tool: "ls".into(),
+                args: "{}".into(),
+            }),
+        );
+        assert!(state.streaming_text.is_empty());
+        assert!(state.streaming_thinking.is_empty());
+        assert_eq!(state.session.messages().len(), base + 1);
+        assert_eq!(state.session.messages()[base].content, "Checking files...");
+        assert_eq!(
+            state.session.messages()[base].thinking.as_deref(),
+            Some("First pass thought")
+        );
+
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::TokenChunk {
+                text: "Partial answer".into(),
+            }),
+        );
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::Error {
+                message: "connection reset".into(),
+            }),
+        );
+        let msgs = state.session.messages();
+        assert_eq!(msgs.len(), base + 3);
+        assert!(msgs[base + 1].content.contains("Partial answer"));
+        assert!(msgs[base + 1].content.contains("stream interrupted"));
+        assert_eq!(msgs[base + 2].content, "Error: connection reset");
+    }
+
+    #[test]
+    fn expanded_thinking_and_errors_render_full_hierarchy() {
+        let mut state = sample_state();
+        state.tools_expanded = true;
+        state.session.add_user_message("Explain the bug");
+        state.session.add_assistant_message(
+            "Found it.",
+            Some("line one\nline two\nline three".into()),
+            vec![],
+        );
+        state.session.add_system_message("Error: timeout reached");
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("backend");
+        term.draw(|f| draw(f, &state)).expect("draw transcript");
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("line one"));
+        assert!(text.contains("line two"));
+        assert!(text.contains("line three"));
+        assert!(text.contains("error"));
+        assert!(text.contains("timeout reached"));
+    }
 }
