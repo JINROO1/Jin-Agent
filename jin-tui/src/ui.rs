@@ -2402,7 +2402,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         Line::from("  /cd · /context · /checkpoints · /rollback · /mode · /run (!cmd) · /stats"),
         Line::from("  /memories · /review · /commit · /logs · /queue · /compact · /export"),
         Line::from("  /model · /provider · /login · /search · /retry · /undo · /diff · /agent · /agents"),
-        Line::from("  /templates · /ext · /mcp · /attach · /pin · /pins · /copy · /doctor"),
+        Line::from("  /templates · /ext · /create extension · /mcp · /attach · /pin · /pins · /copy · /doctor"),
         Line::from("  /bansos · /lang · /density · /bell · /touchbar · /transparent · /ascii"),
     ];
     if !state.ext_keybindings.is_empty() {

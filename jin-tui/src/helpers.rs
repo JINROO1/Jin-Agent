@@ -826,3 +826,32 @@ pub fn is_risky_command(cmd: &str) -> bool {
         || l.contains("git reset --hard")
         || l.contains("chmod -r 777")
 }
+
+/// Parsed intent for `/create ...` slash commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateCommandAction {
+    /// Prefill `/create extension ` in the prompt editor when prompt text is omitted.
+    PrefillExtension,
+    /// Unknown `/create` target; show usage hint.
+    InvalidUsage,
+    /// Valid `/create extension <prompt>` request.
+    ExtensionPrompt(String),
+}
+
+/// Parses arguments passed to `/create` (supports `/create extension <prompt>` and `/create ext <prompt>`).
+pub fn parse_create_command_arg(arg: &str) -> CreateCommandAction {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return CreateCommandAction::PrefillExtension;
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let sub = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let rest = parts.next().unwrap_or("").trim();
+    if sub != "extension" && sub != "ext" {
+        return CreateCommandAction::InvalidUsage;
+    }
+    if rest.is_empty() {
+        return CreateCommandAction::PrefillExtension;
+    }
+    CreateCommandAction::ExtensionPrompt(rest.to_string())
+}

@@ -1192,4 +1192,50 @@ mod tests {
         assert!(help_buf.contains("Powered by local-echo"), "modal footer banner missing");
         assert!(help_buf.contains("F6") && help_buf.contains("/deploy-ui"), "extension keybinding/cmd missing in /help");
     }
+
+    #[test]
+    fn create_extension_command_autocomplete_parsing_and_help_work() {
+        use crate::helpers::{parse_create_command_arg, CreateCommandAction};
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        assert!(SLASH_COMMANDS.iter().any(|(c, _)| *c == "/create"));
+
+        let mut state = sample_state();
+        state.input.set("/cre");
+        assert!(state.slash_suggestions().iter().any(|(c, _)| c == "/create"));
+
+        state.input.set("/create ");
+        assert_eq!(state.slash_suggestions()[0].0, "/create extension ");
+
+        state.input.set("/create ext");
+        assert_eq!(state.slash_suggestions()[0].0, "/create extension ");
+
+        state.input.set("/create extension add a header clock");
+        assert!(state.slash_suggestions().is_empty());
+
+        state.input.clear();
+        state.modal_query = "create".into();
+        assert!(state.filtered_palette().iter().any(|(c, _)| c == "/create"));
+        state.modal_query.clear();
+
+        assert_eq!(parse_create_command_arg(""), CreateCommandAction::PrefillExtension);
+        assert_eq!(parse_create_command_arg("extension"), CreateCommandAction::PrefillExtension);
+        assert_eq!(parse_create_command_arg("ext   "), CreateCommandAction::PrefillExtension);
+        assert_eq!(parse_create_command_arg("theme foo"), CreateCommandAction::InvalidUsage);
+        assert_eq!(
+            parse_create_command_arg("extension Build a WASM status bar"),
+            CreateCommandAction::ExtensionPrompt("Build a WASM status bar".into())
+        );
+        assert_eq!(
+            parse_create_command_arg("ext   Build a WASM status bar"),
+            CreateCommandAction::ExtensionPrompt("Build a WASM status bar".into())
+        );
+
+        state.modal = ActiveModal::Help;
+        let mut term = Terminal::new(TestBackend::new(110, 32)).expect("term");
+        term.draw(|f| draw(f, &state)).expect("draw help");
+        let buf: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(buf.contains("/create extension"));
+    }
 }

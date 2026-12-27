@@ -64,6 +64,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/agent", "Create/edit custom agents & subagents with prompt box"),
     ("/agents", "Inspect/steer background subagents"),
     ("/ext", "Manage extensions trust lifecycle"),
+    ("/create", "Create an extension using embedded self_docs: /create extension <prompt>"),
     ("/mcp", "View configured MCP servers"),
     ("/attach", "Attach a file or image: /attach <path>"),
     ("/pin", "Pin/unpin the last assistant reply"),
@@ -1381,6 +1382,17 @@ impl AppState {
                 .filter(|(sub, desc)| sub.starts_with(&arg) || fuzzy_match(desc, &arg))
                 .map(|(sub, desc)| (format!("/bansos {sub}"), (*desc).into()))
                 .collect(),
+                "/create" => {
+                    let trimmed_arg = arg.trim_start();
+                    if trimmed_arg.is_empty() || "extension".starts_with(trimmed_arg) {
+                        vec![(
+                            "/create extension ".to_string(),
+                            "Consult self_docs and build a Jin extension from your prompt".to_string(),
+                        )]
+                    } else {
+                        Vec::new()
+                    }
+                }
                 _ => Vec::new(),
             };
         }

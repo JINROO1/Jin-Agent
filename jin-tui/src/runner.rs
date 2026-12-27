@@ -6,8 +6,8 @@
 use crate::helpers::{
     collect_doctor_lines, collect_git_snapshot, expand_at_mentions, find_workspace_conflicts,
     format_tokens_compact, is_risky_command, load_extension_rows, load_history, load_mcp_summaries,
-    load_templates, parse_diff_files, provider_has_api_key, save_history,
-    set_extension_trust_state, suggest_files, Attachment,
+    load_templates, parse_create_command_arg, parse_diff_files, provider_has_api_key, save_history,
+    set_extension_trust_state, suggest_files, Attachment, CreateCommandAction,
 };
 use crate::i18n::{tr, Lang};
 use crate::keybindings::Keybindings;
@@ -4183,6 +4183,37 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 state.modal_selected = 0;
                 state.modal = ActiveModal::ToolsExt;
                 state.dirty = true;
+            }
+        }
+        "/create" => {
+            match parse_create_command_arg(arg) {
+                CreateCommandAction::PrefillExtension => {
+                    state.input.set("/create extension ".to_string());
+                    state.suggestion_idx = 0;
+                    state.push_toast(tr(state.language, "create_ext_prefill"), false);
+                    state.dirty = true;
+                }
+                CreateCommandAction::InvalidUsage => {
+                    state.push_toast(tr(state.language, "create_ext_usage"), true);
+                }
+                CreateCommandAction::ExtensionPrompt(ext_prompt) => {
+                    let ext_dir = ctx
+                        .cfg_path
+                        .parent()
+                        .map(|p| p.join("extensions"))
+                        .unwrap_or_else(JinConfig::default_extensions_dir);
+                    let full_prompt =
+                        jin_core::build_create_extension_prompt(&ext_prompt, &ext_dir);
+                    if state.is_busy {
+                        state.prompt_queue.push_back(full_prompt);
+                        let msg = tr(state.language, "create_ext_queued")
+                            .replace("{n}", &state.prompt_queue.len().to_string());
+                        state.push_toast(msg, false);
+                    } else {
+                        state.push_toast(tr(state.language, "create_ext_started"), false);
+                        ctx.start_prompt(state, full_prompt);
+                    }
+                }
             }
         }
         "/mcp" => {

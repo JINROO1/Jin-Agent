@@ -60,7 +60,7 @@ jin --provider bansos --model kilo-auto/free
 
 ### Asking Jin to Extend Itself
 
-Jin embeds `README.md`, `docs/USER_GUIDE.md`, `docs/EXTENSION_GUIDE.md`, and `docs/TUI_DESIGN.md` inside its binary and exposes them through the **`self_docs`** tool (`list`, `read`, `search`). When you ask *"create a WASM extension for yourself with a custom theme and panel"*, Jin reads its own exact manifest schema and ABI offline before generating files.
+Jin embeds `README.md`, `docs/USER_GUIDE.md`, `docs/EXTENSION_GUIDE.md`, and `docs/TUI_DESIGN.md` inside its binary and exposes them through the **`self_docs`** tool (`list`, `read`, `search`). Run **`/create extension <prompt>`** in the TUI (or ask directly) and Jin automatically reads its own exact manifest schema, UI layout slots, modal keys, and WASM ABI offline before generating extension files under `~/.jin/agent/extensions/<slug>/`.
 
 ---
 
@@ -122,6 +122,7 @@ Trusted extensions can customize every TUI surface safely:
 - **Commands, Touch Bar & Shortcuts** — Register custom `/` slash commands (`[[commands]]` with `note|toast|panel|prompt` output modes), colored touch-bar buttons (`[[touch_buttons]]`), and global shortcuts (`[[keybindings]]`).
 
 Inside the TUI:
+- `/create extension <prompt>` — Have Jin consult all relevant embedded docs (`self_docs`) and generate a compliant extension under `~/.jin/agent/extensions/<slug>/`.
 - `/ext` — Manage discovered extensions, trust/kill state (auto-reloads UI live), tools, and MCP servers.
 - `/ext refresh` — Hot-reload all trusted extension UI overrides, widgets, commands, touch buttons, and keybindings without restarting.
 - `/ext panel <id>` — Open a trusted extension UI modal backed by a shell command or sandboxed `.wasm` module.
@@ -138,6 +139,7 @@ Inside the TUI:
 | `/provider` / `/provider add` | Pick presets, unlock API keys via `/login`, or add custom endpoints |
 | `/model` | Pick models with live remote `/models` discovery |
 | `/agent` | Manage custom agents, linked subagents, and multiline prompts |
+| `/create extension <prompt>` | Consult embedded `self_docs` and scaffold/create a new Jin extension |
 | `/ext` / `/ext refresh` / `/ext panel <id>` | Manage extensions, hot-reload full UI overrides, or open a custom extension modal |
 | `/mcp` | Inspect MCP servers and exposure modes |
 | `/diff` | Colored unified Git diff viewer |

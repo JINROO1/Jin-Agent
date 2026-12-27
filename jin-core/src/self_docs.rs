@@ -212,6 +212,32 @@ impl Tool for SelfDocsTool {
     }
 }
 
+/// Builds an instruction prompt for creating a Jin extension via `/create extension <prompt>`,
+/// directing the agent to consult all relevant embedded `self_docs` first.
+pub fn build_create_extension_prompt(
+    user_prompt: &str,
+    extensions_dir: &std::path::Path,
+) -> String {
+    let ext_dir = extensions_dir.display();
+    let req = user_prompt.trim();
+    format!(
+        "Create a Jin Agent extension for the request below.\n\n\
+        MANDATORY FIRST STEP — CONSULT EMBEDDED DOCUMENTATION:\n\
+        Before writing any files, invoke the `self_docs` tool to read the full official Jin documentation:\n\
+        1. `self_docs` with `{{\"action\": \"read\", \"doc\": \"extension\"}}` (`docs/EXTENSION_GUIDE.md`: full `extension.toml` schema, `[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`, `[[tools]]`, `[[providers]]`, sandboxed WASM ABI, `SKILL.md`, trust lifecycle).\n\
+        2. `self_docs` with `{{\"action\": \"read\", \"doc\": \"tui\"}}` (`docs/TUI_DESIGN.md`: TUI layout slots, 23 modal keys, live i18n, rendering architecture) — essential whenever customizing any TUI element.\n\
+        3. `self_docs` with `{{\"action\": \"read\", \"doc\": \"user\"}}` (`docs/USER_GUIDE.md`: `/ext`, `/ext refresh`, `/ext panel`, `/theme`, CLI commands) or `{{\"action\": \"search\", \"query\": \"...\"}}` if you need specific reference checks.\n\n\
+        TARGET LOCATION & IMPLEMENTATION CHECKLIST:\n\
+        - Install the extension under `{ext_dir}/<extension-slug>/extension.toml` (using lowercase kebab-case `<extension-slug>`).\n\
+        - Optionally inspect `{ext_dir}` first to avoid name collisions with existing extensions.\n\
+        - Match every TOML section, field name, widget slot (`header|sidebar|welcome|footer|status_bar`), template variable (`{{provider}}`, `{{model}}`, `{{branch}}`, `{{tokens}}`, `{{workdir}}`, `{{theme}}`, `{{lang}}`), command `output_mode` (`note|toast|panel|prompt`), layout position, and 23 modal keys (`[ui.modal_title_overrides]`) strictly to `EXTENSION_GUIDE.md`.\n\
+        - If WebAssembly is needed, strictly follow the WASM MVP ABI documented in `docs/EXTENSION_GUIDE.md` (bounded memory, no host imports).\n\
+        - Validate generated TOML/files before finishing, then report the created file paths and tell the user how to activate it (`/ext` to trust or `jin extensions ack <name> && jin extensions trust <name>`, plus `/ext refresh` in the TUI).\n\n\
+        USER REQUEST:\n\
+        {req}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +273,18 @@ mod tests {
             .await
             .expect("search");
         assert!(hits.output.contains("EXTENSION_GUIDE.md"));
+    }
+
+    #[test]
+    fn create_extension_prompt_references_all_relevant_self_docs_and_target_dir() {
+        let dir = std::path::Path::new("/tmp/jin-home/extensions");
+        let prompt = build_create_extension_prompt("Add a git status sidebar widget and /gitdash command", dir);
+        assert!(prompt.contains("self_docs"));
+        assert!(prompt.contains(r#""doc": "extension""#));
+        assert!(prompt.contains(r#""doc": "tui""#));
+        assert!(prompt.contains(r#""doc": "user""#));
+        assert!(prompt.contains("/tmp/jin-home/extensions"));
+        assert!(prompt.contains("Add a git status sidebar widget and /gitdash command"));
+        assert!(prompt.contains("/ext refresh"));
     }
 }

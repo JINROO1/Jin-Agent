@@ -56,7 +56,7 @@ flowchart LR
 
 ## 🧩 Extensions & Embedded Self-Docs
 
-Jin Agent ships a full, security-gated extension platform (`jin-ext`) **plus its own embedded documentation inside the binary** (`self_docs` tool & `jin docs`). Trusted extensions can customize **every single element of the TUI** (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`) alongside tools and providers—and when you ask Jin to build a new extension for itself, it reads its own exact schemas and ABI directly from the binary.
+Jin Agent ships a full, security-gated extension platform (`jin-ext`) **plus its own embedded documentation inside the binary** (`self_docs` tool & `jin docs`). Trusted extensions can customize **every single element of the TUI** (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`) alongside tools and providers—and running **`/create extension <prompt>`** directs Jin to read all relevant embedded docs (`EXTENSION_GUIDE.md`, `TUI_DESIGN.md`, `USER_GUIDE.md`) before generating your extension.
 
 | Extension Surface | How It Works |
 | :--- | :--- |
@@ -185,6 +185,7 @@ jin --provider bansos --model kilo-auto/free
 /agent list                List configured agents and subagents
 
 # Extensions, UI Customization & Panels
+/create extension <prompt> Consult embedded self_docs and build a new extension in ~/.jin/agent/extensions/
 /ext                       Open Extensions/MCP/Tools manager (live trust/kill UI reload)
 /ext refresh               Hot-reload extension [ui], [[widgets]], [[commands]], [[touch_buttons]], and [[keybindings]]
 /ext panel <id>            Open a trusted extension UI panel/modal (command or WASM-backed)
@@ -202,7 +203,7 @@ jin --provider bansos --model kilo-auto/free
 | `jin-ext` | `extension.toml` discovery, **pure-Rust sandboxed WASM MVP runtime**, full TUI overrides (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`), **custom `[[themes]]`**, **UI `[[panels]]`**, `[[providers]]`, built-in **`jin-bansos`**, `SKILL.md` loader, sandboxed JS **`codemode`**, MCP client (`stdio` + HTTP), and MCP server (`jin mcp serve`). |
 | `jin-rpc` | JSON-lines stdio RPC (`--mode rpc`) and authenticated HTTP/1.1 server/client (`jin server` / `jin client`). |
 | `jin-sdk` | Embeddable Rust SDK (`AgentBuilder`, `run_once`, sessions, security, subagents). |
-| `jin-tui` | Elm-architecture UI (`ratatui` + `crossterm`) with **29+ themes** (7 AMOLED `#000000` + extension themes), dynamic layout rearrangement, extension widgets/commands/touch buttons/keybindings, UTF-8 multiline editor, dirty-flag rendering for Termux, compact `< 60`-col mode, Markdown, colored diffs, **23 modals** (incl. `ExtensionPanel` + modal overrides), **57+ slash commands**, and **full EN/ES i18n**. |
+| `jin-tui` | Elm-architecture UI (`ratatui` + `crossterm`) with **29+ themes** (7 AMOLED `#000000` + extension themes), dynamic layout rearrangement, extension widgets/commands/touch buttons/keybindings, `/create extension <prompt>` guided authoring, UTF-8 multiline editor, dirty-flag rendering for Termux, compact `< 60`-col mode, Markdown, colored diffs, **23 modals** (incl. `ExtensionPanel` + modal overrides), **58+ slash commands**, and **full EN/ES i18n**. |
 | `jin-cli` | Single `jin` binary: `docs`, `bansos`, `server`, `client`, `sessions`, `tools`, `providers`, `extensions`, `skills`, `login`, `auth`, `doctor`, `stats`, `commit`, `review`, `mcp`, `watch`, `repo-map`, `remote`, `self-update`, and `completions`. |
 
 ---

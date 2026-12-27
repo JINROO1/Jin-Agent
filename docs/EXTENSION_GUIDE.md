@@ -268,6 +268,7 @@ jin extensions kill my-ext
 ```
 
 Inside the TUI:
+- `/create extension <prompt>` — Instruct Jin to consult all relevant embedded documentation (`EXTENSION_GUIDE.md`, `TUI_DESIGN.md`, `USER_GUIDE.md` via `self_docs`) and generate a complete, compliant extension under `~/.jin/agent/extensions/<slug>/`.
 - `/ext` — Manage discovered extensions, trust/kill state (`Enter` to trust, `k` to kill—immediately hot-reloads UI state), tools, and MCP servers.
 - `/ext refresh` (or `/ext reload`) — Hot-reload all trusted extension UI overrides (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`).
 - `/ext panel <id>` — Execute and display a trusted extension panel modal (`Up`/`Down`/`PgUp`/`PgDn` or mouse wheel to scroll, `r` to refresh, `Esc` to close).

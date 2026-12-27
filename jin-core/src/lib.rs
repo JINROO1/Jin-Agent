@@ -50,8 +50,8 @@ pub use resilience::{
     RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
 };
 pub use self_docs::{
-    get_embedded_doc, list_embedded_docs, search_embedded_docs, EmbeddedDoc, SelfDocsTool,
-    EMBEDDED_DOCS,
+    build_create_extension_prompt, get_embedded_doc, list_embedded_docs, search_embedded_docs,
+    EmbeddedDoc, SelfDocsTool, EMBEDDED_DOCS,
 };
 pub use session::{ImageAttachment, Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
 pub use subagent_runner::{AgentSubagentRunner, SubagentAgentTemplate};

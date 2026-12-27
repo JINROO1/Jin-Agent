@@ -90,6 +90,7 @@ pub fn tr_cmd_desc<'a>(lang: Lang, cmd: &str, en_fallback: &'a str) -> &'a str {
         "/agent" => "Crear/editar agentes y subagentes con recuadro de prompt",
         "/agents" => "Inspeccionar/dirigir subagentes en segundo plano",
         "/ext" => "Gestionar extensiones y nivel de confianza",
+        "/create" => "Crear una extensión consultando self_docs: /create extension <prompt>",
         "/mcp" => "Ver servidores MCP configurados",
         "/attach" => "Adjuntar archivo o imagen: /attach <ruta>",
         "/pin" => "Fijar/desfijar la última respuesta del asistente",
@@ -464,6 +465,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::Es, "confirm_title") => "Confirmar Acción",
         (Lang::En, "confirm_hint") => "Press Y to allow · N / Esc to deny",
         (Lang::Es, "confirm_hint") => "Pulsa Y/S para permitir · N / Esc para denegar",
+        (Lang::En, "create_ext_usage") => "Usage: /create extension <prompt>",
+        (Lang::Es, "create_ext_usage") => "Uso: /create extension <prompt>",
+        (Lang::En, "create_ext_prefill") => "Describe the extension after /create extension and press Enter",
+        (Lang::Es, "create_ext_prefill") => "Describe la extensión tras /create extension y pulsa Enter",
+        (Lang::En, "create_ext_started") => "Consulting embedded docs (self_docs) to build your extension...",
+        (Lang::Es, "create_ext_started") => "Consultando documentación integrada (self_docs) para crear la extensión...",
+        (Lang::En, "create_ext_queued") => "Queued extension creation ({n} waiting)",
+        (Lang::Es, "create_ext_queued") => "Creación de extensión en cola ({n} en espera)",
         _ => "ok",
     }
 }
