@@ -247,10 +247,10 @@ fn relay_state_lock() -> &'static RwLock<RelayState> {
 
 /// Returns a snapshot of the active in-memory relay state.
 pub fn get_relay_state() -> RelayState {
-    relay_state_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default()
+    match relay_state_lock().read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => RelayState::default(),
+    }
 }
 
 /// Replaces the in-memory relay state.

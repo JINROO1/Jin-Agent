@@ -191,7 +191,7 @@ impl InputBuffer {
             .map(|p| next_char_boundary(prefix, p))
             .unwrap_or(0);
         let token = &prefix[start..];
-        if token.starts_with('@') && token.len() >= 1 {
+        if token.starts_with('@') {
             Some((start, &token[1..]))
         } else {
             None

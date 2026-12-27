@@ -194,7 +194,10 @@ impl CapabilityGate {
 
     /// Returns a copy of the security decision audit log.
     pub fn audit_log(&self) -> Vec<CapabilityDecision> {
-        self.audit_log.lock().map(|log| log.clone()).unwrap_or_default()
+        match self.audit_log.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Updates the denied-tools list at runtime.

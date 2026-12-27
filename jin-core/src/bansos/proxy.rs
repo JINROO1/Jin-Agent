@@ -131,10 +131,10 @@ fn shared_handle_lock() -> &'static Mutex<Option<ProxyHandle>> {
 
 /// Returns the current shared proxy state.
 pub fn get_proxy_state() -> ProxyState {
-    proxy_state_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or(ProxyState::Idle)
+    match proxy_state_lock().read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => ProxyState::Idle,
+    }
 }
 
 fn set_proxy_state(next: ProxyState) {

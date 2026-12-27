@@ -26,11 +26,11 @@ impl ToolAliasRestorer {
         if aliases.is_empty() {
             return None;
         }
-        let mut keys: Vec<&String> = aliases.keys().collect();
+        let mut keys: Vec<&str> = aliases.keys().map(String::as_str).collect();
         keys.sort_by(|a, b| b.len().cmp(&a.len()));
         let pattern = keys
             .into_iter()
-            .map(|k| regex::escape(k))
+            .map(regex::escape)
             .collect::<Vec<_>>()
             .join("|");
         let regex = Regex::new(&pattern).ok()?;

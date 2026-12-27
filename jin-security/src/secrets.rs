@@ -525,8 +525,10 @@ mod tests {
 
     #[test]
     fn permission_rules_enforce_allow_ask_and_deny() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("jin-ws");
         let rules = PermissionRules {
-            workspace_root: Some(PathBuf::from("/tmp/jin-ws")),
+            workspace_root: Some(ws.clone()),
             ..Default::default()
         };
         assert_eq!(rules.check_command("cargo test -p jin-core"), PermissionDecision::Allow);
@@ -534,7 +536,7 @@ mod tests {
         assert_eq!(rules.check_command("curl https://example.com"), PermissionDecision::Ask);
         assert_eq!(rules.check_path(Path::new("/home/u/.ssh/id_rsa"), false), PermissionDecision::Deny);
         assert_eq!(rules.check_path(Path::new("/etc/passwd"), true), PermissionDecision::Deny);
-        assert_eq!(rules.check_path(Path::new("/tmp/jin-ws/src/main.rs"), true), PermissionDecision::Allow);
+        assert_eq!(rules.check_path(&ws.join("src").join("main.rs"), true), PermissionDecision::Allow);
     }
 
     #[test]

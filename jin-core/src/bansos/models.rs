@@ -293,10 +293,10 @@ fn catalog_lock() -> &'static RwLock<Vec<RegisteredModel>> {
 
 /// Returns the currently active free model catalog served at `/v1/models`.
 pub fn get_alive_catalog() -> Vec<RegisteredModel> {
-    catalog_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| all_curated_models())
+    match catalog_lock().read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => all_curated_models(),
+    }
 }
 
 /// Replaces the in-memory live free model catalog.
