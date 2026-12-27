@@ -50,7 +50,7 @@ mod tests {
             Some("keep it concise".into()),
             vec![],
         );
-        AppState::new(
+        let mut state = AppState::new(
             session,
             "local-echo".into(),
             "jin-echo-v1".into(),
@@ -58,7 +58,9 @@ mod tests {
             ThemeKind::NeoTerminal,
             Keybindings::default(),
             29,
-        )
+        );
+        state.ascii_mode = false;
+        state
     }
 
     #[test]
@@ -145,7 +147,7 @@ mod tests {
         buf.move_left();
         buf.move_left();
         buf.insert_char('!');
-        assert!(buf.as_str().contains("!ú") || buf.as_str().contains("d!"));
+        assert_eq!(buf.as_str(), "hola ñandú! 🚀");
         buf.move_home();
         buf.insert_str("> ");
         assert!(buf.as_str().starts_with("> "));

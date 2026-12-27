@@ -326,10 +326,10 @@ impl SubagentManager {
                     None
                 }
             };
-            done_notify.notify_waiters();
             if let (Some(tx), Some(evt)) = (wakeup_tx, event) {
                 let _ = tx.send(evt).await;
             }
+            done_notify.notify_waiters();
         });
     }
 
@@ -354,9 +354,10 @@ mod tests {
         assert_eq!(rec.state, SubagentState::Completed);
         assert!(rec.result.unwrap_or_default().contains("audit security"));
         let mut saw_completed = false;
-        while let Ok(evt) = rx.try_recv() {
+        while let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
             if matches!(evt, SubagentEvent::Completed { .. }) {
                 saw_completed = true;
+                break;
             }
         }
         assert!(saw_completed);

@@ -167,9 +167,39 @@ fn run() {
         let server = tokio::spawn(async move {
             for _ in 0..3 {
                 let (mut sock, _) = listener.accept().await.expect("accept");
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.expect("read");
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut raw = Vec::new();
+                let mut tmp_buf = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = sock.read(&mut tmp_buf).await.expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp_buf[..n]);
+                    if expected_total.is_none() {
+                        if let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let cl = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(hdr_end + 4 + cl);
+                        }
+                    }
+                    if let Some(total) = expected_total {
+                        if raw.len() >= total {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw);
                 let first_line = req.lines().next().unwrap_or("");
                 let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
                 let (status, resp_body) = if first_line.starts_with("POST /memories") {

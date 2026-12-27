@@ -22,7 +22,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    fn test_runtime() -> Arc<RpcRuntime> {
+    fn test_runtime() -> (Arc<RpcRuntime>, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let cfg = JinConfig {
             default_provider: "local-echo".into(),
@@ -46,7 +46,7 @@ mod tests {
             Arc::new(ProviderRegistry::from_config(&cfg)),
             Arc::new(CapabilityGate::new().expect("gate")),
         );
-        Arc::new(RpcRuntime::new(agent, None))
+        (Arc::new(RpcRuntime::new(agent, None)), tmp)
     }
 
     #[test]
@@ -61,7 +61,7 @@ mod tests {
 
     #[tokio::test]
     async fn rpc_queue_state_and_prompt_roundtrip() {
-        let rt = test_runtime();
+        let (rt, _tmp) = test_runtime();
 
         let enq = handle_request(
             &rt,
@@ -112,7 +112,7 @@ mod tests {
 
     #[tokio::test]
     async fn rpc_set_active_tools_updates_registry() {
-        let rt = test_runtime();
+        let (rt, _tmp) = test_runtime();
         let resp = handle_request(
             &rt,
             RpcRequest::new(

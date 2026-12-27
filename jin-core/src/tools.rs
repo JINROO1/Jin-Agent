@@ -291,7 +291,16 @@ impl Tool for BashTool {
         let v = parse_args(self.name(), args_json)?;
         let cmd = v.get("command").and_then(|c| c.as_str()).ok_or_else(|| CoreError::Tool { tool: "bash".into(), message: "missing 'command'".into() })?;
         let timeout_secs = v.get("timeout_secs").and_then(|t| t.as_u64()).unwrap_or(60).min(300);
-        let fut = tokio::process::Command::new("sh").arg("-c").arg(cmd).current_dir(&ctx.workdir).output();
+        let mut proc_cmd = if cfg!(windows) {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", cmd]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", cmd]);
+            c
+        };
+        let fut = proc_cmd.current_dir(&ctx.workdir).output();
         let output = tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await.map_err(|_| CoreError::Tool { tool: "bash".into(), message: format!("timed out after {timeout_secs}s") })??;
         let code = output.status.code().unwrap_or(-1);
         Ok(ToolResult { output: format!("exit={code}\n--- stdout ---\n{}\n--- stderr ---\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), metadata: Some(json!({ "exit_code": code })) })

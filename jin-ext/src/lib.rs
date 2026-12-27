@@ -63,7 +63,15 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ext_dir = tmp.path().join("echo-ext");
         std::fs::create_dir_all(&ext_dir).expect("mkdir");
-        std::fs::write(ext_dir.join("extension.toml"), "name = \"echo-ext\"\nversion = \"1.0.0\"\ndescription = \"Echoes stdin\"\n\n[[tools]]\nname = \"ext_echo\"\ndescription = \"Echo tool\"\ncommand = \"cat\"\n").expect("write manifest");
+        let echo_cmd = if cfg!(windows) {
+            r#"powershell -NoProfile -Command "[Console]::In.ReadToEnd()""#
+        } else {
+            "cat"
+        };
+        std::fs::write(
+            ext_dir.join("extension.toml"),
+            format!("name = \"echo-ext\"\nversion = \"1.0.0\"\ndescription = \"Echoes stdin\"\n\n[[tools]]\nname = \"ext_echo\"\ndescription = \"Echo tool\"\ncommand = '{echo_cmd}'\n"),
+        ).expect("write manifest");
         let trust_path = tmp.path().join("extensions_trust.toml");
         let mut mgr = ExtensionManager::new();
         mgr.discover_dir(tmp.path()).expect("discover");
@@ -168,9 +176,39 @@ mod tests {
         let srv = tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut sock, _) = listener.accept().await.expect("accept");
-                let mut buf = vec![0u8; 4096];
-                let n = sock.read(&mut buf).await.expect("read");
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut raw = Vec::new();
+                let mut tmp_buf = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = sock.read(&mut tmp_buf).await.expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp_buf[..n]);
+                    if expected_total.is_none() {
+                        if let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let cl = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(hdr_end + 4 + cl);
+                        }
+                    }
+                    if let Some(total) = expected_total {
+                        if raw.len() >= total {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw);
                 let body = if req.contains("\"initialize\"") { r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}"# } else { r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"MCP ping","inputSchema":{"type":"object"}}]}}"# };
                 let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
                 sock.write_all(resp.as_bytes()).await.expect("write");

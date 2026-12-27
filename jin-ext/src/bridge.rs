@@ -89,7 +89,21 @@ impl Tool for ExtensionToolAdapter {
         let Some(ref command) = self.spec.command else {
             return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension tool '{}' has no executable command declared", self.spec.name) });
         };
-        let mut child = Command::new("sh").arg("-c").arg(command).current_dir(&ctx.workdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("failed to spawn extension command: {e}") })?;
+        let mut child = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", command]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            c
+        }
+        .current_dir(&ctx.workdir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("failed to spawn extension command: {e}") })?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(args_json.as_bytes()).await;
             let _ = stdin.shutdown().await;
