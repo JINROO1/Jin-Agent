@@ -27,7 +27,8 @@ pub use mcp::{
     McpToolSpec,
 };
 pub use mcp_server::{
-    install_extension_source, serve_mcp_stdio, validate_wasm_module_bytes, WasmPluginManifest,
+    install_extension_source, serve_mcp_stdio, serve_mcp_stdio_with_gate,
+    validate_wasm_module_bytes, WasmPluginManifest,
 };
 pub use skills::{parse_skill_file, SkillLoader, SkillPackage};
 

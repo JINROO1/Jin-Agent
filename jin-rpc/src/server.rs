@@ -44,8 +44,15 @@ async fn handle_connection(
 ) -> Result<(), RpcError> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
+    let read_timeout = std::time::Duration::from_secs(30);
     let header_end = loop {
-        let n = stream.read(&mut chunk).await?;
+        let n = match tokio::time::timeout(read_timeout, stream.read(&mut chunk)).await {
+            Ok(res) => res?,
+            Err(_) => {
+                write_http_response(&mut stream, "408 Request Timeout", &json!({ "error": "header read timeout" }).to_string()).await?;
+                return Ok(());
+            }
+        };
         if n == 0 {
             return Ok(());
         }
@@ -92,6 +99,15 @@ async fn handle_connection(
         return Ok(());
     }
 
+    if headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        let body = json!({ "error": "chunked transfer-encoding not supported" }).to_string();
+        write_http_response(&mut stream, "501 Not Implemented", &body).await?;
+        return Ok(());
+    }
+
     let content_length: usize = headers
         .get("content-length")
         .and_then(|s| s.parse().ok())
@@ -104,7 +120,13 @@ async fn handle_connection(
 
     let body_start = header_end + 4;
     while buf.len().saturating_sub(body_start) < content_length {
-        let n = stream.read(&mut chunk).await?;
+        let n = match tokio::time::timeout(read_timeout, stream.read(&mut chunk)).await {
+            Ok(res) => res?,
+            Err(_) => {
+                write_http_response(&mut stream, "408 Request Timeout", &json!({ "error": "body read timeout" }).to_string()).await?;
+                return Ok(());
+            }
+        };
         if n == 0 {
             break;
         }

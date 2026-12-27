@@ -5,11 +5,6 @@ pub use jin_core::bansos::*;
 
 use crate::manager::ExtensionManager;
 use async_trait::async_trait;
-use jin_core::bansos::installer::{
-    BANSOS_EXTENSION_NAME, BANSOS_EXTENSION_README, BANSOS_EXTENSION_SKILL,
-    BANSOS_EXTENSION_TOML,
-};
-use jin_core::bansos::relay::{VERCEL_RELAY_WORKER, build_cloudflare_relay_worker};
 use jin_core::{CoreError, Tool, ToolContext, ToolRegistry, ToolResult};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

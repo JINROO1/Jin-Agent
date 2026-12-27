@@ -275,7 +275,10 @@ impl Tool for EditTool {
         if matches == 0 { return Err(CoreError::Tool { tool: "edit".into(), message: "target string not found".into() }); }
         if !replace_all && matches > 1 { return Err(CoreError::Tool { tool: "edit".into(), message: format!("target matched {matches} times; pass replace_all=true") }); }
         let updated = if replace_all { content.replace(old, new) } else { content.replacen(old, new, 1) };
-        tokio::fs::write(&full, updated).await?;
+        let full_clone = full.clone();
+        tokio::task::spawn_blocking(move || crate::checkpoint::atomic_write_file(&full_clone, updated.as_bytes()))
+            .await
+            .map_err(|e| CoreError::Tool { tool: "edit".into(), message: e.to_string() })??;
         Ok(ToolResult::text(format!("Replaced {matches} occurrence(s) in {path_str}")))
     }
 }
@@ -320,19 +323,23 @@ impl Tool for GrepTool {
         let regex = Regex::new(pattern).map_err(|e| CoreError::Tool { tool: "grep".into(), message: format!("invalid regex: {e}") })?;
         let root = v.get("path").and_then(|p| p.as_str()).map(|p| resolve_path(&ctx.workdir, p)).unwrap_or_else(|| ctx.workdir.clone());
         let max_results = v.get("max_results").and_then(|m| m.as_u64()).unwrap_or(100) as usize;
-        let mut hits = Vec::new();
-        for entry in WalkBuilder::new(&root).hidden(false).build().flatten() {
-            if hits.len() >= max_results { break; }
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) { continue; }
-            let Ok(text) = std::fs::read_to_string(entry.path()) else { continue; };
-            let rel = entry.path().strip_prefix(&ctx.workdir).unwrap_or(entry.path()).display();
-            for (idx, line) in text.lines().enumerate() {
-                if regex.is_match(line) {
-                    hits.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
-                    if hits.len() >= max_results { break; }
+        let workdir = ctx.workdir.clone();
+        let hits = tokio::task::spawn_blocking(move || {
+            let mut hits = Vec::new();
+            for entry in WalkBuilder::new(&root).hidden(false).build().flatten() {
+                if hits.len() >= max_results { break; }
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) { continue; }
+                let Ok(text) = std::fs::read_to_string(entry.path()) else { continue; };
+                let rel = entry.path().strip_prefix(&workdir).unwrap_or(entry.path()).display();
+                for (idx, line) in text.lines().enumerate() {
+                    if regex.is_match(line) {
+                        hits.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
+                        if hits.len() >= max_results { break; }
+                    }
                 }
             }
-        }
+            hits
+        }).await.map_err(|e| CoreError::Tool { tool: "grep".into(), message: e.to_string() })?;
         Ok(ToolResult::text(if hits.is_empty() { "No matches found.".into() } else { hits.join("\n") }))
     }
 }
@@ -353,15 +360,19 @@ impl Tool for FindTool {
         let matcher = builder.build().map_err(|e| CoreError::Tool { tool: "find".into(), message: e.to_string() })?;
         let root = v.get("path").and_then(|p| p.as_str()).map(|p| resolve_path(&ctx.workdir, p)).unwrap_or_else(|| ctx.workdir.clone());
         let max_results = v.get("max_results").and_then(|m| m.as_u64()).unwrap_or(200) as usize;
-        let mut matches = Vec::new();
-        for entry in WalkBuilder::new(&root).build().flatten() {
-            if matches.len() >= max_results { break; }
-            let rel = entry.path().strip_prefix(&ctx.workdir).unwrap_or(entry.path());
-            if matcher.is_match(rel) || entry.path().file_name().is_some_and(|n| matcher.is_match(n)) {
-                matches.push(rel.display().to_string());
+        let workdir = ctx.workdir.clone();
+        let matches = tokio::task::spawn_blocking(move || {
+            let mut matches = Vec::new();
+            for entry in WalkBuilder::new(&root).build().flatten() {
+                if matches.len() >= max_results { break; }
+                let rel = entry.path().strip_prefix(&workdir).unwrap_or(entry.path());
+                if matcher.is_match(rel) || entry.path().file_name().is_some_and(|n| matcher.is_match(n)) {
+                    matches.push(rel.display().to_string());
+                }
             }
-        }
-        matches.sort();
+            matches.sort();
+            matches
+        }).await.map_err(|e| CoreError::Tool { tool: "find".into(), message: e.to_string() })?;
         Ok(ToolResult::text(if matches.is_empty() { "No files matched.".into() } else { matches.join("\n") }))
     }
 }
@@ -408,7 +419,10 @@ impl Tool for HashlineEditTool {
         lines[line_no - 1] = new_line;
         let mut updated = lines.join("\n");
         if content.ends_with('\n') { updated.push('\n'); }
-        tokio::fs::write(&full, updated).await?;
+        let full_clone = full.clone();
+        tokio::task::spawn_blocking(move || crate::checkpoint::atomic_write_file(&full_clone, updated.as_bytes()))
+            .await
+            .map_err(|e| CoreError::Tool { tool: "hashline_edit".into(), message: e.to_string() })??;
         Ok(ToolResult::text(format!("Updated line {line_no} in {path_str} (new hash: {})", line_hash(new_line))))
     }
 }
@@ -463,7 +477,14 @@ impl Tool for WebSearchTool {
     async fn execute(&self, args_json: &str, _ctx: &ToolContext) -> Result<ToolResult, CoreError> {
         let v = parse_args(self.name(), args_json)?;
         let query = v.get("query").and_then(|q| q.as_str()).ok_or_else(|| CoreError::Tool { tool: "web_search".into(), message: "missing 'query'".into() })?;
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| CoreError::Tool { tool: "web_search".into(), message: e.to_string() })?;
+        static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = HTTP_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(15))
+                    .build()
+                    .unwrap_or_default()
+            });
         let data: Value = client.get("https://api.duckduckgo.com/").query(&[("q", query), ("format", "json"), ("no_html", "1")]).send().await.map_err(|e| CoreError::Tool { tool: "web_search".into(), message: e.to_string() })?.json().await.map_err(|e| CoreError::Tool { tool: "web_search".into(), message: e.to_string() })?;
         let mut lines = Vec::new();
         if let Some(abs) = data.get("AbstractText").and_then(|s| s.as_str()) { if !abs.is_empty() { lines.push(abs.to_string()); } }
@@ -540,18 +561,46 @@ impl Tool for ManageSkillTool {
             }
             "read" => {
                 let name = v.get("name").and_then(|n| n.as_str()).ok_or_else(|| CoreError::Tool { tool: "manage_skill".into(), message: "missing 'name'".into() })?;
-                Ok(ToolResult::text(tokio::fs::read_to_string(self.skills_dir.join(name).join("SKILL.md")).await?))
+                let dir = validate_skill_dir(&self.skills_dir, name)?;
+                Ok(ToolResult::text(tokio::fs::read_to_string(dir.join("SKILL.md")).await?))
             }
             "create" => {
                 let name = v.get("name").and_then(|n| n.as_str()).ok_or_else(|| CoreError::Tool { tool: "manage_skill".into(), message: "missing 'name'".into() })?;
-                let dir = self.skills_dir.join(name);
+                let dir = validate_skill_dir(&self.skills_dir, name)?;
                 tokio::fs::create_dir_all(&dir).await?;
-                tokio::fs::write(dir.join("SKILL.md"), v.get("content").and_then(|c| c.as_str()).unwrap_or("# Skill\n")).await?;
+                let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("# Skill\n").to_string();
+                let target = dir.join("SKILL.md");
+                tokio::task::spawn_blocking(move || crate::checkpoint::atomic_write_file(&target, content.as_bytes()))
+                    .await
+                    .map_err(|e| CoreError::Tool { tool: "manage_skill".into(), message: e.to_string() })??;
                 Ok(ToolResult::text(format!("Created skill '{name}'.")))
             }
             other => Err(CoreError::Tool { tool: "manage_skill".into(), message: format!("unknown action '{other}'") }),
         }
     }
+}
+
+fn validate_skill_dir(skills_dir: &Path, name: &str) -> Result<PathBuf, CoreError> {
+    let trimmed = name.trim();
+    let valid_name = !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains(['/', '\\', '\0'])
+        && !trimmed.contains("..");
+    if !valid_name {
+        return Err(CoreError::Tool {
+            tool: "manage_skill".into(),
+            message: format!("invalid skill name '{name}'"),
+        });
+    }
+    let dir = skills_dir.join(trimmed);
+    if dir.parent() != Some(skills_dir) {
+        return Err(CoreError::Tool {
+            tool: "manage_skill".into(),
+            message: format!("skill path escapes skills directory: '{name}'"),
+        });
+    }
+    Ok(dir)
 }
 
 fn parse_tags(v: &Value) -> Vec<String> { v.get("tags").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() }

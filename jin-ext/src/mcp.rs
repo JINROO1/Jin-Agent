@@ -257,15 +257,36 @@ impl McpClient {
                 guard.stdin.write_all(line.as_bytes()).await?;
                 guard.stdin.flush().await?;
 
-                let mut resp_line = String::new();
-                let read = guard.stdout.read_line(&mut resp_line).await?;
-                if read == 0 {
-                    return Err(ExtError::Mcp(format!(
-                        "MCP stdio server '{}' closed stream unexpectedly",
-                        self.name
-                    )));
+                let deadline = std::time::Duration::from_secs(30);
+                loop {
+                    let mut resp_line = String::new();
+                    let read = tokio::time::timeout(deadline, guard.stdout.read_line(&mut resp_line))
+                        .await
+                        .map_err(|_| {
+                            ExtError::Mcp(format!(
+                                "MCP stdio server '{}' timed out waiting for '{method}' response",
+                                self.name
+                            ))
+                        })??;
+                    if read == 0 {
+                        return Err(ExtError::Mcp(format!(
+                            "MCP stdio server '{}' closed stream unexpectedly",
+                            self.name
+                        )));
+                    }
+                    let trimmed = resp_line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let parsed: Value = serde_json::from_str(trimmed)?;
+                    // Skip server-initiated JSON-RPC notifications (no id).
+                    if parsed.get("id").is_none() {
+                        continue;
+                    }
+                    if parsed.get("id").and_then(Value::as_u64) == Some(id) {
+                        break parsed;
+                    }
                 }
-                serde_json::from_str(&resp_line)?
             }
             McpTransport::Http {
                 client,

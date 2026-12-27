@@ -309,20 +309,44 @@ impl JinConfig {
             .map_err(|e| CoreError::Config(format!("failed to parse {}: {e}", path.display())))
     }
 
-    /// Persists configuration atomically as TOML.
+    /// Persists configuration atomically as TOML with owner-only (`0600`) permissions on Unix.
     pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let body = toml::to_string_pretty(self)
             .map_err(|e| CoreError::Config(format!("failed to serialize config: {e}")))?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, body)?;
-        std::fs::rename(&tmp, path)?;
+        let tmp = path.with_extension(format!("toml.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let write_res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            f.write_all(body.as_bytes())?;
+            f.flush()
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(CoreError::Io(err));
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(CoreError::Io(err));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 
-    /// Resolves an API key, preferring environment variables over stored keys.
+    /// Resolves an API key, preferring environment variables, then OS keyring/vault, then legacy config keys.
     pub fn resolve_api_key(&self, provider: &ProviderPreset) -> Option<String> {
         if !provider.api_key_env.is_empty() {
             if let Ok(val) = std::env::var(&provider.api_key_env) {
@@ -331,12 +355,26 @@ impl JinConfig {
                 }
             }
         }
+        let vault = jin_security::KeyringStore::new(
+            "jin-agent",
+            Self::default_home_dir().join("keys.vault"),
+        );
+        if let Some(secret) = vault.get(&provider.id) {
+            if !secret.trim().is_empty() {
+                return Some(secret);
+            }
+        }
         self.api_keys.get(&provider.id).filter(|k| !k.trim().is_empty()).cloned()
     }
 
     /// Saves or updates an API key for `provider_id`.
     pub fn set_api_key(&mut self, provider_id: impl Into<String>, key: impl Into<String>) {
         self.api_keys.insert(provider_id.into(), key.into());
+    }
+
+    /// Removes any legacy plaintext API key stored in `config.toml` for `provider_id`.
+    pub fn remove_api_key(&mut self, provider_id: &str) {
+        self.api_keys.remove(provider_id);
     }
 
     /// Finds compatibility flags for `(provider, model)`.

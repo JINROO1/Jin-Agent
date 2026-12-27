@@ -200,15 +200,12 @@ impl Provider for AnthropicProvider {
         let pid = self.preset.id.clone();
         tokio::spawn(async move {
             let mut stream = resp.bytes_stream();
-            let mut buffer = String::new();
+            let mut line_buf = Utf8LineBuffer::default();
             let mut active_tool: Option<(String, String, String)> = None;
             while let Some(item) = stream.next().await {
                 let bytes = match item { Ok(b) => b, Err(e) => { let _ = tx.send(Err(CoreError::Provider { provider: pid.clone(), message: e.to_string() })).await; return; } };
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(nl) = buffer.find('\n') {
-                    let line = buffer[..nl].trim().to_string();
-                    buffer.drain(..=nl);
-                    if let Some(data) = line.strip_prefix("data: ") {
+                for line in line_buf.push(&bytes) {
+                    if let Some(data) = line.strip_prefix("data:").map(str::trim_start) {
                         if let Ok(val) = serde_json::from_str::<Value>(data) {
                             match val.get("type").and_then(|t| t.as_str()) {
                                 Some("content_block_start") => {
@@ -279,15 +276,12 @@ impl Provider for OpenAiCompatProvider {
         let pid = self.preset.id.clone();
         tokio::spawn(async move {
             let mut stream = resp.bytes_stream();
-            let mut buffer = String::new();
+            let mut line_buf = Utf8LineBuffer::default();
             let mut partial_tools: HashMap<usize, (String, String, String)> = HashMap::new();
             while let Some(item) = stream.next().await {
                 let bytes = match item { Ok(b) => b, Err(e) => { let _ = tx.send(Err(CoreError::Provider { provider: pid.clone(), message: e.to_string() })).await; return; } };
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(nl) = buffer.find('\n') {
-                    let line = buffer[..nl].trim().to_string();
-                    buffer.drain(..=nl);
-                    let Some(data) = line.strip_prefix("data: ") else { continue; };
+                for line in line_buf.push(&bytes) {
+                    let Some(data) = line.strip_prefix("data:").map(str::trim_start) else { continue; };
                     if data == "[DONE]" { flush_partial_tools(&mut partial_tools, &tx).await; let _ = tx.send(Ok(StreamChunk::Done)).await; return; }
                     if let Ok(val) = serde_json::from_str::<Value>(data) {
                         if let Some(delta) = val.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("delta")) {
@@ -341,17 +335,14 @@ impl Provider for GeminiProvider {
             provider: self.preset.id.clone(),
             message: format!("missing API key; set {} or run `jin login`", self.preset.api_key_env),
         })?;
-        let contents: Vec<Value> = request.messages.iter().map(|m| {
-            let role = match m.role { Role::Assistant => "model", _ => "user" };
-            json!({ "role": role, "parts": [{ "text": m.content }] })
-        }).collect();
+        let contents = build_gemini_contents(&request.messages);
         let mut body = json!({ "systemInstruction": { "parts": [{ "text": request.system_prompt }] }, "contents": contents, "generationConfig": { "temperature": request.temperature } });
         if !request.tools.is_empty() && request.compat.supports_tool_calls {
             let decls: Vec<Value> = request.tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "parameters": t.parameters })).collect();
             body["tools"] = json!([{ "functionDeclarations": decls }]);
         }
-        let url = format!("{}/models/{}:streamGenerateContent?alt=sse&key={}", self.preset.base_url.trim_end_matches('/'), request.model, key);
-        let resp = self.client.post(&url).header("content-type", "application/json").json(&body).send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
+        let url = format!("{}/models/{}:streamGenerateContent?alt=sse", self.preset.base_url.trim_end_matches('/'), request.model);
+        let resp = self.client.post(&url).header("x-goog-api-key", key).header("content-type", "application/json").json(&body).send().await.map_err(|e| CoreError::Provider { provider: self.preset.id.clone(), message: e.to_string() })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -361,14 +352,11 @@ impl Provider for GeminiProvider {
         let pid = self.preset.id.clone();
         tokio::spawn(async move {
             let mut stream = resp.bytes_stream();
-            let mut buffer = String::new();
+            let mut line_buf = Utf8LineBuffer::default();
             while let Some(item) = stream.next().await {
                 let bytes = match item { Ok(b) => b, Err(e) => { let _ = tx.send(Err(CoreError::Provider { provider: pid.clone(), message: e.to_string() })).await; return; } };
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(nl) = buffer.find('\n') {
-                    let line = buffer[..nl].trim().to_string();
-                    buffer.drain(..=nl);
-                    let Some(data) = line.strip_prefix("data: ") else { continue; };
+                for line in line_buf.push(&bytes) {
+                    let Some(data) = line.strip_prefix("data:").map(str::trim_start) else { continue; };
                     if let Ok(val) = serde_json::from_str::<Value>(data) {
                         if let Some(parts) = val.get("candidates").and_then(|c| c.get(0)).and_then(|c| c.get("content")).and_then(|c| c.get("parts")).and_then(|p| p.as_array()) {
                             for part in parts {
@@ -390,6 +378,74 @@ impl Provider for GeminiProvider {
         });
         Ok(rx)
     }
+}
+
+/// Incremental UTF-8 safe SSE line buffer preventing corruption of multi-byte characters split across TCP chunks.
+#[derive(Default)]
+struct Utf8LineBuffer {
+    raw: Vec<u8>,
+    text: String,
+}
+
+impl Utf8LineBuffer {
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.raw.extend_from_slice(bytes);
+        let valid_len = match std::str::from_utf8(&self.raw) {
+            Ok(_) => self.raw.len(),
+            Err(e) => e.valid_up_to(),
+        };
+        if valid_len > 0 {
+            if let Ok(s) = std::str::from_utf8(&self.raw[..valid_len]) {
+                self.text.push_str(s);
+            }
+            self.raw.drain(..valid_len);
+        } else if self.raw.len() > 8 {
+            self.text.push_str(&String::from_utf8_lossy(&self.raw));
+            self.raw.clear();
+        }
+        let mut lines = Vec::new();
+        while let Some(nl) = self.text.find('\n') {
+            lines.push(self.text[..nl].trim().to_string());
+            self.text.drain(..=nl);
+        }
+        lines
+    }
+}
+
+fn build_gemini_contents(messages: &[Message]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for m in messages {
+        match m.role {
+            Role::User | Role::System => out.push(json!({ "role": "user", "parts": [{ "text": m.content }] })),
+            Role::Assistant => {
+                let mut parts = Vec::new();
+                if !m.content.is_empty() {
+                    parts.push(json!({ "text": m.content }));
+                }
+                for tc in &m.tool_calls {
+                    let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                    parts.push(json!({ "functionCall": { "name": tc.name, "args": args } }));
+                }
+                if parts.is_empty() {
+                    parts.push(json!({ "text": "" }));
+                }
+                out.push(json!({ "role": "model", "parts": parts }));
+            }
+            Role::Tool => {
+                let name = m.tool_name.clone().unwrap_or_else(|| "tool".to_string());
+                out.push(json!({
+                    "role": "user",
+                    "parts": [{
+                        "functionResponse": {
+                            "name": name,
+                            "response": { "output": m.content, "success": m.tool_success.unwrap_or(true) }
+                        }
+                    }]
+                }));
+            }
+        }
+    }
+    out
 }
 
 fn build_openai_messages(system_prompt: &str, messages: &[Message]) -> Vec<Value> {

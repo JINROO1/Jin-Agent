@@ -153,6 +153,23 @@ impl CapabilityGate {
                         return Err(err);
                     }
                 }
+                let max_timeout = self.max_command_timeout_secs();
+                if let Some(timeout_secs) = v.get("timeout_secs").and_then(|t| t.as_u64()) {
+                    if timeout_secs > max_timeout {
+                        let err = SecurityError::QuotaExceeded {
+                            resource: "command_timeout_secs".to_string(),
+                            used: timeout_secs,
+                            limit: max_timeout,
+                        };
+                        self.push_audit(CapabilityDecision {
+                            tool: tool_name.to_string(),
+                            allowed: false,
+                            risk,
+                            reason: Some(err.to_string()),
+                        });
+                        return Err(err);
+                    }
+                }
             }
             if block_traversal {
                 if let Some(path) = v.get("path").and_then(|p| p.as_str()) {
@@ -217,6 +234,14 @@ impl CapabilityGate {
     /// Returns a snapshot of current quota consumption.
     pub fn quota_snapshot(&self) -> QuotaSnapshot {
         self.quota_tracker.lock().map(|t| t.snapshot()).unwrap_or_default()
+    }
+
+    /// Returns the configured maximum bash command timeout in seconds.
+    pub fn max_command_timeout_secs(&self) -> u64 {
+        self.policy
+            .lock()
+            .map(|p| p.quota.max_command_timeout_secs)
+            .unwrap_or_else(|_| ResourceQuota::default().max_command_timeout_secs)
     }
 
     fn record_denial(&self, tool: &str, risk: RiskLevel, reason: &str) -> Result<CapabilityDecision, SecurityError> {

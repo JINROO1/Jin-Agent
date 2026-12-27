@@ -53,22 +53,47 @@ pub struct CodemodeExecutionReport {
     pub total_elapsed_ms: u64,
 }
 
-struct RegistryInvoker { tools: Arc<ToolRegistry>, ctx: ToolContext }
+struct RegistryInvoker {
+    tools: Arc<ToolRegistry>,
+    ctx: ToolContext,
+    gate: Arc<jin_security::CapabilityGate>,
+    redactor: jin_security::SecretRedactor,
+}
 
 #[async_trait]
 impl ToolInvoker for RegistryInvoker {
     async fn call(&self, tool: &str, args_json: &str) -> Result<String, String> {
-        self.tools.execute(tool, args_json, &self.ctx).await.map(|r| r.output).map_err(|e| e.to_string())
+        if let Err(sec_err) = self.gate.check(tool, args_json) {
+            return Err(format!("Security policy blocked '{tool}': {sec_err}"));
+        }
+        self.tools
+            .execute(tool, args_json, &self.ctx)
+            .await
+            .map(|r| self.redactor.redact(&r.output))
+            .map_err(|e| self.redactor.redact(&e.to_string()))
     }
 }
 
 /// Executes sandboxed JavaScript codemode snippets against a [`ToolRegistry`].
-pub struct CodemodeRunner { tools: Arc<ToolRegistry>, step_limit: usize }
+pub struct CodemodeRunner {
+    tools: Arc<ToolRegistry>,
+    step_limit: usize,
+    gate: Arc<jin_security::CapabilityGate>,
+}
 
 impl CodemodeRunner {
-    /// Builds a new runner bound to `tools` with the default step quota.
+    /// Builds a new runner bound to `tools` with the default step quota and capability gate.
     pub fn new(tools: Arc<ToolRegistry>) -> Result<Self, ExtError> {
-        Ok(Self { tools, step_limit: DEFAULT_STEP_LIMIT })
+        Ok(Self {
+            tools,
+            step_limit: DEFAULT_STEP_LIMIT,
+            gate: Arc::new(jin_security::CapabilityGate::new()?),
+        })
+    }
+    /// Attaches a shared [`jin_security::CapabilityGate`] to mediate codemode tool calls.
+    pub fn with_gate(mut self, gate: Arc<jin_security::CapabilityGate>) -> Self {
+        self.gate = gate;
+        self
     }
     /// Overrides the maximum interpreter step quota.
     pub fn with_step_limit(mut self, limit: usize) -> Self {
@@ -78,7 +103,12 @@ impl CodemodeRunner {
     /// Executes a sandboxed JavaScript snippet against the bound [`ToolRegistry`].
     pub async fn execute(&self, script: &str, ctx: &ToolContext) -> Result<CodemodeExecutionReport, ExtError> {
         let started = Instant::now();
-        let invoker = Arc::new(RegistryInvoker { tools: Arc::clone(&self.tools), ctx: ctx.clone() });
+        let invoker = Arc::new(RegistryInvoker {
+            tools: Arc::clone(&self.tools),
+            ctx: ctx.clone(),
+            gate: Arc::clone(&self.gate),
+            redactor: jin_security::SecretRedactor::new(),
+        });
         let outcome = evaluate_js(script, invoker, self.step_limit).await?;
         Ok(CodemodeExecutionReport {
             parallel: outcome.parallel,

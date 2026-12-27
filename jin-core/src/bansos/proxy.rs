@@ -877,8 +877,6 @@ async fn handle_connection(
     }
 
     // OpenCode routing loop with overload retries, reactive WARP /64 hop, Kilo fallback & session rotation.
-    proactive_turn_opening(&client_key, &model).await;
-
     let upstream_path = if muse_responses {
         "/inference/v1/responses".to_string()
     } else if let Some(rest) = clean_path.strip_prefix("/v1") {
@@ -887,10 +885,19 @@ async fn handle_connection(
         clean_path
     };
     let full_url = format!("{}{}", rt.cfg.opencode_origin.trim_end_matches('/'), upstream_path);
-    let target_host = reqwest::Url::parse(&full_url)
-        .ok()
+    let parsed_upstream = reqwest::Url::parse(&full_url).ok();
+    let is_loopback_upstream = parsed_upstream
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1" || h == "[::1]");
+    let target_host = parsed_upstream
+        .as_ref()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_else(|| "opencode.ai".to_string());
+
+    if rt.cfg.warp_auto_recovery && !is_loopback_upstream {
+        proactive_turn_opening(&client_key, &model).await;
+    }
 
     let max_hops = relay_state
         .warp
@@ -909,9 +916,10 @@ async fn handle_connection(
                 .as_ref()
                 .and_then(|w| w.proxy_url.clone())
         });
-        let want_warp = cur_state.warp.as_ref().is_some_and(|w| w.enabled)
-            || is_warp_auto_activated()
-            || custom_proxy.is_some();
+        let want_warp = !is_loopback_upstream
+            && (cur_state.warp.as_ref().is_some_and(|w| w.enabled)
+                || (rt.cfg.warp_auto_recovery && is_warp_auto_activated())
+                || custom_proxy.is_some());
 
         let sent_session = current_opencode_session(&client_key);
         let serialize_body = |for_relay: bool| -> Vec<u8> {

@@ -790,7 +790,7 @@ fn parse_checksums(text: &str) -> HashMap<String, String> {
 
 fn verify_sha256(bytes: &[u8], expected_hex: Option<&str>, label: &str) -> Result<(), String> {
     let Some(expected) = expected_hex else {
-        return Ok(());
+        return Err(format!("missing SHA-256 checksum for {label} (refusing unverified binary)"));
     };
     let digest = Sha256::digest(bytes);
     let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();

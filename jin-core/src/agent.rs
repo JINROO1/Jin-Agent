@@ -187,11 +187,15 @@ impl Agent {
         let final_response: String;
 
         loop {
-            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) { return Err(CoreError::Cancelled); }
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                self.checkpoints.commit_turn();
+                return Err(CoreError::Cancelled);
+            }
             iteration += 1;
             if iteration > self.config.max_tool_iterations {
                 let err = CoreError::MaxIterations(self.config.max_tool_iterations);
                 let _ = tx.send(AgentEvent::Error { message: err.to_string() }).await;
+                self.checkpoints.commit_turn();
                 return Err(err);
             }
             let _ = tx.send(AgentEvent::ThinkingStarted { iteration }).await;
@@ -199,7 +203,14 @@ impl Agent {
                 let report = self.compactor.compact(&mut self.session);
                 let _ = tx.send(AgentEvent::CompactionTriggered { original_tokens: report.original_tokens, new_tokens: report.compacted_tokens, projected_tools: report.projected_tool_results }).await;
             }
-            let provider = self.provider_registry.get(&self.config.provider)?;
+            let provider = match self.provider_registry.get(&self.config.provider) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await;
+                    self.checkpoints.commit_turn();
+                    return Err(e);
+                }
+            };
             let request = ChatRequest {
                 model: self.config.model.clone(),
                 system_prompt: self.config.system_prompt.clone(),
@@ -211,19 +222,30 @@ impl Agent {
             };
             let mut stream = match provider.stream_chat(request).await {
                 Ok(rx) => rx,
-                Err(e) => { let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await; return Err(e); }
+                Err(e) => {
+                    let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await;
+                    self.checkpoints.commit_turn();
+                    return Err(e);
+                }
             };
             let mut assistant_text = String::new();
             let mut thinking_text = String::new();
             let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
             while let Some(chunk_res) = stream.recv().await {
-                if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) { return Err(CoreError::Cancelled); }
+                if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    self.checkpoints.commit_turn();
+                    return Err(CoreError::Cancelled);
+                }
                 match chunk_res {
                     Ok(StreamChunk::Text(text)) => { assistant_text.push_str(&text); let _ = tx.send(AgentEvent::TokenChunk { text }).await; }
                     Ok(StreamChunk::Thinking(text)) => { thinking_text.push_str(&text); let _ = tx.send(AgentEvent::ThinkingChunk { text }).await; }
                     Ok(StreamChunk::ToolCall { id, name, arguments }) => tool_calls.push(ToolCallRecord { id, name, arguments }),
                     Ok(StreamChunk::Done) => break,
-                    Err(e) => { let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await; return Err(e); }
+                    Err(e) => {
+                        let _ = tx.send(AgentEvent::Error { message: e.to_string() }).await;
+                        self.checkpoints.commit_turn();
+                        return Err(e);
+                    }
                 }
             }
             self.session.add_assistant_message(&assistant_text, if thinking_text.is_empty() { None } else { Some(thinking_text) }, tool_calls.clone());
@@ -232,6 +254,10 @@ impl Agent {
                 final_response = assistant_text;
                 let _ = tx.send(AgentEvent::Finished { response: final_response.clone(), total_tokens: self.session.token_count() }).await;
                 break;
+            }
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                self.checkpoints.commit_turn();
+                return Err(CoreError::Cancelled);
             }
             let tool_ctx = ToolContext { workdir: self.session.workdir().to_path_buf(), session_id: Some(self.session.id), ask_handler: self.ask_handler.clone() };
             let available_names = self.tool_registry.active_tool_names();
@@ -253,6 +279,13 @@ impl Agent {
                 let mut futs = Vec::with_capacity(normalized_calls.len());
                 for tc in normalized_calls {
                     let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
+                    if loop_detector.observe(&tc.name, &tc.arguments) {
+                        let msg = format!("Loop detector stopped repeated identical call to '{}'", tc.name);
+                        self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                        loop_detector.reset();
+                        continue;
+                    }
                     let gate = Arc::clone(&self.capability_gate);
                     let reg = Arc::clone(&self.tool_registry);
                     let ctx_clone = tool_ctx.clone();
@@ -274,6 +307,10 @@ impl Agent {
                 }
             } else {
                 for tc in normalized_calls {
+                    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                        self.checkpoints.commit_turn();
+                        return Err(CoreError::Cancelled);
+                    }
                     let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
                     if loop_detector.observe(&tc.name, &tc.arguments) {
                         let msg = format!("Loop detector stopped repeated identical call to '{}'", tc.name);

@@ -439,7 +439,10 @@ pub async fn relay_fetch(
         None => parsed_url.path().to_string(),
     };
 
-    let candidates = if state.enabled {
+    let is_loopback = parsed_url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1" || h == "[::1]");
+    let candidates = if state.enabled && !is_loopback {
         relay_health()
             .lock()
             .map(|h| h.ordered_candidates(&state, now_ms()))

@@ -134,7 +134,15 @@ pub fn compute_touch_regions(area: Rect, state: &AppState) -> Vec<TouchRegion> {
     if !state.show_touch_bar || area.height < 9 || area.width < 32 {
         return Vec::new();
     }
-    let y = area.y + area.height.saturating_sub(1);
+    let bar = Rect::new(area.x, area.y + area.height.saturating_sub(1), area.width, 1);
+    compute_touch_regions_for_bar(bar, state)
+}
+
+fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegion> {
+    if !state.show_touch_bar || area.height == 0 || area.width < 32 {
+        return Vec::new();
+    }
+    let y = area.y;
     let labels: Vec<(&str, TouchAction)> = vec![
         (if state.is_busy { "[Stop]" } else { "[Menu]" }, TouchAction::StopOrPalette),
         ("[Tools]", TouchAction::Tools),
@@ -1076,7 +1084,7 @@ fn render_input(
 }
 
 fn render_touch_bar(frame: &mut Frame, area: Rect, state: &AppState, palette: &ThemePalette) {
-    let regions = compute_touch_regions(area, state);
+    let regions = compute_touch_regions_for_bar(area, state);
     let mut spans = Vec::new();
     let mut cur_x = area.x;
     for r in regions {

@@ -135,10 +135,25 @@ impl PermissionRules {
         {
             return PermissionDecision::Deny;
         }
-        if self
-            .allow_commands
-            .iter()
-            .any(|p| !p.is_empty() && lower.starts_with(&p.to_ascii_lowercase()))
+        let has_shell_meta = lower.contains(';')
+            || lower.contains("&&")
+            || lower.contains("||")
+            || lower.contains('|')
+            || lower.contains('`')
+            || lower.contains("$(")
+            || lower.contains('\n')
+            || lower.contains('\r')
+            || lower.contains('>')
+            || lower.contains('<');
+        if !has_shell_meta
+            && self.allow_commands.iter().any(|p| {
+                let prefix = p.trim().to_ascii_lowercase();
+                !prefix.is_empty()
+                    && (lower == prefix
+                        || lower
+                            .strip_prefix(&prefix)
+                            .is_some_and(|rest| rest.starts_with(' ')))
+            })
         {
             return PermissionDecision::Allow;
         }
@@ -147,7 +162,8 @@ impl PermissionRules {
 
     /// Evaluates whether accessing `path` (read or write) is permitted.
     pub fn check_path(&self, path: &Path, is_write: bool) -> PermissionDecision {
-        let text = path.to_string_lossy().to_ascii_lowercase();
+        let normalized_input = normalize_path(path);
+        let text = normalized_input.to_string_lossy().to_ascii_lowercase();
         if self
             .deny_paths
             .iter()
@@ -157,14 +173,8 @@ impl PermissionRules {
         }
         if is_write {
             if let Some(ref root) = self.workspace_root {
-                let norm_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-                let norm_target = std::fs::canonicalize(path).unwrap_or_else(|_| {
-                    if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        norm_root.join(path)
-                    }
-                });
+                let norm_root = std::fs::canonicalize(root).unwrap_or_else(|_| normalize_path(root));
+                let norm_target = resolve_target_for_boundary(path, &norm_root);
                 if !norm_target.starts_with(&norm_root) {
                     return PermissionDecision::Deny;
                 }
@@ -172,6 +182,56 @@ impl PermissionRules {
         }
         PermissionDecision::Allow
     }
+}
+
+/// Lexically resolves `.` and `..` components without requiring the path to exist.
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolves symlinks on the deepest existing ancestor and normalizes remaining segments.
+fn resolve_target_for_boundary(path: &Path, norm_root: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        norm_root.join(path)
+    };
+    let lexical = normalize_path(&joined);
+    if let Ok(canon) = std::fs::canonicalize(&lexical) {
+        return canon;
+    }
+    let mut cursor = lexical.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cursor.exists() {
+        match cursor.file_name() {
+            Some(name) => {
+                tail.push(name.to_os_string());
+                match cursor.parent() {
+                    Some(parent) if parent != cursor => cursor = parent,
+                    _ => break,
+                }
+            }
+            None => break,
+        }
+    }
+    let mut resolved = std::fs::canonicalize(cursor).unwrap_or_else(|_| cursor.to_path_buf());
+    for seg in tail.into_iter().rev() {
+        resolved.push(seg);
+    }
+    normalize_path(&resolved)
 }
 
 /// Computes lowercase hex SHA-256 digest of `bytes`.
@@ -362,22 +422,30 @@ impl KeyringStore {
     /// Stores `secret` for `account`.
     pub fn set(&self, account: &str, secret: &str) -> Result<&'static str, String> {
         if cfg!(target_os = "macos") && command_exists("security") {
-            let status = Command::new("security")
-                .args([
-                    "add-generic-password",
-                    "-U",
-                    "-s",
-                    &self.service,
-                    "-a",
-                    account,
-                    "-w",
-                    secret,
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if status.is_ok_and(|s| s.success()) {
-                return Ok("macos-keychain");
+            let safe_for_interactive = !self.service.contains(['\n', '\r', '"', '\\'])
+                && !account.contains(['\n', '\r', '"', '\\'])
+                && !secret.contains(['\n', '\r', '"', '\\']);
+            if safe_for_interactive {
+                let mut child = Command::new("security")
+                    .arg("-i")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok();
+                if let Some(ref mut proc) = child {
+                    use std::io::Write;
+                    if let Some(ref mut stdin) = proc.stdin {
+                        let cmd_line = format!(
+                            "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"\n",
+                            self.service, account, secret
+                        );
+                        let _ = stdin.write_all(cmd_line.as_bytes());
+                    }
+                    if proc.wait().is_ok_and(|s| s.success()) {
+                        return Ok("macos-keychain");
+                    }
+                }
             }
         }
         if cfg!(target_os = "linux") && command_exists("secret-tool") {
@@ -447,17 +515,70 @@ impl KeyringStore {
         self.load_fallback_map().get(account).cloned()
     }
 
-    fn keystream(&self, len: usize) -> Vec<u8> {
-        let host = std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
-            .unwrap_or_else(|_| "jin-local".into());
+    fn key_file_path(&self) -> PathBuf {
+        self.fallback_path.with_extension("key")
+    }
+
+    fn load_or_create_master_key(&self) -> Result<[u8; 32], String> {
+        let key_path = self.key_file_path();
+        if let Ok(bytes) = std::fs::read(&key_path) {
+            if bytes.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&bytes);
+                return Ok(key);
+            }
+        }
+        let mut key = [0u8; 32];
+        let mut filled = false;
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+                if f.read_exact(&mut key).is_ok() {
+                    filled = true;
+                }
+            }
+        }
+        if !filled {
+            use std::hash::{BuildHasher, Hasher};
+            let mut pos = 0usize;
+            while pos < 32 {
+                let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+                h.write_u64(pos as u64);
+                h.write_u64(Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64);
+                let chunk = h.finish().to_le_bytes();
+                let take = chunk.len().min(32 - pos);
+                key[pos..pos + take].copy_from_slice(&chunk[..take]);
+                pos += take;
+            }
+        }
+        if let Some(parent) = key_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        write_file_0600(&key_path, &key)?;
+        Ok(key)
+    }
+
+    fn read_master_key(&self) -> Option<[u8; 32]> {
+        let bytes = std::fs::read(self.key_file_path()).ok()?;
+        if bytes.len() != 32 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        Some(key)
+    }
+
+    fn keystream_with_key(&self, key: &[u8; 32], nonce: &[u8; 16], len: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(len);
         let mut counter = 0u64;
         while out.len() < len {
             let mut h = Sha256::new();
+            h.update(key);
+            h.update(b":");
             h.update(self.service.as_bytes());
             h.update(b":");
-            h.update(host.as_bytes());
+            h.update(nonce);
             h.update(counter.to_le_bytes());
             out.extend_from_slice(&h.finalize());
             counter += 1;
@@ -466,36 +587,119 @@ impl KeyringStore {
         out
     }
 
+    fn mac_tag(&self, key: &[u8; 32], nonce: &[u8; 16], ciphertext: &[u8]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"jin-vault-mac-v2:");
+        h.update(key);
+        h.update(nonce);
+        h.update(ciphertext);
+        let digest = h.finalize();
+        let mut tag = [0u8; 32];
+        tag.copy_from_slice(&digest);
+        tag
+    }
+
     fn save_fallback(&self, account: &str, secret: &str) -> Result<(), String> {
         let mut map = self.load_fallback_map();
         map.insert(account.to_string(), secret.to_string());
         let raw = serde_json::to_vec(&map).map_err(|e| e.to_string())?;
-        let mask = self.keystream(raw.len());
+        let key = self.load_or_create_master_key()?;
+        let nonce = random_nonce_16();
+        let mask = self.keystream_with_key(&key, &nonce, raw.len());
         let xored: Vec<u8> = raw.iter().zip(mask.iter()).map(|(a, b)| a ^ b).collect();
+        let tag = self.mac_tag(&key, &nonce, &xored);
+        let mut blob = Vec::with_capacity(4 + 16 + 32 + xored.len());
+        blob.extend_from_slice(b"JV2\0");
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&tag);
+        blob.extend_from_slice(&xored);
         if let Some(parent) = self.fallback_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let tmp = self.fallback_path.with_extension("vault.tmp");
-        std::fs::write(&tmp, B64.encode(&xored)).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, &self.fallback_path).map_err(|e| e.to_string())
+        write_file_0600(&self.fallback_path, B64.encode(&blob).as_bytes())
     }
 
     fn load_fallback_map(&self) -> BTreeMap<String, String> {
         let Ok(raw_b64) = std::fs::read_to_string(&self.fallback_path) else {
             return BTreeMap::new();
         };
-        let Ok(xored) = B64.decode(raw_b64.trim()) else {
+        let Ok(blob) = B64.decode(raw_b64.trim()) else {
             return BTreeMap::new();
         };
-        let mask = self.keystream(xored.len());
-        let plain: Vec<u8> = xored.iter().zip(mask.iter()).map(|(a, b)| a ^ b).collect();
+        if blob.len() < 4 + 16 + 32 || &blob[..4] != b"JV2\0" {
+            return BTreeMap::new();
+        }
+        let Some(key) = self.read_master_key() else {
+            return BTreeMap::new();
+        };
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(&blob[4..20]);
+        let stored_tag = &blob[20..52];
+        let ciphertext = &blob[52..];
+        let expected_tag = self.mac_tag(&key, &nonce, ciphertext);
+        let mut diff = 0u8;
+        for (&a, &b) in stored_tag.iter().zip(expected_tag.iter()) {
+            diff |= a ^ b;
+        }
+        if diff != 0 {
+            return BTreeMap::new();
+        }
+        let mask = self.keystream_with_key(&key, &nonce, ciphertext.len());
+        let plain: Vec<u8> = ciphertext.iter().zip(mask.iter()).map(|(a, b)| a ^ b).collect();
         serde_json::from_slice(&plain).unwrap_or_default()
     }
+}
+
+fn random_nonce_16() -> [u8; 16] {
+    let mut nonce = [0u8; 16];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut nonce).is_ok() {
+                return nonce;
+            }
+        }
+    }
+    use std::hash::{BuildHasher, Hasher};
+    let mut h1 = std::collections::hash_map::RandomState::new().build_hasher();
+    h1.write_u64(Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64);
+    let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
+    h2.write_u64(std::process::id() as u64);
+    nonce[..8].copy_from_slice(&h1.finish().to_le_bytes());
+    nonce[8..].copy_from_slice(&h2.finish().to_le_bytes());
+    nonce
+}
+
+fn write_file_0600(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).truncate(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 fn command_exists(name: &str) -> bool {

@@ -5,7 +5,7 @@ mod extras;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use extras::{
     generate_completions, run_commit_helper, run_doctor, run_mcp_command, run_remote_ssh,
@@ -290,7 +290,33 @@ async fn main() -> Result<()> {
 fn load_extension_manager() -> Result<Arc<RwLock<ExtensionManager>>> {
     let mut mgr = ExtensionManager::new();
     mgr.discover_dir(&JinConfig::default_extensions_dir())?;
-    ExtensionTrustStore::load_from(&default_trust_store_path())?.apply_to(&mut mgr);
+    let store = ExtensionTrustStore::load_from(&default_trust_store_path())?;
+    store.apply_to(&mut mgr);
+    let to_kill: Vec<(String, String)> = mgr
+        .list()
+        .into_iter()
+        .filter_map(|(ext, state)| {
+            if state != jin_security::ExtensionTrustState::Trusted {
+                return None;
+            }
+            let pinned = store.hash_pin(&ext.manifest.name)?;
+            match compute_dir_sha256(&ext.root_dir) {
+                Ok(actual) if actual.eq_ignore_ascii_case(pinned) => None,
+                Ok(actual) => Some((
+                    ext.manifest.name.clone(),
+                    format!("SHA-256 pin mismatch (expected {pinned}, got {actual})"),
+                )),
+                Err(e) => Some((
+                    ext.manifest.name.clone(),
+                    format!("failed to verify SHA-256 pin: {e}"),
+                )),
+            }
+        })
+        .collect();
+    for (name, reason) in to_kill {
+        eprintln!("warning: disabling extension '{name}': {reason}");
+        let _ = mgr.kill(&name, &reason);
+    }
     Ok(Arc::new(RwLock::new(mgr)))
 }
 
@@ -306,6 +332,9 @@ fn handle_extensions_command(action: Option<&str>, name: Option<&str>, expected_
                     let _ = jin_core::bansos::uninstall_embedded_extension();
                     bail!("SHA-256 mismatch: expected {want}, got {}", report.sha256);
                 }
+                let mut store = ExtensionTrustStore::load_from(&trust_path)?;
+                store.set_hash_pin(jin_core::bansos::BANSOS_EXTENSION_NAME, report.sha256.clone());
+                store.save_to(&trust_path)?;
             }
             println_safe(&format!(
                 "Installed embedded jin-bansos to {} (sha256: {}, trusted: {}, provider 'bansos': {})",
@@ -323,6 +352,20 @@ fn handle_extensions_command(action: Option<&str>, name: Option<&str>, expected_
                 let _ = std::fs::remove_dir_all(&dest);
                 bail!("SHA-256 mismatch: expected {want}, got {digest}");
             }
+            let mut tmp_mgr = ExtensionManager::new();
+            let _ = tmp_mgr.discover_dir(&dir);
+            let ext_name = tmp_mgr
+                .list()
+                .into_iter()
+                .find(|(ext, _)| ext.root_dir == dest)
+                .map(|(ext, _)| ext.manifest.name.clone())
+                .or_else(|| dest.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            if !ext_name.is_empty() {
+                let mut store = ExtensionTrustStore::load_from(&trust_path)?;
+                store.set_hash_pin(ext_name, digest.clone());
+                store.save_to(&trust_path)?;
+            }
         }
         println_safe(&format!("Installed extension to {} (sha256: {digest})", dest.display()));
         return Ok(());
@@ -335,7 +378,21 @@ fn handle_extensions_command(action: Option<&str>, name: Option<&str>, expected_
         let Some(target) = name else { bail!("usage: jin extensions {act} <extension-name>"); };
         match act {
             "ack" | "acknowledge" => { mgr.acknowledge(target, "acknowledged via CLI")?; store.sync_from(&mgr, target); store.save_to(&trust_path)?; println_safe(&format!("Acknowledged extension '{target}'")); }
-            "trust" => { mgr.trust(target, "trusted via CLI")?; store.sync_from(&mgr, target); store.save_to(&trust_path)?; println_safe(&format!("Trusted extension '{target}'")); }
+            "trust" => {
+                let digest = mgr
+                    .list()
+                    .into_iter()
+                    .find(|(ext, _)| ext.manifest.name == target)
+                    .map(|(ext, _)| compute_dir_sha256(&ext.root_dir))
+                    .transpose()?;
+                mgr.trust(target, "trusted via CLI")?;
+                store.sync_from(&mgr, target);
+                if let Some(sha) = digest {
+                    store.set_hash_pin(target, sha);
+                }
+                store.save_to(&trust_path)?;
+                println_safe(&format!("Trusted extension '{target}'"));
+            }
             "kill" => { mgr.kill(target, "killed via CLI")?; store.sync_from(&mgr, target); store.save_to(&trust_path)?; println_safe(&format!("Killed extension '{target}'")); }
             other => bail!("unknown extensions action '{other}' (expected ack|trust|kill|install)"),
         }
@@ -398,13 +455,27 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
     let _ = register_trusted_extensions(Arc::clone(&ext_mgr), &tools);
     let _ = register_trusted_extensions(ext_mgr, &codemode_pool);
 
-    if let Ok(mcp_servers) = load_mcp_configs(&default_mcp_config_path()) {
-        for srv in mcp_servers {
-            if let Err(err) = register_mcp_server(srv, &tools, &codemode_pool).await { eprintln!("warning: failed to connect MCP server: {err}"); }
+    let mcp_path = default_mcp_config_path();
+    match load_mcp_configs(&mcp_path) {
+        Ok(mcp_servers) => {
+            for srv in mcp_servers {
+                if let Err(err) = register_mcp_server(srv, &tools, &codemode_pool).await {
+                    eprintln!("warning: failed to connect MCP server: {err}");
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!("warning: failed to parse MCP config {}: {err}", mcp_path.display());
         }
     }
 
-    let codemode_runner = Arc::new(CodemodeRunner::new(codemode_pool).context("failed to initialize codemode runner")?);
+    let gate = Arc::new(CapabilityGate::new()?);
+    let codemode_pool_ref = Arc::clone(&codemode_pool);
+    let codemode_runner = Arc::new(
+        CodemodeRunner::new(codemode_pool)
+            .context("failed to initialize codemode runner")?
+            .with_gate(Arc::clone(&gate)),
+    );
     tools.register(Arc::new(CodemodeTool::new(codemode_runner)));
 
     if provider == "bansos" {
@@ -413,7 +484,6 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
     }
 
     let providers = Arc::new(ProviderRegistry::from_config(cfg));
-    let gate = Arc::new(CapabilityGate::new()?);
     let (wakeup_tx, wakeup_rx) = if with_wakeup_rx { let (tx, rx) = mpsc::channel::<SubagentEvent>(64); (Some(tx), Some(rx)) } else { (None, None) };
     let subagent_runner = Arc::new(AgentSubagentRunner::new(
         SubagentAgentTemplate { provider, model, max_tool_iterations: agent_cfg.max_tool_iterations, temperature: agent_cfg.temperature, thinking_level, system_prompt, compaction_threshold: agent_cfg.compaction_threshold, compaction_keep_recent: agent_cfg.compaction_keep_recent, compat, workdir, skills_dir },
@@ -423,7 +493,8 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
 
     if let Some(ref raw_tools) = cli.tools {
         let list: Vec<String> = raw_tools.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-        tools.set_active_tools(Some(list), true);
+        tools.set_active_tools(Some(list.clone()), true);
+        codemode_pool_ref.set_active_tools(Some(list), true);
     }
 
     let mut agent = Agent::new(agent_cfg, session, tools, providers, gate);
@@ -446,9 +517,13 @@ fn run_login(cfg: &mut JinConfig, config_path: &PathBuf, provider_arg: Option<St
     };
     let key = read_masked_secret(&format!("API key for '{provider}': "))?;
     if key.trim().is_empty() { bail!("API key cannot be empty"); }
-    cfg.set_api_key(&provider, key.trim());
+    let store = KeyringStore::new("jin-agent", JinConfig::default_home_dir().join("keys.vault"));
+    let backend = store
+        .set(&provider, key.trim())
+        .map_err(|e| anyhow::anyhow!("failed to store API key for '{provider}' in keyring: {e}"))?;
+    cfg.remove_api_key(&provider);
     cfg.save_to(config_path)?;
-    println_safe(&format!("Saved API key for '{provider}' to {}", config_path.display()));
+    println_safe(&format!("Stored API key for '{provider}' in keyring ({backend})"));
     Ok(())
 }
 
@@ -460,6 +535,14 @@ fn read_masked_secret(prompt: &str) -> Result<String> {
     loop {
         if let Event::Key(key) = event::read()? {
             if key.kind != KeyEventKind::Press { continue; }
+            if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+                print!("\r\n");
+                io::stdout().flush()?;
+                bail!("login cancelled");
+            }
+            if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                continue;
+            }
             match key.code {
                 KeyCode::Enter => { print!("\r\n"); io::stdout().flush()?; break; }
                 KeyCode::Backspace => { if secret.pop().is_some() { print!("\x08 \x08"); io::stdout().flush()?; } }

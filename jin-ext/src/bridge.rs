@@ -25,6 +25,9 @@ pub struct ExtensionTrustStore {
     /// Map of extension name -> persisted lifecycle state.
     #[serde(default)]
     pub states: HashMap<String, ExtensionTrustState>,
+    /// Optional SHA-256 directory digest pinned when an extension is trusted or installed with `--sha256`.
+    #[serde(default)]
+    pub hashes: HashMap<String, String>,
 }
 
 impl ExtensionTrustStore {
@@ -34,13 +37,37 @@ impl ExtensionTrustStore {
         let raw = std::fs::read_to_string(path)?;
         Ok(toml::from_str(&raw)?)
     }
-    /// Saves the trust store atomically to `path`.
+    /// Saves the trust store atomically to `path` with owner-only (`0600`) permissions on Unix.
     pub fn save_to(&self, path: &Path) -> Result<(), ExtError> {
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         let rendered = toml::to_string_pretty(self).map_err(|e| ExtError::Extension(format!("failed to serialize trust store: {e}")))?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, rendered)?;
-        std::fs::rename(&tmp, path)?;
+        let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).truncate(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            f.write_all(rendered.as_bytes())?;
+            f.flush()
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
     /// Replays persisted trust states onto a freshly discovered [`ExtensionManager`].
@@ -57,6 +84,14 @@ impl ExtensionTrustStore {
     /// Records the current state of `name` from `manager`.
     pub fn sync_from(&mut self, manager: &ExtensionManager, name: &str) {
         if let Some(rec) = manager.record(name) { self.states.insert(name.to_string(), rec.state); }
+    }
+    /// Stores a SHA-256 integrity pin for `name`.
+    pub fn set_hash_pin(&mut self, name: impl Into<String>, sha256: impl Into<String>) {
+        self.hashes.insert(name.into(), sha256.into());
+    }
+    /// Returns the pinned SHA-256 digest for `name`, if any.
+    pub fn hash_pin(&self, name: &str) -> Option<&str> {
+        self.hashes.get(name).map(String::as_str)
     }
 }
 
@@ -89,6 +124,8 @@ impl Tool for ExtensionToolAdapter {
         let Some(ref command) = self.spec.command else {
             return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension tool '{}' has no executable command declared", self.spec.name) });
         };
+        let mediator = jin_security::CommandMediator::new().map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: e.to_string() })?;
+        mediator.validate_command(command).map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension command blocked by security policy: {e}") })?;
         let mut child = if cfg!(windows) {
             let mut c = Command::new("cmd");
             c.args(["/C", command]);
@@ -109,8 +146,9 @@ impl Tool for ExtensionToolAdapter {
             let _ = stdin.shutdown().await;
         }
         let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.map_err(|_| CoreError::Tool { tool: self.spec.name.clone(), message: "extension tool timed out after 30s".to_string() })?.map_err(|e| CoreError::Tool { tool: self.spec.name.clone(), message: format!("extension command failed: {e}") })?;
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        let redactor = jin_security::SecretRedactor::new();
+        let stdout = redactor.redact(&String::from_utf8_lossy(&out.stdout));
+        let stderr = redactor.redact(&String::from_utf8_lossy(&out.stderr));
         if !out.status.success() {
             return Err(CoreError::Tool { tool: self.spec.name.clone(), message: format!("exit {:?}: {}{}", out.status.code(), stdout, stderr) });
         }

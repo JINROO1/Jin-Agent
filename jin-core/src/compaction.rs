@@ -52,12 +52,54 @@ impl ContextCompactor {
 
         let mut folded_messages = 0;
         if session.token_count() > self.threshold_tokens && session.messages.len() > self.keep_recent + 2 {
-            let cut = session.messages.len() - self.keep_recent;
-            let older: Vec<_> = session.messages.drain(..cut).collect();
-            folded_messages = older.len();
-            let topics: Vec<String> = older.iter().filter(|m| m.role == Role::User).map(|m| m.content.chars().take(60).collect()).take(5).collect();
-            let summary = format!("[context-projection summary: folded {folded_messages} earlier messages; key user prompts: {}]", if topics.is_empty() { "(none)".to_string() } else { topics.join(" | ") });
-            session.messages.insert(0, crate::session::Message { id: uuid::Uuid::new_v4().to_string(), role: Role::System, content: summary, thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: true, pinned: false, timestamp: chrono::Utc::now() });
+            let mut cut = session.messages.len() - self.keep_recent;
+            // Never split an assistant tool_calls message from its following tool results.
+            while cut > 0 && cut < session.messages.len() && session.messages[cut].role == Role::Tool {
+                cut -= 1;
+            }
+            if cut > 0 {
+                let older: Vec<_> = session.messages.drain(..cut).collect();
+                let mut pinned = Vec::new();
+                let mut topics = Vec::new();
+                for msg in older {
+                    if msg.pinned {
+                        pinned.push(msg);
+                    } else {
+                        folded_messages += 1;
+                        if msg.role == Role::User && topics.len() < 5 {
+                            topics.push(msg.content.chars().take(60).collect::<String>());
+                        }
+                    }
+                }
+                if folded_messages > 0 {
+                    let summary = format!(
+                        "[context-projection summary: folded {folded_messages} earlier messages; key user prompts: {}]",
+                        if topics.is_empty() { "(none)".to_string() } else { topics.join(" | ") }
+                    );
+                    let summary_msg = crate::session::Message {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        role: Role::System,
+                        content: summary,
+                        thinking: None,
+                        tool_calls: Vec::new(),
+                        tool_name: None,
+                        tool_call_id: None,
+                        tool_success: None,
+                        compacted: true,
+                        pinned: false,
+                        timestamp: chrono::Utc::now(),
+                    };
+                    let mut prefix = Vec::with_capacity(1 + pinned.len());
+                    prefix.push(summary_msg);
+                    prefix.extend(pinned);
+                    prefix.append(&mut session.messages);
+                    session.messages = prefix;
+                } else {
+                    let mut prefix = pinned;
+                    prefix.append(&mut session.messages);
+                    session.messages = prefix;
+                }
+            }
         }
 
         CompactionReport { original_tokens, compacted_tokens: session.token_count(), projected_tool_results, folded_messages }

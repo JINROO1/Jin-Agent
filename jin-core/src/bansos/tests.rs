@@ -484,8 +484,9 @@ async fn proxy_routes_opencode_overload_retry_alias_restore_and_kilo_fallback() 
         .send()
         .await
         .expect("r1");
-    assert_eq!(r1.status().as_u16(), 200);
+    let r1_status = r1.status().as_u16();
     let r1_body = r1.text().await.expect("r1 body");
+    assert_eq!(r1_status, 200, "r1 body={r1_body}");
     assert!(r1_body.contains("\"name\":\"exec_command\""), "restored body={r1_body}");
 
     let captured_oc = oc_reqs.lock().expect("oc lock");

@@ -278,6 +278,29 @@ pub async fn run_stdio_rpc(runtime: Arc<RpcRuntime>) -> Result<(), RpcError> {
             }
         };
 
+        if req.kind == "prompt" {
+            let rt = Arc::clone(&runtime);
+            let out = Arc::clone(&stdout);
+            tokio::spawn(async move {
+                let (evt_tx, mut evt_rx) = mpsc::channel::<AgentEvent>(128);
+                let out_events = Arc::clone(&out);
+                let event_writer = tokio::spawn(async move {
+                    while let Some(evt) = evt_rx.recv().await {
+                        if let Ok(mut buf) = serde_json::to_string(&evt) {
+                            buf.push('\n');
+                            let mut guard = out_events.lock().await;
+                            let _ = guard.write_all(buf.as_bytes()).await;
+                            let _ = guard.flush().await;
+                        }
+                    }
+                });
+                let response = handle_request(&rt, req, Some(evt_tx)).await;
+                let _ = event_writer.await;
+                let _ = write_json_line(&out, &response).await;
+            });
+            continue;
+        }
+
         let (evt_tx, mut evt_rx) = mpsc::channel::<AgentEvent>(128);
         let out_events = Arc::clone(&stdout);
         let event_writer = tokio::spawn(async move {

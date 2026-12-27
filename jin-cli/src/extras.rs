@@ -7,7 +7,7 @@ use jin_core::{
     git_diff_working, is_termux, review_diff_findings, suggest_conventional_commit, JinConfig,
     SessionManager, ToolRegistry, UsageStats,
 };
-use jin_ext::serve_mcp_stdio;
+use jin_ext::{load_mcp_configs, serve_mcp_stdio, McpClient, McpExposureMode, McpServerConfig};
 use jin_security::{BudgetLedger, KeyringStore};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -107,19 +107,37 @@ pub fn run_doctor(cfg: &JinConfig, config_path: &Path, fix: bool) -> Result<()> 
 
 /// Prints 100% local usage statistics computed from saved sessions.
 pub fn run_stats(reset: bool) -> Result<()> {
-    let stats_path = JinConfig::default_home_dir().join("stats.json");
+    let home = JinConfig::default_home_dir();
+    let stats_path = home.join("stats.json");
     if reset {
-        if stats_path.exists() {
-            std::fs::remove_file(&stats_path)?;
-        }
-        println!("Reset local stats file: {}", stats_path.display());
+        std::fs::create_dir_all(&home)?;
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        std::fs::write(&stats_path, serde_json::to_string_pretty(&json!({ "reset_at_unix": now_unix }))?)?;
+        println!("Reset local stats baseline at {}", stats_path.display());
         return Ok(());
     }
+    let reset_at_unix: Option<i64> = if stats_path.exists() {
+        std::fs::read_to_string(&stats_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.get("reset_at_unix").and_then(Value::as_i64))
+    } else {
+        None
+    };
     let mgr = SessionManager::new(JinConfig::default_sessions_dir());
-    let sessions = mgr.list_all().unwrap_or_default();
+    let mut sessions = mgr.list_all().unwrap_or_default();
+    if let Some(cutoff) = reset_at_unix {
+        sessions.retain(|s| s.updated_at.timestamp() >= cutoff);
+    }
     let stats = UsageStats::from_sessions(&sessions);
-    let ledger = BudgetLedger::load_from(&JinConfig::default_home_dir().join("budget_ledger.json"));
+    let ledger = BudgetLedger::load_from(&home.join("budget_ledger.json"));
     println!("Jin Agent Local Usage Stats (100% offline)");
+    if reset_at_unix.is_some() {
+        println!("  Baseline:         since last --reset");
+    }
     println!("  Sessions:         {}", stats.sessions);
     println!("  Messages:         {}", stats.messages);
     println!("  Est. tokens:      {}", stats.estimated_tokens);
@@ -197,27 +215,50 @@ pub async fn run_mcp_command(
     mcp_path: &Path,
     tools: Arc<ToolRegistry>,
 ) -> Result<()> {
-    let mut cfg: Value = if mcp_path.exists() {
-        let raw = std::fs::read_to_string(mcp_path)?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "servers": {} }))
-    } else {
-        json!({ "servers": {} })
-    };
-    if !cfg.get("servers").is_some_and(Value::is_object) {
-        cfg["servers"] = json!({});
+    if action == "serve" {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        serve_mcp_stdio(tools, cwd)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        return Ok(());
     }
+
+    let mut servers: Vec<McpServerConfig> = if mcp_path.exists() {
+        load_mcp_configs(mcp_path).map_err(|e| anyhow::anyhow!("failed to parse {}: {e}", mcp_path.display()))?
+    } else {
+        Vec::new()
+    };
+
+    fn server_name(srv: &McpServerConfig) -> &str {
+        match srv {
+            McpServerConfig::Stdio { name, .. } | McpServerConfig::Http { name, .. } => name.as_str(),
+        }
+    }
+
+    let save_servers = |list: &[McpServerConfig]| -> Result<()> {
+        if let Some(parent) = mcp_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let payload = json!({ "servers": list });
+        std::fs::write(mcp_path, serde_json::to_string_pretty(&payload)?)?;
+        Ok(())
+    };
 
     match action {
         "list" => {
-            let map = cfg["servers"].as_object();
-            match map {
-                Some(m) if !m.is_empty() => {
-                    println!("Configured MCP servers ({}):", m.len());
-                    for (k, v) in m {
-                        println!("  {:<20} {v}", k);
+            if servers.is_empty() {
+                println!("No MCP servers configured in {}", mcp_path.display());
+            } else {
+                println!("Configured MCP servers ({}):", servers.len());
+                for srv in &servers {
+                    match srv {
+                        McpServerConfig::Http { name, url, .. } => println!("  {:<20} http   {url}", name),
+                        McpServerConfig::Stdio { name, command, args, .. } => {
+                            let joined = if args.is_empty() { command.clone() } else { format!("{command} {}", args.join(" ")) };
+                            println!("  {:<20} stdio  {joined}", name);
+                        }
                     }
                 }
-                _ => println!("No MCP servers configured in {}", mcp_path.display()),
             }
         }
         "add" => {
@@ -225,45 +266,73 @@ pub async fn run_mcp_command(
                 bail!("usage: jin mcp add <name> <url-or-command>");
             };
             let entry = if t.starts_with("http://") || t.starts_with("https://") {
-                json!({ "type": "http", "url": t })
+                McpServerConfig::Http {
+                    name: n.to_string(),
+                    url: t.to_string(),
+                    auth_token: None,
+                    exposure: McpExposureMode::Direct,
+                }
             } else {
-                json!({ "type": "stdio", "command": t })
+                let mut parts = t.split_whitespace();
+                let command = parts.next().unwrap_or(t).to_string();
+                let args: Vec<String> = parts.map(ToString::to_string).collect();
+                McpServerConfig::Stdio {
+                    name: n.to_string(),
+                    command,
+                    args,
+                    exposure: McpExposureMode::Direct,
+                }
             };
-            if let Some(obj) = cfg["servers"].as_object_mut() {
-                obj.insert(n.to_string(), entry);
-            }
-            if let Some(parent) = mcp_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(mcp_path, serde_json::to_string_pretty(&cfg)?)?;
+            servers.retain(|s| server_name(s) != n);
+            servers.push(entry);
+            save_servers(&servers)?;
             println!("Added MCP server '{n}' to {}", mcp_path.display());
         }
         "remove" => {
             let Some(n) = name else {
                 bail!("usage: jin mcp remove <name>");
             };
-            if let Some(obj) = cfg["servers"].as_object_mut() {
-                if obj.remove(n).is_some() {
-                    std::fs::write(mcp_path, serde_json::to_string_pretty(&cfg)?)?;
-                    println!("Removed MCP server '{n}'");
-                } else {
-                    println!("MCP server '{n}' not found");
-                }
+            let before = servers.len();
+            servers.retain(|s| server_name(s) != n);
+            if servers.len() < before {
+                save_servers(&servers)?;
+                println!("Removed MCP server '{n}'");
+            } else {
+                println!("MCP server '{n}' not found");
             }
         }
         "test" => {
-            println!("Testing MCP configuration in {}...", mcp_path.display());
-            if let Some(m) = cfg["servers"].as_object() {
-                for (k, v) in m {
-                    println!("  {k}: {v}");
+            if servers.is_empty() {
+                println!("No MCP servers configured in {}", mcp_path.display());
+                return Ok(());
+            }
+            println!("Testing {} MCP server(s) from {}...", servers.len(), mcp_path.display());
+            let mut failed = 0usize;
+            for srv in servers {
+                let label = server_name(&srv).to_string();
+                match McpClient::connect(srv).await {
+                    Ok(client) => match client.initialize().await {
+                        Ok(_) => match client.list_tools().await {
+                            Ok(list) => println!("  [OK]   {label}: connected ({} tool(s))", list.len()),
+                            Err(e) => {
+                                failed += 1;
+                                println!("  [FAIL] {label}: tools/list failed: {e}");
+                            }
+                        },
+                        Err(e) => {
+                            failed += 1;
+                            println!("  [FAIL] {label}: initialize failed: {e}");
+                        }
+                    },
+                    Err(e) => {
+                        failed += 1;
+                        println!("  [FAIL] {label}: connect failed: {e}");
+                    }
                 }
             }
-        }
-        "serve" => {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            serve_mcp_stdio(tools, cwd)
-                .await
-                .map_err(|e| anyhow::anyhow!(e))?;
+            if failed > 0 {
+                bail!("{failed} MCP server check(s) failed");
+            }
         }
         other => bail!("unknown mcp action '{other}' (expected list|add|remove|test|serve)"),
     }
@@ -326,28 +395,45 @@ pub async fn run_watch(interval_secs: u64) -> Result<()> {
 
 fn scan_todo_counts(root: &Path) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return counts;
+    scan_todo_counts_recursive(root, root, &mut counts);
+    counts
+}
+
+fn scan_todo_counts_recursive(root: &Path, dir: &Path, counts: &mut BTreeMap<String, usize>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
     for entry in entries.flatten() {
-        let p = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name == "target" || name == "node_modules" {
             continue;
         }
-        if p.is_file() {
+        let p = entry.path();
+        if ft.is_dir() {
+            scan_todo_counts_recursive(root, &p, counts);
+        } else if ft.is_file() {
             if let Ok(text) = std::fs::read_to_string(&p) {
                 let hits = text
                     .lines()
                     .filter(|l| l.contains("TODO:") || l.contains("FIXME:"))
                     .count();
                 if hits > 0 {
-                    counts.insert(name, hits);
+                    let rel = p
+                        .strip_prefix(root)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .into_owned();
+                    counts.insert(rel, hits);
                 }
             }
         }
     }
-    counts
 }
 
 /// Executes a remote command on `host` over SSH.

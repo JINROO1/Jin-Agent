@@ -37,6 +37,11 @@ impl CommandMediator {
             ("chmod-root-777", r"(?i)\bchmod\s+(-[a-z]+\s+)*777\s+/(\s|$)"),
             ("shutdown-reboot", r"(?i)\b(shutdown|poweroff|halt|reboot)\b"),
             ("wipefs", r"(?i)\bwipefs\b"),
+            (
+                "rm-root-long",
+                r"(?i)\brm\s+.*--recursive.*--force.*\s+(/(\s|$|\*)|~(\s|$|/)|\$HOME(\s|$|/))|\brm\s+.*--force.*--recursive.*\s+(/(\s|$|\*)|~(\s|$|/)|\$HOME(\s|$|/))",
+            ),
+            ("find-delete-root", r"(?i)\bfind\s+/\s+.*-delete\b"),
         ];
 
         let mut rules = Vec::with_capacity(specs.len());
