@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn markdown_diff_and_language_highlighting_render_cleanly() {
         let p = ThemeKind::TokyoNight.palette();
-        let md = render_rich_markdown_line("## Title with **bold** and `code`", &p, false);
+        let md = render_rich_markdown_line("## Title with **bold** and `code`", None, &p, false);
         assert!(!md.spans.is_empty());
         let diff_ok = looks_like_diff("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new");
         assert!(diff_ok);
@@ -222,7 +222,7 @@ mod tests {
         let py = highlight_code_line_for_lang("def foo(): return 42 # note", CodeLang::Python, &p);
         assert!(py.spans.len() >= 2);
         assert_eq!(CodeLang::from_fence("rust"), CodeLang::Rust);
-        assert_eq!(CodeLang::from_fence("ts"), CodeLang::JavaScript);
+        assert_eq!(CodeLang::from_fence("ts"), CodeLang::JsTs);
         assert_eq!(CodeLang::from_fence("sh"), CodeLang::Bash);
     }
 
