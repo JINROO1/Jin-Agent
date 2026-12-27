@@ -205,6 +205,7 @@ pub async fn serve_mcp_stdio_with_gate(
                         workdir: workdir.clone(),
                         session_id: None,
                         ask_handler: None,
+                        progress_tx: None,
                     };
                     match tools.execute(name, &args, &ctx).await {
                         Ok(res) => json!({

@@ -25,8 +25,9 @@ pub use checkpoint::{atomic_write_file, CheckpointManager, FileTransaction, Turn
 pub use compaction::{CompactionReport, ContextCompactor};
 pub use config::{
     builtin_provider_presets, format_compact_tokens, infer_known_model_context,
-    is_free_provider_or_model, CustomModelConfig, JinConfig, JinProfile, ModelCompatFlags,
-    ModelContextInfo, ProviderPreset, ProviderProtocol, ThinkingLevel,
+    is_free_provider_or_model, load_rules_for_workdir, rule_pattern_for_sensitive,
+    save_allow_rule_for_workdir, CustomModelConfig, JinConfig, JinProfile, ModelCompatFlags,
+    ModelContextInfo, ProjectConfigOverride, ProviderPreset, ProviderProtocol, ThinkingLevel,
 };
 pub use error::CoreError;
 pub use memory::{MemoryBank, MemoryEntry, MemoryKind, CASS_API_KEY_ENV};
@@ -34,8 +35,8 @@ pub use project::{
     build_repo_map, create_worktree, detect_merge_conflicts, detect_project_verifier,
     format_instructions_prompt, git_diff_staged, git_diff_working, inspect_sqlite_header,
     load_hierarchical_instructions, read_csv_preview, read_gzip_text, read_pdf_text_fallback,
-    remove_worktree, review_diff_findings, suggest_conventional_commit, ConflictHunk,
-    InstructionFile, ProjectVerifier, ReviewFinding,
+    remove_worktree, review_diff_findings, suggest_conventional_commit, walk_workspace_files,
+    ConflictHunk, InstructionFile, ProjectVerifier, ReviewFinding,
 };
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
 pub use resilience::{
@@ -45,7 +46,7 @@ pub use resilience::{
     termux_notify, termux_wake_lock, validate_json_schema_subset, HookConfig, HookEvent,
     LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
 };
-pub use session::{Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
+pub use session::{ImageAttachment, Message, Role, SearchHit, Session, SessionManager, ToolCallRecord};
 pub use subagent_runner::{AgentSubagentRunner, SubagentAgentTemplate};
 pub use tools::{AskHandler, TodoItem, Tool, ToolContext, ToolRegistry, ToolResult};
 
@@ -104,7 +105,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
         let registry = ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None);
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
         registry.execute("write", r#"{"path":"demo.rs","content":"fn main() {\n    println!(\"hi\");\n}\n"}"#, &ctx).await.expect("write");
         registry.execute("edit", r#"{"path":"demo.rs","old":"hi","new":"hello"}"#, &ctx).await.expect("edit");
         let hashed = registry.execute("read", r#"{"path":"demo.rs","start_line":2,"end_line":2,"with_hashes":true}"#, &ctx).await.expect("read");
@@ -421,7 +422,7 @@ fn run() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
         let reg = ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None);
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
 
         // Ensure all new tools are registered and read-only classification matches.
         for t in [
@@ -592,5 +593,130 @@ fn run() {
         assert!(sensitive_action_for("bash", r#"{"command":"rm -rf build"}"#).is_some());
         assert!(sensitive_action_for("bash", r#"{"command":"cargo test"}"#).is_none());
         assert!(sensitive_action_for("read", r#"{"path":"Cargo.toml"}"#).is_none());
+    }
+
+    #[tokio::test]
+    async fn attachments_bash_streaming_bg_jobs_project_rules_and_smart_compact() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // 1. ImageAttachment + Session markdown export + JSON roundtrip.
+        let img_path = tmp.path().join("screen.png");
+        std::fs::write(&img_path, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).expect("write png");
+        let att = ImageAttachment::from_path(&img_path).expect("from_path");
+        assert_eq!(att.mime, "image/png");
+        assert!(!att.base64.is_empty());
+        let mut s = Session::ephemeral("att", tmp.path());
+        s.add_user_message_with_attachments("Inspect image", vec![att]);
+        let md = s.export_markdown();
+        assert!(md.contains("[image:") && md.contains("screen.png"));
+        let raw_json = serde_json::to_string(&s).expect("serialize");
+        let roundtrip: Session = serde_json::from_str(&raw_json).expect("deserialize");
+        assert_eq!(roundtrip.messages()[0].attachments.len(), 1);
+
+        // 2. BashTool streaming lines & background job lifecycle (start -> list -> tail -> kill).
+        let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
+        let reg = ToolRegistry::with_builtins(Arc::clone(&memory), tmp.path().join("skills"), None);
+        let (ptx, mut prx) = mpsc::channel(32);
+        let ctx_stream = ToolContext {
+            workdir: tmp.path().to_path_buf(),
+            session_id: None,
+            ask_handler: None,
+            progress_tx: Some(ptx),
+        };
+        let res = reg
+            .execute("bash", r#"{"command":"printf 'line1\\nline2\\n'"}"#, &ctx_stream)
+            .await
+            .expect("bash stream");
+        assert!(res.output.contains("line1"));
+        drop(ctx_stream);
+        let mut streamed = Vec::new();
+        while let Ok(line) = prx.try_recv() {
+            streamed.push(line);
+        }
+        assert!(streamed.iter().any(|l| l.contains("line1")));
+
+        let ctx_bg = ToolContext::for_workdir(tmp.path().to_path_buf());
+        let bg = reg
+            .execute("bash", r#"{"command":"sleep 5","background":true}"#, &ctx_bg)
+            .await
+            .expect("bg start");
+        assert!(bg.output.contains("Started background job"));
+        let job_id = bg
+            .output
+            .split_whitespace()
+            .find(|w| w.starts_with("bg-"))
+            .expect("job id")
+            .trim_end_matches(':');
+        let list_out = reg
+            .execute("bash", r#"{"bg_action":"list"}"#, &ctx_bg)
+            .await
+            .expect("bg list");
+        assert!(list_out.output.contains(job_id));
+        let _ = reg
+            .execute("bash", &format!(r#"{{"bg_action":"tail","job_id":"{job_id}"}}"#), &ctx_bg)
+            .await
+            .expect("bg tail");
+        let killed = reg
+            .execute("bash", &format!(r#"{{"bg_action":"kill","job_id":"{job_id}"}}"#), &ctx_bg)
+            .await
+            .expect("bg kill");
+        assert!(killed.output.contains("Kill signal sent") || killed.output.contains("already finished"));
+
+        // 3. Project .jin/config.toml overrides + persistent .jin/rules.toml + walk_workspace_files.
+        std::fs::create_dir_all(tmp.path().join(".jin")).expect("jin dir");
+        std::fs::create_dir_all(tmp.path().join("src")).expect("src dir");
+        std::fs::create_dir_all(tmp.path().join("target/debug")).expect("target dir");
+        std::fs::write(tmp.path().join("src/main.rs"), "fn main() {}\n").expect("main.rs");
+        std::fs::write(tmp.path().join("target/debug/bin"), "ignored").expect("target bin");
+        std::fs::write(
+            tmp.path().join(".jin/config.toml"),
+            "default_model = \"custom-proj-model\"\nauto_verify = true\n",
+        )
+        .expect("proj config");
+        let global_cfg = tmp.path().join("nonexistent-global.toml");
+        let merged = JinConfig::load_for_workdir(&global_cfg, tmp.path()).expect("load_for_workdir");
+        assert_eq!(merged.default_model, "custom-proj-model");
+        assert!(merged.auto_verify);
+
+        assert_eq!(
+            rule_pattern_for_sensitive("bash", r#"{"command":"git push origin main"}"#),
+            "bash:git push"
+        );
+        save_allow_rule_for_workdir(tmp.path(), "bash", r#"{"command":"git push origin main"}"#)
+            .expect("save bash rule");
+        save_allow_rule_for_workdir(tmp.path(), "delete_file", r#"{"path":"foo.txt"}"#)
+            .expect("save tool rule");
+        let rules = load_rules_for_workdir(&merged, tmp.path());
+        assert!(rules.is_tool_allowed("delete_file"));
+        assert_eq!(
+            rules.check_command("git push origin main"),
+            jin_security::PermissionDecision::Allow
+        );
+
+        let files = walk_workspace_files(tmp.path(), 50);
+        assert!(files.iter().any(|f| f == "src/main.rs"));
+        assert!(!files.iter().any(|f| f.contains("target/")));
+
+        // 4. Smart compaction + MemoryBank injection wiring.
+        memory.retain("Always run cargo test before commit", vec!["workflow".into()], 8).expect("retain");
+        let cfg = JinConfig { default_provider: "local-echo".into(), default_model: "jin-echo-v1".into(), ..Default::default() };
+        let agent_cfg = AgentConfig { provider: "local-echo".into(), model: "jin-echo-v1".into(), compaction_threshold: 20, compaction_keep_recent: 2, ..Default::default() };
+        let mut sess = Session::ephemeral("compact", tmp.path());
+        for i in 0..8 {
+            sess.add_user_message(&format!("Older user prompt {i} about architecture"));
+            sess.add_assistant_message(&format!("Detailed answer {i} with explanation"), None, vec![]);
+        }
+        let mut agent = Agent::new(
+            agent_cfg,
+            sess,
+            Arc::new(reg),
+            Arc::new(ProviderRegistry::from_config(&cfg)),
+            Arc::new(CapabilityGate::new().expect("gate")),
+        )
+        .with_memory_bank(memory)
+        .with_auto_verify(true)
+        .with_permission_rules(Arc::new(std::sync::RwLock::new(rules)));
+        let report = agent.compact_smart().await;
+        assert!(report.folded_messages >= 1 || report.projected_tool_results >= 1);
     }
 }

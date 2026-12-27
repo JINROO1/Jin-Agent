@@ -99,6 +99,7 @@ impl ContextCompactor {
                         tool_success: None,
                         compacted: true,
                         pinned: false,
+                        attachments: Vec::new(),
                         timestamp: chrono::Utc::now(),
                     };
                     let mut prefix = Vec::with_capacity(1 + pinned.len());

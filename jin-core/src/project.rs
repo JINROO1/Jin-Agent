@@ -450,3 +450,35 @@ pub fn inspect_sqlite_header(path: &Path) -> Result<String, String> {
         data.len()
     ))
 }
+
+/// Lists relative workspace file paths while respecting `.gitignore` and skipping `.git`, `target`, and `node_modules`.
+pub fn walk_workspace_files(workdir: &Path, limit: usize) -> Vec<String> {
+    let mut files = Vec::new();
+    let cap = limit.max(1);
+    for entry in WalkBuilder::new(workdir)
+        .hidden(false)
+        .git_ignore(true)
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            name != ".git" && name != "target" && name != "node_modules"
+        })
+        .build()
+        .flatten()
+    {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(workdir) {
+            let s = rel.to_string_lossy().replace('\\', "/");
+            if !s.is_empty() {
+                files.push(s);
+                if files.len() >= cap {
+                    break;
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+}
+

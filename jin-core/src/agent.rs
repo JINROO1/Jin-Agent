@@ -2,19 +2,24 @@
 //! schema injection, security mediation, automatic compaction, and cancellation.
 
 use crate::checkpoint::CheckpointManager;
-use crate::compaction::ContextCompactor;
-use crate::config::{ModelCompatFlags, ThinkingLevel};
+use crate::compaction::{CompactionReport, ContextCompactor};
+use crate::config::{rule_pattern_for_sensitive, save_allow_rule_for_workdir, ModelCompatFlags, ThinkingLevel};
 use crate::error::CoreError;
+use crate::memory::MemoryBank;
+use crate::project::detect_project_verifier;
 use crate::providers::{ChatRequest, ProviderRegistry, StreamChunk};
-use crate::resilience::{fuzzy_tool_name, is_read_only_tool, repair_tool_call_json, LoopDetector};
-use crate::session::{Session, SessionManager, ToolCallRecord};
+use crate::resilience::{
+    fuzzy_tool_name, is_read_only_tool, repair_tool_call_json, run_hooks, HookConfig, HookEvent,
+    LoopDetector,
+};
+use crate::session::{ImageAttachment, Message, Role, Session, SessionManager, ToolCallRecord};
 use crate::tools::{AskHandler, ToolContext, ToolRegistry};
 use futures_util::future::join_all;
-use jin_security::{CapabilityGate, SecretRedactor};
+use jin_security::{CapabilityGate, PermissionDecision, PermissionRules, SecretRedactor};
 use jin_subagent::SubagentEvent;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, watch};
 
 /// Runtime settings controlling an [`Agent`] instance.
@@ -83,6 +88,15 @@ pub enum AgentEvent {
         tool: String,
         /// JSON arguments.
         args: String,
+    },
+    /// Incremental progress line streamed from a running tool (e.g. `bash`).
+    ToolProgress {
+        /// Call ID.
+        call_id: String,
+        /// Tool name.
+        tool: String,
+        /// Single line of live tool output.
+        line: String,
     },
     /// Tool execution finished or blocked.
     ToolExecutionFinished {
@@ -155,6 +169,8 @@ pub enum ApprovalDecision {
     AllowOnce,
     /// Permit this tool for the rest of the current session.
     AllowSession,
+    /// Permit and persist a matching rule to `<workdir>/.jin/rules.toml`.
+    AlwaysAllowRule,
     /// Deny execution and report denial back to the model.
     Deny,
 }
@@ -291,6 +307,11 @@ pub struct Agent {
     tool_registry: Arc<ToolRegistry>,
     provider_registry: Arc<ProviderRegistry>,
     capability_gate: Arc<CapabilityGate>,
+    permission_rules: Arc<RwLock<PermissionRules>>,
+    hooks: Vec<HookConfig>,
+    auto_verify: bool,
+    memory_bank: Option<Arc<MemoryBank>>,
+    memory_injected: bool,
     compactor: ContextCompactor,
     ask_handler: Option<Arc<dyn AskHandler>>,
     approval_handler: Option<Arc<dyn ApprovalHandler>>,
@@ -317,6 +338,11 @@ impl Agent {
             tool_registry,
             provider_registry,
             capability_gate,
+            permission_rules: Arc::new(RwLock::new(PermissionRules::default())),
+            hooks: Vec::new(),
+            auto_verify: false,
+            memory_bank: None,
+            memory_injected: false,
             compactor,
             ask_handler: None,
             approval_handler: None,
@@ -332,6 +358,14 @@ impl Agent {
     pub fn with_ask_handler(mut self, handler: Arc<dyn AskHandler>) -> Self { self.ask_handler = Some(handler); self }
     /// Attaches an optional interactive [`ApprovalHandler`].
     pub fn with_approval_handler(mut self, handler: Arc<dyn ApprovalHandler>) -> Self { self.approval_handler = Some(handler); self }
+    /// Attaches persistent [`PermissionRules`].
+    pub fn with_permission_rules(mut self, rules: Arc<RwLock<PermissionRules>>) -> Self { self.permission_rules = rules; self }
+    /// Configures lifecycle shell hooks (`PreEdit`, `PostEdit`, `PreCommand`, `PostTurn`).
+    pub fn with_hooks(mut self, hooks: Vec<HookConfig>) -> Self { self.hooks = hooks; self }
+    /// Enables or disables automatic project verification (`cargo check`, `tsc`, etc.) after edits.
+    pub fn with_auto_verify(mut self, enabled: bool) -> Self { self.auto_verify = enabled; self }
+    /// Attaches a [`MemoryBank`] for automatic project memory recall on new sessions.
+    pub fn with_memory_bank(mut self, memory: Arc<MemoryBank>) -> Self { self.memory_bank = Some(memory); self }
 
     /// Runs a user prompt through the streaming tool-execution loop.
     pub async fn run_prompt(
@@ -340,14 +374,46 @@ impl Agent {
         tx: mpsc::Sender<AgentEvent>,
         cancel_rx: Option<watch::Receiver<bool>>,
     ) -> Result<String, CoreError> {
+        self.run_prompt_with_attachments(prompt, Vec::new(), tx, cancel_rx).await
+    }
+
+    /// Runs a user prompt with optional multimodal image attachments.
+    pub async fn run_prompt_with_attachments(
+        &mut self,
+        prompt: &str,
+        attachments: Vec<ImageAttachment>,
+        tx: mpsc::Sender<AgentEvent>,
+        cancel_rx: Option<watch::Receiver<bool>>,
+    ) -> Result<String, CoreError> {
         let sanitized_prompt = self.redactor.redact(prompt);
         self.session.auto_title_if_untitled(&sanitized_prompt);
-        self.session.add_user_message(&sanitized_prompt);
+        self.session.add_user_message_with_attachments(&sanitized_prompt, attachments);
         self.checkpoints.begin_turn(sanitized_prompt.chars().take(40).collect::<String>());
         let mut loop_detector = LoopDetector::default();
         self.auto_save();
 
+        let mut turn_system_prompt = self.config.system_prompt.clone();
+        if !self.memory_injected {
+            self.memory_injected = true;
+            if let Some(ref bank) = self.memory_bank {
+                let query: String = sanitized_prompt
+                    .split_whitespace()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let hits = bank.recall(&query, 3).unwrap_or_default();
+                if !hits.is_empty() {
+                    turn_system_prompt.push_str("\n\nRelevant recalled project memories:");
+                    for m in hits {
+                        turn_system_prompt.push_str(&format!("\n- [{}] {}", m.tags.join(", "), m.content));
+                    }
+                }
+            }
+        }
+
         let mut iteration = 0usize;
+        let mut edited_any_file = false;
+        let mut auto_verified_once = false;
         let final_response: String;
 
         loop {
@@ -365,7 +431,7 @@ impl Agent {
             let _ = tx.send(AgentEvent::ThinkingStarted { iteration }).await;
             let active_tokens = self.effective_context_tokens();
             if self.compactor.should_compact_with_tokens(active_tokens) {
-                let report = self.compactor.compact(&mut self.session);
+                let report = self.compact_smart().await;
                 self.last_usage_input_tokens = None;
                 let _ = tx.send(AgentEvent::CompactionTriggered { original_tokens: active_tokens.max(report.original_tokens), new_tokens: report.compacted_tokens, projected_tools: report.projected_tool_results }).await;
             }
@@ -379,7 +445,7 @@ impl Agent {
             };
             let request = ChatRequest {
                 model: self.config.model.clone(),
-                system_prompt: self.config.system_prompt.clone(),
+                system_prompt: turn_system_prompt.clone(),
                 messages: self.session.messages().to_vec(),
                 tools: self.tool_registry.active_schemas(),
                 temperature: self.config.temperature,
@@ -447,6 +513,59 @@ impl Agent {
             self.session.add_assistant_message(&assistant_text, if thinking_text.is_empty() { None } else { Some(thinking_text) }, tool_calls.clone());
             self.auto_save();
             if tool_calls.is_empty() {
+                if self.auto_verify && edited_any_file && !auto_verified_once {
+                    auto_verified_once = true;
+                    if let Some(verifier) = detect_project_verifier(self.session.workdir()) {
+                        let check_cmd = verifier.check_cmd.clone();
+                        let check_label = check_cmd.join(" ");
+                        let wd = self.session.workdir().to_path_buf();
+                        let verify_out = if check_cmd.is_empty() {
+                            (true, String::new())
+                        } else {
+                            tokio::task::spawn_blocking(move || {
+                                let out = std::process::Command::new(&check_cmd[0])
+                                    .args(&check_cmd[1..])
+                                    .current_dir(&wd)
+                                    .output();
+                                match out {
+                                    Ok(o) => {
+                                        let combined = format!(
+                                            "{}\n{}",
+                                            String::from_utf8_lossy(&o.stdout),
+                                            String::from_utf8_lossy(&o.stderr)
+                                        );
+                                        (o.status.success(), combined.trim().chars().take(1600).collect::<String>())
+                                    }
+                                    Err(e) => (false, e.to_string()),
+                                }
+                            })
+                            .await
+                            .unwrap_or((false, "auto-verify join error".to_string()))
+                        };
+                        let (ok, output_snippet) = verify_out;
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished {
+                            call_id: "auto-verify".into(),
+                            tool: "auto_verify".into(),
+                            result: if ok {
+                                format!("Passed `{check_label}`")
+                            } else {
+                                format!("Failed `{check_label}`:\n{output_snippet}")
+                            },
+                            success: ok,
+                        }).await;
+                        if !ok {
+                            self.session.add_system_message(&format!(
+                                "[auto-verify failed `{check_label}`]\n{output_snippet}\nPlease fix the errors above."
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                if !self.hooks.is_empty() {
+                    let hooks = self.hooks.clone();
+                    let wd = self.session.workdir().to_path_buf();
+                    let _ = tokio::task::spawn_blocking(move || run_hooks(&hooks, HookEvent::PostTurn, &wd)).await;
+                }
                 final_response = assistant_text;
                 let _ = tx.send(AgentEvent::Finished { response: final_response.clone(), total_tokens: self.effective_context_tokens() }).await;
                 break;
@@ -455,7 +574,12 @@ impl Agent {
                 self.checkpoints.commit_turn();
                 return Err(CoreError::Cancelled);
             }
-            let tool_ctx = ToolContext { workdir: self.session.workdir().to_path_buf(), session_id: Some(self.session.id), ask_handler: self.ask_handler.clone() };
+            let tool_ctx = ToolContext {
+                workdir: self.session.workdir().to_path_buf(),
+                session_id: Some(self.session.id),
+                ask_handler: self.ask_handler.clone(),
+                progress_tx: None,
+            };
             let available_names = self.tool_registry.active_tool_names();
             let normalized_calls: Vec<ToolCallRecord> = tool_calls
                 .into_iter()
@@ -521,18 +645,73 @@ impl Agent {
                         let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
                         continue;
                     }
-                    if let Some(ref approver) = self.approval_handler {
-                        if let Some(req) = sensitive_action_for(&tc.name, &tc.arguments) {
-                            if approver.request_approval(req).await == ApprovalDecision::Deny {
-                                let msg = format!("Action '{}' denied by user approval policy", tc.name);
-                                self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
-                                let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
-                                continue;
+                    // Persistent PermissionRules check & interactive approval gate
+                    let rule_decision = if let Ok(rules) = self.permission_rules.read() {
+                        if tc.name == "bash" {
+                            let cmd = serde_json::from_str::<serde_json::Value>(&tc.arguments)
+                                .ok()
+                                .and_then(|v| v.get("command").and_then(serde_json::Value::as_str).map(str::to_string))
+                                .unwrap_or_default();
+                            Some(rules.check_command(&cmd))
+                        } else if rules.is_tool_allowed(&tc.name) {
+                            Some(PermissionDecision::Allow)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if rule_decision == Some(PermissionDecision::Deny) {
+                        let msg = format!("Permission rules denied '{}'", tc.name);
+                        self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                        continue;
+                    }
+                    if rule_decision != Some(PermissionDecision::Allow) {
+                        if let Some(ref approver) = self.approval_handler {
+                            if let Some(req) = sensitive_action_for(&tc.name, &tc.arguments) {
+                                match approver.request_approval(req).await {
+                                    ApprovalDecision::Deny => {
+                                        let msg = format!("Action '{}' denied by user approval policy", tc.name);
+                                        self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                                        continue;
+                                    }
+                                    ApprovalDecision::AlwaysAllowRule => {
+                                        let label = rule_pattern_for_sensitive(&tc.name, &tc.arguments);
+                                        if let Ok(mut rules) = self.permission_rules.write() {
+                                            if let Some(prefix) = label.strip_prefix("bash:") {
+                                                if !rules.allow_commands.iter().any(|c| c == prefix) {
+                                                    rules.allow_commands.push(prefix.to_string());
+                                                }
+                                            } else if !rules.allow_tools.iter().any(|t| t == &tc.name) {
+                                                rules.allow_tools.push(tc.name.clone());
+                                            }
+                                        }
+                                        let _ = save_allow_rule_for_workdir(self.session.workdir(), &tc.name, &tc.arguments);
+                                    }
+                                    ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession => {}
+                                }
                             }
                         }
                     }
+
+                    let is_edit_tool = matches!(tc.name.as_str(), "write" | "edit" | "hashline_edit" | "delete_file" | "move_file" | "multi_edit");
+                    if !self.hooks.is_empty() && (tc.name == "bash" || is_edit_tool) {
+                        let ev = if tc.name == "bash" { HookEvent::PreCommand } else { HookEvent::PreEdit };
+                        let hooks = self.hooks.clone();
+                        let wd = tool_ctx.workdir.clone();
+                        let hook_res = tokio::task::spawn_blocking(move || run_hooks(&hooks, ev, &wd)).await.unwrap_or_default();
+                        if let Some((cmd, _, out)) = hook_res.into_iter().find(|(_, ok, _)| !*ok) {
+                            let msg = format!("Hook `{cmd}` blocked '{}': {out}", tc.name);
+                            self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
+                            let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
+                            continue;
+                        }
+                    }
+
                     let mut pre_snapshots: Vec<(String, PathBuf, String)> = Vec::new();
-                    if matches!(tc.name.as_str(), "write" | "edit" | "hashline_edit" | "delete_file" | "move_file" | "multi_edit") {
+                    if is_edit_tool {
                         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&tc.arguments) {
                             let mut to_snap: Vec<PathBuf> = Vec::new();
                             for key in ["path", "source", "dest"] {
@@ -561,11 +740,39 @@ impl Agent {
                             }
                         }
                     }
-                    match self.tool_registry.execute(&tc.name, &tc.arguments, &tool_ctx).await {
+                    let (ptx, mut prx) = mpsc::channel::<String>(64);
+                    let mut live_ctx = tool_ctx.clone();
+                    live_ctx.progress_tx = Some(ptx);
+                    let outer_tx = tx.clone();
+                    let p_call_id = tc.id.clone();
+                    let p_tool = tc.name.clone();
+                    let pump = tokio::spawn(async move {
+                        while let Some(line) = prx.recv().await {
+                            let _ = outer_tx
+                                .send(AgentEvent::ToolProgress {
+                                    call_id: p_call_id.clone(),
+                                    tool: p_tool.clone(),
+                                    line,
+                                })
+                                .await;
+                        }
+                    });
+                    let exec_res = self.tool_registry.execute(&tc.name, &tc.arguments, &live_ctx).await;
+                    drop(live_ctx);
+                    let _ = pump.await;
+                    match exec_res {
                         Ok(res) => {
                             let safe = self.redactor.redact(&res.output);
                             self.session.add_tool_result(&tc.id, &tc.name, &safe, true);
                             let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name.clone(), result: safe, success: true }).await;
+                            if is_edit_tool {
+                                edited_any_file = true;
+                                if !self.hooks.is_empty() {
+                                    let hooks = self.hooks.clone();
+                                    let wd = tool_ctx.workdir.clone();
+                                    let _ = tokio::task::spawn_blocking(move || run_hooks(&hooks, HookEvent::PostEdit, &wd)).await;
+                                }
+                            }
                             for (display_path, full, old_text) in pre_snapshots {
                                 let new_text = std::fs::read_to_string(&full).unwrap_or_default();
                                 let (additions, deletions, diff) = compute_compact_diff(&old_text, &new_text, 48);
@@ -616,6 +823,117 @@ impl Agent {
         self.auto_save();
         (r.original_tokens, r.compacted_tokens)
     }
+
+    /// Performs LLM-assisted context compaction with deterministic fallback when offline or unavailable.
+    pub async fn compact_smart(&mut self) -> CompactionReport {
+        let original_tokens = self.session.token_count();
+        let keep_recent = self.config.compaction_keep_recent.max(2);
+        let msgs = self.session.messages();
+        if msgs.len() <= keep_recent + 2 || self.config.provider == "local-echo" {
+            let r = self.compactor.compact(&mut self.session);
+            self.last_usage_input_tokens = None;
+            self.auto_save();
+            return r;
+        }
+        let mut cut = msgs.len() - keep_recent;
+        while cut > 0 && cut < msgs.len() && msgs[cut].role == Role::Tool {
+            cut -= 1;
+        }
+        if cut < 2 {
+            let r = self.compactor.compact(&mut self.session);
+            self.last_usage_input_tokens = None;
+            self.auto_save();
+            return r;
+        }
+        let mut transcript = String::new();
+        for m in &msgs[..cut] {
+            let role = match m.role {
+                Role::User => "User",
+                Role::Assistant => "Assistant",
+                Role::Tool => m.tool_name.as_deref().unwrap_or("Tool"),
+                Role::System => "System",
+            };
+            let snippet: String = m.content.chars().take(400).collect();
+            transcript.push_str(&format!("[{role}]: {snippet}\n"));
+            if transcript.len() > 14_000 {
+                break;
+            }
+        }
+        if let Ok(provider) = self.provider_registry.get(&self.config.provider) {
+            let mut sum_session = Session::ephemeral("compact", self.session.workdir());
+            sum_session.add_user_message(&format!(
+                "Summarize the conversation above into concise bullet points preserving: \
+                 (1) user goals, (2) edited file paths, (3) key decisions, (4) unresolved errors.\n\n{transcript}"
+            ));
+            let req = ChatRequest {
+                model: self.config.model.clone(),
+                system_prompt: "You are a concise engineering memory compressor. Output bullet points only.".into(),
+                messages: sum_session.messages().to_vec(),
+                tools: Vec::new(),
+                temperature: 0.1,
+                thinking_level: ThinkingLevel::Off,
+                compat: self.config.compat.clone(),
+            };
+            if let Ok(mut rx) = provider.stream_chat(req).await {
+                let mut summary = String::new();
+                while let Some(chunk) = rx.recv().await {
+                    match chunk {
+                        Ok(StreamChunk::Text(t)) => summary.push_str(&t),
+                        Ok(StreamChunk::Done) => break,
+                        Err(_) => {
+                            summary.clear();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let trimmed = summary.trim();
+                if !trimmed.is_empty() {
+                    let older: Vec<_> = self.session.messages.drain(..cut).collect();
+                    let mut pinned = Vec::new();
+                    let mut folded = 0usize;
+                    for m in older {
+                        if m.pinned {
+                            pinned.push(m);
+                        } else {
+                            folded += 1;
+                        }
+                    }
+                    let summary_msg = Message {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        role: Role::System,
+                        content: format!("[smart-compaction summary of {folded} earlier messages]\n{trimmed}"),
+                        thinking: None,
+                        tool_calls: Vec::new(),
+                        tool_name: None,
+                        tool_call_id: None,
+                        tool_success: None,
+                        compacted: true,
+                        pinned: false,
+                        attachments: Vec::new(),
+                        timestamp: chrono::Utc::now(),
+                    };
+                    let mut prefix = Vec::with_capacity(1 + pinned.len());
+                    prefix.push(summary_msg);
+                    prefix.extend(pinned);
+                    prefix.append(&mut self.session.messages);
+                    self.session.messages = prefix;
+                    self.last_usage_input_tokens = None;
+                    self.auto_save();
+                    return CompactionReport {
+                        original_tokens,
+                        compacted_tokens: self.session.token_count(),
+                        projected_tool_results: 0,
+                        folded_messages: folded,
+                    };
+                }
+            }
+        }
+        let r = self.compactor.compact(&mut self.session);
+        self.last_usage_input_tokens = None;
+        self.auto_save();
+        r
+    }
     /// Returns the most accurate current context token count (real provider usage if known, else heuristic).
     pub fn effective_context_tokens(&self) -> usize {
         self.last_usage_input_tokens
@@ -645,6 +963,7 @@ impl Agent {
         self.session = session;
         self.last_usage_input_tokens = None;
         self.last_usage_output_tokens = 0;
+        self.memory_injected = false;
     }
     /// Updates the active session working directory and persists if enabled.
     pub fn set_workdir(&mut self, workdir: PathBuf) {
@@ -675,5 +994,11 @@ impl Agent {
     pub fn session_manager(&self) -> Option<&SessionManager> { self.session_manager.as_ref() }
     /// Security gate handle.
     pub fn capability_gate(&self) -> Arc<CapabilityGate> { Arc::clone(&self.capability_gate) }
+    /// Permission rules handle.
+    pub fn permission_rules(&self) -> Arc<RwLock<PermissionRules>> { Arc::clone(&self.permission_rules) }
+    /// Replaces hooks at runtime.
+    pub fn set_hooks(&mut self, hooks: Vec<HookConfig>) { self.hooks = hooks; }
+    /// Enables or disables `auto_verify` at runtime.
+    pub fn set_auto_verify(&mut self, enabled: bool) { self.auto_verify = enabled; }
     fn auto_save(&self) { if let Some(mgr) = &self.session_manager { let _ = mgr.save(&self.session); } }
 }

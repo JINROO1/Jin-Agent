@@ -186,7 +186,7 @@ impl Provider for AnthropicProvider {
             message: format!("missing API key; set {} or run `jin login`", self.preset.api_key_env),
         })?;
         let tools: Vec<Value> = request.tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.parameters })).collect();
-        let mut body = json!({ "model": request.model, "max_tokens": 8192, "stream": true, "system": request.system_prompt, "messages": build_anthropic_messages(&request.messages) });
+        let mut body = json!({ "model": request.model, "max_tokens": 8192, "stream": true, "system": request.system_prompt, "messages": build_anthropic_messages(&request.messages, request.compat.supports_vision) });
         if !tools.is_empty() && request.compat.supports_tool_calls { body["tools"] = Value::Array(tools); }
         if request.compat.supports_thinking && request.thinking_level != ThinkingLevel::Off {
             let budget = match request.thinking_level { ThinkingLevel::Low => 1024, ThinkingLevel::Medium => 4096, ThinkingLevel::High => 10240, ThinkingLevel::Off => 0 };
@@ -428,7 +428,7 @@ impl Provider for OpenAiCompatProvider {
             self.preset.base_url.trim_end_matches('/').to_string()
         };
         let tools: Vec<Value> = request.tools.iter().map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.parameters } })).collect();
-        let mut body = json!({ "model": request.model, "messages": build_openai_messages(&request.system_prompt, &request.messages), "stream": true, "temperature": request.temperature });
+        let mut body = json!({ "model": request.model, "messages": build_openai_messages(&request.system_prompt, &request.messages, request.compat.supports_vision), "stream": true, "temperature": request.temperature });
         if !tools.is_empty() && request.compat.supports_tool_calls { body["tools"] = Value::Array(tools); }
         if let Some(priority) = request.compat.vllm_priority { body["priority"] = json!(priority); }
         if request.compat.supports_mid_convo_effort && request.thinking_level != ThinkingLevel::Off { body["reasoning_effort"] = json!(request.thinking_level.to_string()); }
@@ -791,7 +791,7 @@ impl Provider for GeminiProvider {
             provider: self.preset.id.clone(),
             message: format!("missing API key; set {} or run `jin login`", self.preset.api_key_env),
         })?;
-        let contents = build_gemini_contents(&request.messages);
+        let contents = build_gemini_contents(&request.messages, request.compat.supports_vision);
         let mut body = json!({ "systemInstruction": { "parts": [{ "text": request.system_prompt }] }, "contents": contents, "generationConfig": { "temperature": request.temperature } });
         if !request.tools.is_empty() && request.compat.supports_tool_calls {
             let decls: Vec<Value> = request.tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "parameters": t.parameters })).collect();
@@ -968,11 +968,29 @@ impl Utf8LineBuffer {
     }
 }
 
-fn build_gemini_contents(messages: &[Message]) -> Vec<Value> {
+fn build_gemini_contents(messages: &[Message], supports_vision: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for m in messages {
         match m.role {
-            Role::User | Role::System => out.push(json!({ "role": "user", "parts": [{ "text": m.content }] })),
+            Role::User | Role::System => {
+                if m.attachments.is_empty() {
+                    out.push(json!({ "role": "user", "parts": [{ "text": m.content }] }));
+                } else if supports_vision {
+                    let mut parts = vec![json!({ "text": m.content })];
+                    for att in &m.attachments {
+                        parts.push(json!({
+                            "inlineData": { "mimeType": att.mime, "data": att.base64 }
+                        }));
+                    }
+                    out.push(json!({ "role": "user", "parts": parts }));
+                } else {
+                    let names: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
+                    out.push(json!({
+                        "role": "user",
+                        "parts": [{ "text": format!("{}\n[Image attachments omitted; active model lacks vision: {}]", m.content, names.join(", ")) }]
+                    }));
+                }
+            }
             Role::Assistant => {
                 let mut parts = Vec::new();
                 if !m.content.is_empty() {
@@ -1004,11 +1022,30 @@ fn build_gemini_contents(messages: &[Message]) -> Vec<Value> {
     out
 }
 
-fn build_openai_messages(system_prompt: &str, messages: &[Message]) -> Vec<Value> {
+fn build_openai_messages(system_prompt: &str, messages: &[Message], supports_vision: bool) -> Vec<Value> {
     let mut out = vec![json!({ "role": "system", "content": system_prompt })];
     for m in messages {
         match m.role {
-            Role::User => out.push(json!({ "role": "user", "content": m.content })),
+            Role::User => {
+                if m.attachments.is_empty() {
+                    out.push(json!({ "role": "user", "content": m.content }));
+                } else if supports_vision {
+                    let mut parts = vec![json!({ "type": "text", "text": m.content })];
+                    for att in &m.attachments {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:{};base64,{}", att.mime, att.base64) }
+                        }));
+                    }
+                    out.push(json!({ "role": "user", "content": parts }));
+                } else {
+                    let names: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
+                    out.push(json!({
+                        "role": "user",
+                        "content": format!("{}\n[Image attachments omitted; active model lacks vision: {}]", m.content, names.join(", "))
+                    }));
+                }
+            }
             Role::System => out.push(json!({ "role": "system", "content": m.content })),
             Role::Assistant => {
                 let mut obj = json!({ "role": "assistant", "content": m.content });
@@ -1023,11 +1060,30 @@ fn build_openai_messages(system_prompt: &str, messages: &[Message]) -> Vec<Value
     out
 }
 
-fn build_anthropic_messages(messages: &[Message]) -> Vec<Value> {
+fn build_anthropic_messages(messages: &[Message], supports_vision: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for m in messages {
         match m.role {
-            Role::User | Role::System => out.push(json!({ "role": "user", "content": m.content })),
+            Role::User | Role::System => {
+                if m.attachments.is_empty() {
+                    out.push(json!({ "role": "user", "content": m.content }));
+                } else if supports_vision {
+                    let mut parts = vec![json!({ "type": "text", "text": m.content })];
+                    for att in &m.attachments {
+                        parts.push(json!({
+                            "type": "image",
+                            "source": { "type": "base64", "media_type": att.mime, "data": att.base64 }
+                        }));
+                    }
+                    out.push(json!({ "role": "user", "content": parts }));
+                } else {
+                    let names: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
+                    out.push(json!({
+                        "role": "user",
+                        "content": format!("{}\n[Image attachments omitted; active model lacks vision: {}]", m.content, names.join(", "))
+                    }));
+                }
+            }
             Role::Assistant => {
                 let mut blocks = Vec::new();
                 if !m.content.is_empty() { blocks.push(json!({ "type": "text", "text": m.content })); }
@@ -1212,5 +1268,47 @@ mod tests {
         drop(gtx);
         let _ = grx.recv().await; // Text("hi")
         assert!(matches!(grx.recv().await, Some(Ok(StreamChunk::Usage { input_tokens: 500, output_tokens: 60 }))));
+    }
+
+    #[test]
+    fn multimodal_vision_builders_encode_and_fallback_cleanly() {
+        let mut msg = Message {
+            id: "m1".into(),
+            role: Role::User,
+            content: "Describe this UI".into(),
+            thinking: None,
+            tool_calls: Vec::new(),
+            tool_name: None,
+            tool_call_id: None,
+            tool_success: None,
+            compacted: false,
+            pinned: false,
+            attachments: vec![crate::session::ImageAttachment {
+                path: "shot.png".into(),
+                mime: "image/png".into(),
+                base64: "AAAA".into(),
+                bytes: 3,
+            }],
+            timestamp: chrono::Utc::now(),
+        };
+
+        let oai = build_openai_messages("sys", std::slice::from_ref(&msg), true);
+        assert_eq!(oai[1]["content"][1]["type"], "image_url");
+        assert_eq!(oai[1]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        let oai_fb = build_openai_messages("sys", std::slice::from_ref(&msg), false);
+        assert!(oai_fb[1]["content"].as_str().is_some_and(|s| s.contains("shot.png")));
+
+        let ant = build_anthropic_messages(std::slice::from_ref(&msg), true);
+        assert_eq!(ant[0]["content"][1]["type"], "image");
+        assert_eq!(ant[0]["content"][1]["source"]["media_type"], "image/png");
+        let ant_fb = build_anthropic_messages(std::slice::from_ref(&msg), false);
+        assert!(ant_fb[0]["content"].as_str().is_some_and(|s| s.contains("shot.png")));
+
+        let gem = build_gemini_contents(std::slice::from_ref(&msg), true);
+        assert_eq!(gem[0]["parts"][1]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(gem[0]["parts"][1]["inlineData"]["data"], "AAAA");
+        msg.attachments.clear();
+        let gem_plain = build_gemini_contents(&[msg], false);
+        assert_eq!(gem_plain[0]["parts"][0]["text"], "Describe this UI");
     }
 }

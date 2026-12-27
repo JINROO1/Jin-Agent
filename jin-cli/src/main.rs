@@ -104,7 +104,8 @@ fn default_mcp_config_path() -> PathBuf { JinConfig::default_home_dir().join("mc
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let config_path = cli.config.clone().unwrap_or_else(JinConfig::default_config_path);
-    let mut cfg = JinConfig::load_from(&config_path).with_context(|| format!("failed to load config from {}", config_path.display()))?;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut cfg = JinConfig::load_for_workdir(&config_path, &cwd).with_context(|| format!("failed to load config from {}", config_path.display()))?;
 
     if let Some(ref prof_name) = cli.profile {
         let Some(prof) = cfg.profiles.get(prof_name).cloned() else {
@@ -486,8 +487,8 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
     let providers = Arc::new(ProviderRegistry::from_config(cfg));
     let (wakeup_tx, wakeup_rx) = if with_wakeup_rx { let (tx, rx) = mpsc::channel::<SubagentEvent>(64); (Some(tx), Some(rx)) } else { (None, None) };
     let subagent_runner = Arc::new(AgentSubagentRunner::new(
-        SubagentAgentTemplate { provider, model, max_tool_iterations: agent_cfg.max_tool_iterations, temperature: agent_cfg.temperature, thinking_level, system_prompt, compaction_threshold: agent_cfg.compaction_threshold, compaction_keep_recent: agent_cfg.compaction_keep_recent, compat, workdir, skills_dir },
-        Arc::clone(&providers), Arc::clone(&gate), memory, Arc::clone(&tools), None,
+        SubagentAgentTemplate { provider, model, max_tool_iterations: agent_cfg.max_tool_iterations, temperature: agent_cfg.temperature, thinking_level, system_prompt, compaction_threshold: agent_cfg.compaction_threshold, compaction_keep_recent: agent_cfg.compaction_keep_recent, compat, workdir: workdir.clone(), skills_dir },
+        Arc::clone(&providers), Arc::clone(&gate), Arc::clone(&memory), Arc::clone(&tools), None,
     ));
     tools.attach_subagent_manager(Arc::new(SubagentManager::new(subagent_runner, wakeup_tx)));
 
@@ -497,7 +498,12 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         codemode_pool_ref.set_active_tools(Some(list), true);
     }
 
-    let mut agent = Agent::new(agent_cfg, session, tools, providers, gate);
+    let rules = jin_core::load_rules_for_workdir(cfg, &workdir);
+    let mut agent = Agent::new(agent_cfg, session, tools, providers, gate)
+        .with_permission_rules(Arc::new(std::sync::RwLock::new(rules)))
+        .with_hooks(cfg.hooks.clone())
+        .with_auto_verify(cfg.auto_verify)
+        .with_memory_bank(memory);
     let mgr_opt = if cli.no_session { None } else { agent = agent.with_session_manager(session_mgr.clone()); Some(session_mgr) };
     Ok((agent, mgr_opt, wakeup_rx))
 }

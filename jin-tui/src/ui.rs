@@ -139,17 +139,29 @@ pub fn compute_touch_regions(area: Rect, state: &AppState) -> Vec<TouchRegion> {
 }
 
 fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegion> {
-    if !state.show_touch_bar || area.height == 0 || area.width < 32 {
+    if !state.show_touch_bar || area.height == 0 || area.width < 28 {
         return Vec::new();
     }
     let y = area.y;
-    let labels: Vec<(&str, TouchAction)> = vec![
-        (if state.is_busy { "[Stop]" } else { "[Menu]" }, TouchAction::StopOrPalette),
-        ("[Tools]", TouchAction::Tools),
-        ("[Copy]", TouchAction::Copy),
-        ("[Theme]", TouchAction::Theme),
-        ("[v]", TouchAction::Latest),
-    ];
+    let tight = area.width < 44;
+    let labels: Vec<(&str, TouchAction)> = if tight {
+        vec![
+            (if state.is_busy { "[Stp]" } else { "[Mnu]" }, TouchAction::StopOrPalette),
+            ("[Tls]", TouchAction::Tools),
+            ("[Cpy]", TouchAction::Copy),
+            ("[Thm]", TouchAction::Theme),
+            ("[v]", TouchAction::Latest),
+        ]
+    } else {
+        vec![
+            (if state.is_busy { "[Stop]" } else { "[Menu]" }, TouchAction::StopOrPalette),
+            ("[Tools]", TouchAction::Tools),
+            ("[Copy]", TouchAction::Copy),
+            ("[Theme]", TouchAction::Theme),
+            ("[v]", TouchAction::Latest),
+        ]
+    };
+    let gap = if tight { 1 } else { 2 };
     let mut x = area.x + 1;
     let mut out = Vec::new();
     for (lbl, action) in labels {
@@ -163,7 +175,7 @@ fn compute_touch_regions_for_bar(area: Rect, state: &AppState) -> Vec<TouchRegio
             y,
             action,
         });
-        x += w + 2;
+        x += w + gap;
     }
     out
 }
@@ -207,33 +219,50 @@ fn render_header(
     let lim_compact = format_tokens_compact(state.context_limit.max(1));
 
     if compact {
+        let ultra_narrow = area.width < 44;
+        let model_max = if ultra_narrow { 11 } else { 16 };
         let mut spans = vec![
             Span::styled(
-                format!(" {brand} "),
+                if ultra_narrow {
+                    if state.ascii_mode { " * ".to_string() } else { " ◆ ".to_string() }
+                } else {
+                    format!(" {brand} ")
+                },
                 Style::default()
                     .fg(palette.accent)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{} ", short_model(&state.model, 16)),
+                format!("{} ", short_model(&state.model, model_max)),
                 Style::default().fg(palette.accent_alt),
             ),
-            Span::styled(format!("· {tok_compact}/{lim_compact}"), Style::default().fg(palette.muted)),
         ];
+        if area.width >= 36 {
+            spans.push(Span::styled(
+                format!("· {tok_compact}/{lim_compact}"),
+                Style::default().fg(palette.muted),
+            ));
+        }
         if !state.prompt_queue.is_empty() {
             spans.push(Span::styled(
                 format!(" · Q{}", state.prompt_queue.len()),
                 Style::default().fg(palette.thinking),
             ));
         }
-        if let Some(ref b) = state.bansos_indicator {
-            spans.push(Span::styled(
-                format!(" · {b}"),
-                Style::default().fg(palette.accent),
-            ));
+        if !ultra_narrow {
+            if let Some(ref b) = state.bansos_indicator {
+                spans.push(Span::styled(
+                    format!(" · {b}"),
+                    Style::default().fg(palette.accent),
+                ));
+            }
         }
         spans.push(Span::styled(
-            status_lbl,
+            if ultra_narrow && !state.is_busy {
+                format!(" {}", if state.ascii_mode { "*" } else { "●" })
+            } else {
+                status_lbl
+            },
             Style::default()
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD),
@@ -811,6 +840,14 @@ fn build_transcript_lines<'a>(
                 .fg(palette.accent_alt)
                 .add_modifier(Modifier::BOLD),
         )));
+        for tline in &state.live_tool_tail {
+            let trimmed: String = tline.chars().take(120).collect();
+            let pipe = if state.ascii_mode { "|" } else { "│" };
+            lines.push(Line::from(vec![
+                Span::styled(format!("    {pipe} "), Style::default().fg(palette.border)),
+                Span::styled(trimmed, Style::default().fg(palette.muted)),
+            ]));
+        }
     }
     if !state.streaming_text.is_empty() {
         let tag = if state.ascii_mode { "* jin" } else { "◈ jin" };
@@ -1452,17 +1489,20 @@ fn render_touch_bar(frame: &mut Frame, area: Rect, state: &AppState, palette: &T
                 Style::default().bg(palette.panel_bg),
             ));
         }
+        let tight = area.width < 44;
         let lbl = match r.action {
             TouchAction::StopOrPalette => {
                 if state.is_busy {
-                    "[Stop]"
+                    if tight { "[Stp]" } else { "[Stop]" }
+                } else if tight {
+                    "[Mnu]"
                 } else {
                     "[Menu]"
                 }
             }
-            TouchAction::Tools => "[Tools]",
-            TouchAction::Copy => "[Copy]",
-            TouchAction::Theme => "[Theme]",
+            TouchAction::Tools => if tight { "[Tls]" } else { "[Tools]" },
+            TouchAction::Copy => if tight { "[Cpy]" } else { "[Copy]" },
+            TouchAction::Theme => if tight { "[Thm]" } else { "[Theme]" },
             TouchAction::Latest => "[v]",
         };
         spans.push(Span::styled(
@@ -1495,6 +1535,7 @@ fn render_active_modal(
         ActiveModal::ReverseSearch => render_reverse_search_modal(frame, area, state, palette, border_type),
         ActiveModal::ProviderPicker => render_provider_modal(frame, area, state, palette, border_type),
         ActiveModal::ModelPicker => render_model_modal(frame, area, state, palette, border_type),
+        ActiveModal::ThemePicker => render_theme_modal(frame, area, state, palette, border_type),
         ActiveModal::Login => render_login_modal(frame, area, state, palette, border_type),
         ActiveModal::Diff => render_diff_modal(frame, area, state, palette, border_type),
         ActiveModal::Agents => render_agents_modal(frame, area, state, palette, border_type),
@@ -1762,6 +1803,67 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
     );
 }
 
+fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
+    let popup = centered_rect(82, 74, area);
+    frame.render_widget(Clear, popup);
+    let themes = state.filtered_themes();
+    let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
+    let total = themes.len();
+    let sel = state.modal_selected.min(total.saturating_sub(1));
+    let (start, end) = list_window(total, sel, visible_rows);
+    let mut items = vec![ListItem::new(Span::styled(
+        format!(" Filter themes ({}): {}_", total, state.modal_query),
+        Style::default().fg(p.accent_alt),
+    ))];
+    let narrow = popup.width < 56;
+    for (offset, kind) in themes[start..end].iter().enumerate() {
+        let is_selected = start + offset == sel;
+        let is_saved = state.theme_before_preview.unwrap_or(state.theme) == *kind;
+        let star = if is_saved {
+            if state.ascii_mode { "*" } else { "★" }
+        } else {
+            " "
+        };
+        let pal = kind.resolved_palette(false, state.term_caps.truecolor);
+        let swatch_ch = if state.ascii_mode { "#" } else { "■" };
+        let mode_tag = if kind.is_light() { "light" } else { "dark " };
+        let row_style = if is_selected {
+            Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.fg)
+        };
+        let mut spans = vec![
+            Span::styled(format!(" {star} "), row_style),
+            Span::styled(swatch_ch, Style::default().fg(pal.bg).bg(pal.panel_bg)),
+            Span::styled(swatch_ch, Style::default().fg(pal.accent)),
+            Span::styled(swatch_ch, Style::default().fg(pal.accent_alt)),
+            Span::styled(swatch_ch, Style::default().fg(pal.thinking)),
+            Span::styled(format!(" {:<16}", kind.as_str()), row_style),
+        ];
+        if !narrow {
+            spans.push(Span::styled(
+                format!(" [{mode_tag}]  {}", kind.description()),
+                if is_selected {
+                    row_style
+                } else {
+                    Style::default().fg(p.muted)
+                },
+            ));
+        }
+        items.push(ListItem::new(Line::from(spans)));
+    }
+    let title = title_with_pos(
+        "Theme Picker (live preview · Enter save · Esc revert)",
+        total,
+        sel,
+        visible_rows,
+    );
+    frame.render_widget(
+        List::new(items).block(popup_block(title, p, bt)),
+        popup,
+    );
+}
+
 fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(64, 34, area);
     frame.render_widget(Clear, popup);
@@ -1786,34 +1888,141 @@ fn render_login_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
 }
 
 fn render_diff_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
-    let popup = centered_rect(88, 80, area);
+    let popup = centered_rect(90, 82, area);
     frame.render_widget(Clear, popup);
-    let lines: Vec<Line<'_>> = if state.git_diff_text.trim().is_empty() {
+    let conflict_badge = if state.diff_conflicts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {} conflict(s)!", state.diff_conflicts.len())
+    };
+    let title = if popup.width < 54 {
+        format!(" Diff{conflict_badge} · [r]ev [m]erge Esc ")
+    } else {
+        format!(" Git Diff{conflict_badge} (↑/↓ file · PgUp/PgDn scroll · [r] revert · [m] conflicts · Esc) ")
+    };
+
+    if state.diff_files.is_empty() && state.diff_conflicts.is_empty() {
+        let lines: Vec<Line<'_>> = if state.git_diff_text.trim().is_empty() {
+            vec![Line::from(Span::styled(
+                format!("  {}", tr(state.language, "empty_diff")),
+                Style::default().fg(p.muted),
+            ))]
+        } else {
+            state.git_diff_text.lines().map(|l| style_diff_line(l, p)).collect()
+        };
+        frame.render_widget(
+            Paragraph::new(lines)
+                .scroll((state.diff_scroll, 0))
+                .block(popup_block(title, p, bt)),
+            popup,
+        );
+        return;
+    }
+
+    let block = popup_block(title, p, bt);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let (list_area, body_area) = if inner.width >= 68 {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
+            .split(inner);
+        (cols[0], cols[1])
+    } else {
+        let file_rows = (state.diff_files.len().max(1) as u16 + 2).min(inner.height / 2).max(3);
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(file_rows), Constraint::Min(3)])
+            .split(inner);
+        (rows[0], rows[1])
+    };
+
+    let sel = state.diff_selected_file.min(state.diff_files.len().saturating_sub(1));
+    let mut file_items: Vec<ListItem<'_>> = Vec::new();
+    for (idx, (path, _)) in state.diff_files.iter().enumerate() {
+        let has_conflict = state.diff_conflicts.iter().any(|c| c == path);
+        let prefix = if has_conflict { "! " } else { "M " };
+        let style = if idx == sel {
+            Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+        } else if has_conflict {
+            Style::default().fg(p.tool_err)
+        } else {
+            Style::default().fg(p.fg)
+        };
+        file_items.push(ListItem::new(Span::styled(format!(" {prefix}{path}"), style)));
+    }
+    for c in &state.diff_conflicts {
+        if !state.diff_files.iter().any(|(p, _)| p == c) {
+            file_items.push(ListItem::new(Span::styled(
+                format!(" ! {c}"),
+                Style::default().fg(p.tool_err),
+            )));
+        }
+    }
+    frame.render_widget(
+        List::new(file_items).block(
+            Block::default()
+                .borders(Borders::RIGHT)
+                .border_style(Style::default().fg(p.border)),
+        ),
+        list_area,
+    );
+
+    let body_text = state
+        .diff_files
+        .get(sel)
+        .map(|(_, chunk)| chunk.as_str())
+        .unwrap_or(&state.git_diff_text);
+    let body_lines: Vec<Line<'_>> = if body_text.trim().is_empty() {
         vec![Line::from(Span::styled(
-            format!("  {}", tr(state.language, "empty_diff")),
-            Style::default().fg(p.muted),
+            "  (conflict markers present — press [m] to ask Jin to resolve)",
+            Style::default().fg(p.accent_alt),
         ))]
     } else {
-        state
-            .git_diff_text
-            .lines()
-            .map(|l| style_diff_line(l, p))
-            .collect()
+        body_text.lines().map(|l| style_diff_line(l, p)).collect()
     };
     frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((state.diff_scroll, 0))
-            .block(popup_block(" Git Diff (↑/↓/PgUp/PgDn · Esc) ".into(), p, bt)),
-        popup,
+        Paragraph::new(body_lines).scroll((state.diff_scroll, 0)),
+        body_area,
     );
 }
 
 fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
-    let popup = centered_rect(76, 60, area);
+    let popup = centered_rect(80, 68, area);
     frame.render_widget(Clear, popup);
-    let visible_rows = popup.height.saturating_sub(2).max(1) as usize;
     let total = state.subagent_records.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
+    let title = if state.agent_steer_input.is_some() {
+        " Subagents · Type steer instruction (Enter send · Esc cancel) ".to_string()
+    } else {
+        title_with_pos(
+            "Subagents (k stop · s steer · Enter detail · Esc)",
+            total,
+            sel,
+            popup.height.saturating_sub(2).max(1) as usize,
+        )
+    };
+    let block = popup_block(title, p, bt);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let steer_h = if state.agent_steer_input.is_some() { 3 } else { 0 };
+    let detail_h = if state.agent_detail_open && total > 0 && inner.height > 10 {
+        inner.height / 2
+    } else {
+        0
+    };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(detail_h),
+            Constraint::Length(steer_h),
+        ])
+        .split(inner);
+
+    let visible_rows = chunks[0].height.max(1) as usize;
     let items: Vec<ListItem<'_>> = if total == 0 {
         vec![ListItem::new(Span::styled(
             format!("  {}", tr(state.language, "none_active")),
@@ -1830,18 +2039,53 @@ fn render_agents_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Them
                 } else {
                     Style::default().fg(p.fg)
                 };
+                let preview: String = s.detail.lines().next().unwrap_or("").chars().take(60).collect();
                 ListItem::new(Span::styled(
-                    format!("  [{}] {} — {}", s.status, s.name, s.detail),
+                    format!("  [{}] {} — {}", s.status, s.name, preview),
                     style,
                 ))
             })
             .collect()
     };
-    let title = title_with_pos("Subagents (k stop · s steer · Esc close)", total, sel, visible_rows);
-    frame.render_widget(
-        List::new(items).block(popup_block(title, p, bt)),
-        popup,
-    );
+    frame.render_widget(List::new(items), chunks[0]);
+
+    if detail_h > 0 {
+        if let Some(rec) = state.subagent_records.get(sel) {
+            let detail_text = if rec.detail.trim().is_empty() {
+                "(no output yet)".to_string()
+            } else {
+                rec.detail.clone()
+            };
+            frame.render_widget(
+                Paragraph::new(detail_text)
+                    .style(Style::default().fg(p.fg))
+                    .wrap(Wrap { trim: false })
+                    .block(
+                        Block::default()
+                            .title(Span::styled(
+                                format!(" {} output ", rec.name),
+                                Style::default().fg(p.accent_alt),
+                            ))
+                            .borders(Borders::TOP)
+                            .border_style(Style::default().fg(p.border)),
+                    ),
+                chunks[1],
+            );
+        }
+    }
+
+    if let Some(ref buf) = state.agent_steer_input {
+        frame.render_widget(
+            Paragraph::new(format!("  Steer > {buf}_"))
+                .style(Style::default().fg(p.accent))
+                .block(
+                    Block::default()
+                        .borders(Borders::TOP)
+                        .border_style(Style::default().fg(p.border)),
+                ),
+            chunks[2],
+        );
+    }
 }
 
 fn render_tools_ext_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
@@ -2158,7 +2402,7 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
         }
         lines.push(Line::from(""));
     }
-    let actions = ["Allow once", "Allow session", "Deny", if req.show_detail { "Hide detail" } else { "View detail" }];
+    let actions = ["Allow once", "Allow session", "Always rule", "Deny", if req.show_detail { "Hide detail" } else { "View detail" }];
     let mut row = vec![Span::styled("  ", Style::default())];
     for (i, a) in actions.iter().enumerate() {
         let style = if i == req.selected {
@@ -2172,7 +2416,7 @@ fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
     lines.push(Line::from(row));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  ←/→ select · Enter confirm · y allow · s session · n/Esc deny · d detail",
+        "  ←/→ select · Enter confirm · y allow · s session · a rule · n/Esc deny · d detail",
         Style::default().fg(p.muted),
     )));
     frame.render_widget(
@@ -2273,20 +2517,32 @@ fn short_model(model: &str, max: usize) -> String {
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let px = if r.width < 52 {
+        percent_x.max(96)
+    } else if r.width < 72 {
+        percent_x.max(88)
+    } else {
+        percent_x
+    };
+    let py = if r.height < 22 {
+        percent_y.max(86)
+    } else {
+        percent_y
+    };
     let v = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage((100 - py) / 2),
+            Constraint::Percentage(py),
+            Constraint::Percentage((100 - py) / 2),
         ])
         .split(r);
     Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage((100 - px) / 2),
+            Constraint::Percentage(px),
+            Constraint::Percentage((100 - px) / 2),
         ])
         .split(v[1])[1]
 }

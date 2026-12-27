@@ -3,11 +3,62 @@
 //! transcript search with match highlights, and jump-to-latest support.
 
 use crate::error::CoreError;
+use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+/// Multimodal image attachment stored alongside a user [`Message`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageAttachment {
+    /// Original file path label.
+    pub path: String,
+    /// IANA MIME type (e.g. `image/png`, `image/jpeg`).
+    pub mime: String,
+    /// Base64-encoded binary image payload.
+    pub base64: String,
+    /// Original file byte size.
+    pub bytes: usize,
+}
+
+impl ImageAttachment {
+    /// Maximum allowed raw image payload (10 MiB).
+    pub const MAX_BYTES: usize = 10 * 1024 * 1024;
+
+    /// Loads an image file from disk and encodes it as base64.
+    pub fn from_path(path: &Path) -> Result<Self, CoreError> {
+        let meta = std::fs::metadata(path)?;
+        if meta.len() as usize > Self::MAX_BYTES {
+            return Err(CoreError::Session(format!(
+                "image {} exceeds 10 MiB limit ({} bytes)",
+                path.display(),
+                meta.len()
+            )));
+        }
+        let raw = std::fs::read(path)?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            _ => "image/png",
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&raw);
+        Ok(Self {
+            path: path.display().to_string(),
+            mime: mime.to_string(),
+            base64: encoded,
+            bytes: raw.len(),
+        })
+    }
+}
 
 /// Role of a message inside a session transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +115,9 @@ pub struct Message {
     /// Whether pinned/bookmarked by the user.
     #[serde(default)]
     pub pinned: bool,
+    /// Optional multimodal image attachments (user turns).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ImageAttachment>,
     /// UTC timestamp.
     pub timestamp: DateTime<Utc>,
 }
@@ -129,22 +183,26 @@ impl Session {
     }
     /// Appends a user message.
     pub fn add_user_message(&mut self, content: &str) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::User, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, timestamp: Utc::now() });
+        self.add_user_message_with_attachments(content, Vec::new());
+    }
+    /// Appends a user message carrying optional multimodal image attachments.
+    pub fn add_user_message_with_attachments(&mut self, content: &str, attachments: Vec<ImageAttachment>) {
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::User, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, attachments, timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Appends an assistant message.
     pub fn add_assistant_message(&mut self, content: &str, thinking: Option<String>, tool_calls: Vec<ToolCallRecord>) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Assistant, content: content.to_string(), thinking: thinking.filter(|s| !s.is_empty()), tool_calls, tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Assistant, content: content.to_string(), thinking: thinking.filter(|s| !s.is_empty()), tool_calls, tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, attachments: Vec::new(), timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Appends a tool result message.
     pub fn add_tool_result(&mut self, tool_call_id: &str, tool_name: &str, result: &str, success: bool) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Tool, content: result.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: Some(tool_name.to_string()), tool_call_id: Some(tool_call_id.to_string()), tool_success: Some(success), compacted: false, pinned: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::Tool, content: result.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: Some(tool_name.to_string()), tool_call_id: Some(tool_call_id.to_string()), tool_success: Some(success), compacted: false, pinned: false, attachments: Vec::new(), timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Appends a system notice message.
     pub fn add_system_message(&mut self, content: &str) {
-        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::System, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, timestamp: Utc::now() });
+        self.messages.push(Message { id: Uuid::new_v4().to_string(), role: Role::System, content: content.to_string(), thinking: None, tool_calls: Vec::new(), tool_name: None, tool_call_id: None, tool_success: None, compacted: false, pinned: false, attachments: Vec::new(), timestamp: Utc::now() });
         self.updated_at = Utc::now();
     }
     /// Toggles the pinned bookmark state on the message at `index`, returning the new flag.
@@ -193,6 +251,15 @@ impl Session {
                 out.push_str(&format!("```text\n{}\n```\n\n", msg.content));
             } else {
                 out.push_str(&format!("{}\n\n", msg.content));
+            }
+            for att in &msg.attachments {
+                out.push_str(&format!(
+                    "- *[image: `{}` ({}, {} bytes)]*\n",
+                    att.path, att.mime, att.bytes
+                ));
+            }
+            if !msg.attachments.is_empty() {
+                out.push('\n');
             }
         }
         out
@@ -243,9 +310,9 @@ impl Session {
         self.updated_at = Utc::now();
         true
     }
-    /// Estimates token count (~4 chars/token).
+    /// Estimates token count (~4 chars/token + ~256 tokens per attached image).
     pub fn token_count(&self) -> usize {
-        self.messages.iter().map(|m| m.content.len() / 4 + m.thinking.as_ref().map_or(0, |s| s.len() / 4) + m.tool_calls.iter().map(|c| (c.name.len() + c.arguments.len()) / 4).sum::<usize>() + 4).sum()
+        self.messages.iter().map(|m| m.content.len() / 4 + m.thinking.as_ref().map_or(0, |s| s.len() / 4) + m.tool_calls.iter().map(|c| (c.name.len() + c.arguments.len()) / 4).sum::<usize>() + m.attachments.len() * 256 + 4).sum()
     }
     /// Searches transcript case-insensitively.
     pub fn search(&self, query: &str) -> Vec<SearchHit> {

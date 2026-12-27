@@ -90,7 +90,7 @@ mod tests {
         let shared_mgr = Arc::new(RwLock::new(mgr2));
         let registry = ToolRegistry::empty();
         assert_eq!(register_trusted_extensions(Arc::clone(&shared_mgr), &registry).expect("register"), vec!["ext_echo"]);
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
         let res = registry.execute("ext_echo", r#"{"msg":"hi"}"#, &ctx).await.expect("execute trusted");
         assert!(res.output.contains("hi"));
         shared_mgr.write().expect("lock").kill("echo-ext", "revoked").expect("kill");
@@ -118,7 +118,7 @@ mod tests {
         let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
         let tools = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
         let runner = CodemodeRunner::new(tools).expect("runner");
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
         let report = runner.execute("const res = await Promise.all([tools.current_time({}), tools.ls({})]); return res;", &ctx).await.expect("execute");
         assert!(report.parallel);
         assert_eq!(report.results.len(), 2);
@@ -132,7 +132,7 @@ mod tests {
         let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
         let tools = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
         let runner = CodemodeRunner::new(tools).expect("runner");
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
         let script = r#"
             const nums = [1, 2, 3, 4];
             const doubled = nums.filter(x => x > 1).map(x => x * 2);
@@ -153,7 +153,7 @@ mod tests {
         let memory = Arc::new(MemoryBank::new(tmp.path().join("mem"), None));
         let tools = Arc::new(ToolRegistry::with_builtins(memory, tmp.path().join("skills"), None));
         let runner = CodemodeRunner::new(tools).expect("runner").with_step_limit(50);
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
         let err = runner.execute("let x = 0; for (let i = 0; i < 1000; i++) { x += 1; } return x;", &ctx).await.expect_err("must hit quota");
         assert!(err.to_string().contains("step quota"));
     }
@@ -268,7 +268,7 @@ mod tests {
         assert!(tools.contains(&"bansos_warp".to_string()));
         assert!(tools.contains(&"bansos_proxy".to_string()));
 
-        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None };
+        let ctx = ToolContext { workdir: tmp.path().to_path_buf(), session_id: None, ask_handler: None, progress_tx: None };
         let res = registry.execute("bansos_models", "{}", &ctx).await.expect("bansos_models");
         assert!(res.output.contains("kilo-auto/free"));
 

@@ -40,11 +40,11 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/cost", "Alias for /stats"),
     ("/logs", "Inspect recent diagnostic logs: /logs [n]"),
     ("/queue", "View or clear queued prompts: /queue [clear]"),
-    ("/theme", "Switch theme: /theme <name>"),
+    ("/theme", "Open live theme picker or /theme <name>"),
     ("/model", "Open searchable model picker"),
     ("/provider", "Open searchable provider picker"),
     ("/login", "Configure provider API key inside TUI"),
-    ("/compact", "Run context-projection compaction"),
+    ("/compact", "Run context compaction (/compact [smart])"),
     ("/search", "Search transcript: /search <query>"),
     ("/latest", "Jump to latest message"),
     ("/focus", "Toggle distraction-free focus mode"),
@@ -53,12 +53,13 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/thinking", "Cycle thinking effort (off|low|medium|high)"),
     ("/lang", "Switch UI language (en|es)"),
     ("/copy", "Copy code block or last reply"),
+    ("/edit-prompt", "Open prompt in $VISUAL/$EDITOR (Ctrl+G)"),
     ("/retry", "Regenerate the last assistant turn"),
     ("/undo", "Remove the last user/assistant turn"),
-    ("/export", "Export session: /export [md|json]"),
-    ("/diff", "View uncommitted Git diff"),
+    ("/export", "Export session: /export [md|json|path]"),
+    ("/diff", "Inspect uncommitted Git diff & conflicts"),
     ("/templates", "Open reusable prompt templates"),
-    ("/agents", "Inspect active background subagents"),
+    ("/agents", "Inspect/steer background subagents"),
     ("/ext", "Manage extensions trust lifecycle"),
     ("/mcp", "View configured MCP servers"),
     ("/attach", "Attach a file or image: /attach <path>"),
@@ -96,6 +97,8 @@ pub enum ActiveModal {
     ProviderPicker,
     /// Searchable model picker (`/model`).
     ModelPicker,
+    /// Searchable live-preview theme picker (`/theme`).
+    ThemePicker,
     /// Masked API key entry (`/login`).
     Login,
     /// Unified Git diff viewer (`/diff`).
@@ -390,6 +393,8 @@ pub struct AppState {
     pub streaming_thinking: String,
     /// Currently running tool call (if any).
     pub running_tool: Option<ActiveToolCard>,
+    /// Last 4 streamed lines from the currently running tool (e.g. `bash`).
+    pub live_tool_tail: VecDeque<String>,
     /// Tool argument summary per call_id for rich tool cards.
     pub tool_summaries: HashMap<String, (String, Option<u128>)>,
     /// True while an agent prompt turn is executing.
@@ -438,6 +443,8 @@ pub struct AppState {
     pub tools_ext_tab: usize,
     /// Scroll offset inside `/diff` modal.
     pub diff_scroll: u16,
+    /// Previous theme stashed while live-previewing inside `ThemePicker`.
+    pub theme_before_preview: Option<ThemeKind>,
     /// Masked API key entry buffer for `/login`.
     pub login_buffer: String,
     /// Provider targeted by `/login`.
@@ -464,6 +471,18 @@ pub struct AppState {
     pub git_dirty_count: usize,
     /// Cached Git diff output for `/diff`.
     pub git_diff_text: String,
+    /// Parsed per-file diffs `(path, diff)` for interactive `/diff`.
+    pub diff_files: Vec<(String, String)>,
+    /// Selected file index inside `/diff`.
+    pub diff_selected_file: usize,
+    /// Files containing unresolved merge conflict markers (`<<<<<<<`).
+    pub diff_conflicts: Vec<String>,
+    /// Optional inline steer instruction buffer inside `/agents`.
+    pub agent_steer_input: Option<String>,
+    /// Whether full selected subagent output pane is expanded in `/agents`.
+    pub agent_detail_open: bool,
+    /// Deferred flag requesting runner to suspend TUI and open `$EDITOR` for prompt.
+    pub pending_external_editor: bool,
     /// Interactive `ask` dialog state.
     pub ask_state: Option<AskPromptState>,
     /// Interactive `submit_plan` approval dialog state.
@@ -573,6 +592,7 @@ impl AppState {
             streaming_text: String::new(),
             streaming_thinking: String::new(),
             running_tool: None,
+            live_tool_tail: VecDeque::new(),
             tool_summaries: HashMap::new(),
             is_busy: false,
             turn_started_at: None,
@@ -597,6 +617,7 @@ impl AppState {
             modal_selected: 0,
             tools_ext_tab: 0,
             diff_scroll: 0,
+            theme_before_preview: None,
             login_buffer: String::new(),
             login_provider: String::new(),
             available_providers: Vec::new(),
@@ -610,6 +631,12 @@ impl AppState {
             git_branch: None,
             git_dirty_count: 0,
             git_diff_text: String::new(),
+            diff_files: Vec::new(),
+            diff_selected_file: 0,
+            diff_conflicts: Vec::new(),
+            agent_steer_input: None,
+            agent_detail_open: false,
+            pending_external_editor: false,
             ask_state: None,
             pending_plan: None,
             confirm_state: None,
@@ -989,6 +1016,35 @@ impl AppState {
         self.filtered_models_with_query(&self.modal_query)
     }
 
+    /// Returns themes matching `modal_query`.
+    pub fn filtered_themes(&self) -> Vec<ThemeKind> {
+        let q = self.modal_query.trim().to_ascii_lowercase();
+        ThemeKind::ALL
+            .iter()
+            .copied()
+            .filter(|t| {
+                q.is_empty()
+                    || t.as_str().contains(&q)
+                    || fuzzy_match(t.as_str(), &q)
+                    || fuzzy_match(t.description(), &q)
+                    || (q == "light" && t.is_light())
+                    || (q == "dark" && !t.is_light())
+            })
+            .collect()
+    }
+
+    /// Opens the live-preview theme picker, pre-selecting the current active theme.
+    pub fn open_theme_picker(&mut self) {
+        self.theme_before_preview = Some(self.theme);
+        self.modal_query.clear();
+        self.modal_selected = ThemeKind::ALL
+            .iter()
+            .position(|&t| t == self.theme)
+            .unwrap_or(0);
+        self.modal = ActiveModal::ThemePicker;
+        self.dirty = true;
+    }
+
     fn filtered_models_with_query(&self, query: &str) -> Vec<(String, String, String)> {
         let q = query.trim().to_ascii_lowercase();
         let mut combined = self.available_providers.clone();
@@ -1263,6 +1319,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             state.streaming_text.clear();
             state.streaming_thinking.clear();
             state.running_tool = None;
+            state.live_tool_tail.clear();
             state.is_busy = false;
             state.live_phase.clear();
             state.active_iteration = 0;
@@ -1374,6 +1431,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                         state.modal = ActiveModal::PlanApproval;
                     }
                 }
+                state.live_tool_tail.clear();
                 state.running_tool = Some(ActiveToolCard {
                     call_id,
                     tool,
@@ -1381,6 +1439,16 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                     started_at: Instant::now(),
                 });
                 state.dirty = true;
+            }
+            AgentEvent::ToolProgress { line, .. } => {
+                let clean = line.trim_end();
+                if !clean.is_empty() {
+                    while state.live_tool_tail.len() >= 4 {
+                        state.live_tool_tail.pop_front();
+                    }
+                    state.live_tool_tail.push_back(clean.to_string());
+                    state.dirty = true;
+                }
             }
             AgentEvent::ToolExecutionFinished {
                 call_id,
@@ -1405,6 +1473,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                     state.tool_calls_err = state.tool_calls_err.saturating_add(1);
                 }
                 state.running_tool = None;
+                state.live_tool_tail.clear();
                 state.session.add_tool_result(&call_id, &tool, &result, success);
                 if !success {
                     state.push_toast(format!("Tool '{tool}' failed"), true);
@@ -1489,6 +1558,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 state.streaming_text.clear();
                 state.streaming_thinking.clear();
                 state.running_tool = None;
+                state.live_tool_tail.clear();
                 state.is_busy = false;
                 state.live_phase.clear();
                 if state.turn_edited_files > 0 {
@@ -1508,6 +1578,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 flush_streaming_buffers(state, Some("_(incomplete: stream interrupted)_"));
                 state.is_busy = false;
                 state.running_tool = None;
+                state.live_tool_tail.clear();
                 state.live_phase.clear();
                 state.turn_started_at = None;
                 state.turn_edited_files = 0;

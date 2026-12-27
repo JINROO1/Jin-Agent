@@ -29,6 +29,20 @@ pub struct ToolContext {
     pub session_id: Option<Uuid>,
     /// Optional interactive user-prompt callback for `ask`.
     pub ask_handler: Option<Arc<dyn AskHandler>>,
+    /// Optional live line-progress channel (used by streaming tools such as `bash`).
+    pub progress_tx: Option<tokio::sync::mpsc::Sender<String>>,
+}
+
+impl ToolContext {
+    /// Creates a minimal execution context for `workdir`.
+    pub fn for_workdir(workdir: PathBuf) -> Self {
+        Self {
+            workdir,
+            session_id: None,
+            ask_handler: None,
+            progress_tx: None,
+        }
+    }
 }
 
 /// Callback invoked by the `ask` tool.
@@ -294,30 +308,305 @@ impl Tool for EditTool {
     }
 }
 
+struct BgJob {
+    id: String,
+    command: String,
+    started_at: std::time::Instant,
+    output: Arc<Mutex<std::collections::VecDeque<String>>>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+static BG_JOBS: std::sync::OnceLock<Mutex<HashMap<String, BgJob>>> = std::sync::OnceLock::new();
+static BG_JOB_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+fn bg_jobs() -> &'static Mutex<HashMap<String, BgJob>> {
+    BG_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn push_bg_line(buf: &Arc<Mutex<std::collections::VecDeque<String>>>, line: String) {
+    if let Ok(mut guard) = buf.lock() {
+        while guard.len() >= 400 {
+            guard.pop_front();
+        }
+        guard.push_back(line);
+    }
+}
+
+fn shell_command(cmd: &str, workdir: &Path) -> tokio::process::Command {
+    let mut proc_cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    proc_cmd
+        .current_dir(workdir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    proc_cmd
+}
+
 struct BashTool;
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str { "bash" }
-    fn description(&self) -> &str { "Execute a shell command in the working directory with timeout." }
+    fn description(&self) -> &str {
+        "Execute a shell command in the working directory (supports live streaming, timeout, and background jobs via background=true or bg_action='list'|'tail'|'kill')."
+    }
     fn is_essential(&self) -> bool { true }
-    fn schema(&self) -> Value { json!({ "type": "object", "properties": { "command": { "type": "string" }, "timeout_secs": { "type": "integer", "default": 60 } }, "required": ["command"] }) }
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "timeout_secs": { "type": "integer", "default": 60 },
+                "background": { "type": "boolean", "default": false, "description": "Spawn command in background and immediately return a job_id." },
+                "bg_action": { "type": "string", "enum": ["list", "tail", "kill"], "description": "Manage background jobs started with background=true." },
+                "job_id": { "type": "string", "description": "Background job ID for bg_action 'tail' or 'kill'." }
+            }
+        })
+    }
     async fn execute(&self, args_json: &str, ctx: &ToolContext) -> Result<ToolResult, CoreError> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
         let v = parse_args(self.name(), args_json)?;
-        let cmd = v.get("command").and_then(|c| c.as_str()).ok_or_else(|| CoreError::Tool { tool: "bash".into(), message: "missing 'command'".into() })?;
+        if let Some(action) = v.get("bg_action").and_then(|a| a.as_str()) {
+            match action {
+                "list" => {
+                    let guard = bg_jobs().lock().map_err(|_| CoreError::Tool {
+                        tool: "bash".into(),
+                        message: "bg job lock poisoned".into(),
+                    })?;
+                    if guard.is_empty() {
+                        return Ok(ToolResult::text("No background jobs."));
+                    }
+                    let mut lines: Vec<String> = guard
+                        .values()
+                        .map(|j| {
+                            let status = match j.exit_code.lock().ok().and_then(|e| *e) {
+                                Some(code) => format!("exit={code}"),
+                                None => "running".to_string(),
+                            };
+                            format!(
+                                "{} [{}] ({:.1}s): {}",
+                                j.id,
+                                status,
+                                j.started_at.elapsed().as_secs_f64(),
+                                j.command
+                            )
+                        })
+                        .collect();
+                    lines.sort();
+                    return Ok(ToolResult::text(lines.join("\n")));
+                }
+                "tail" => {
+                    let id = v.get("job_id").and_then(|s| s.as_str()).ok_or_else(|| CoreError::Tool {
+                        tool: "bash".into(),
+                        message: "missing 'job_id' for bg_action='tail'".into(),
+                    })?;
+                    let (cmd, status, tail) = {
+                        let guard = bg_jobs().lock().map_err(|_| CoreError::Tool {
+                            tool: "bash".into(),
+                            message: "bg job lock poisoned".into(),
+                        })?;
+                        let job = guard.get(id).ok_or_else(|| CoreError::Tool {
+                            tool: "bash".into(),
+                            message: format!("unknown background job '{id}'"),
+                        })?;
+                        let status = match job.exit_code.lock().ok().and_then(|e| *e) {
+                            Some(code) => format!("exit={code}"),
+                            None => "running".to_string(),
+                        };
+                        let lines = job
+                            .output
+                            .lock()
+                            .map(|dq| dq.iter().rev().take(40).cloned().collect::<Vec<_>>())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (job.command.clone(), status, lines)
+                    };
+                    return Ok(ToolResult::text(format!(
+                        "{id} [{status}] `{cmd}`\n{tail}"
+                    )));
+                }
+                "kill" => {
+                    let id = v.get("job_id").and_then(|s| s.as_str()).ok_or_else(|| CoreError::Tool {
+                        tool: "bash".into(),
+                        message: "missing 'job_id' for bg_action='kill'".into(),
+                    })?;
+                    let kill_tx = {
+                        let mut guard = bg_jobs().lock().map_err(|_| CoreError::Tool {
+                            tool: "bash".into(),
+                            message: "bg job lock poisoned".into(),
+                        })?;
+                        let job = guard.get_mut(id).ok_or_else(|| CoreError::Tool {
+                            tool: "bash".into(),
+                            message: format!("unknown background job '{id}'"),
+                        })?;
+                        job.kill_tx.take()
+                    };
+                    if let Some(tx) = kill_tx {
+                        let _ = tx.send(());
+                        return Ok(ToolResult::text(format!("Kill signal sent to {id}.")));
+                    }
+                    return Ok(ToolResult::text(format!("Job {id} already finished or killed.")));
+                }
+                other => {
+                    return Err(CoreError::Tool {
+                        tool: "bash".into(),
+                        message: format!("unknown bg_action '{other}' (expected list|tail|kill)"),
+                    });
+                }
+            }
+        }
+
+        let cmd = v
+            .get("command")
+            .and_then(|c| c.as_str())
+            .ok_or_else(|| CoreError::Tool {
+                tool: "bash".into(),
+                message: "missing 'command'".into(),
+            })?;
+        let background = v.get("background").and_then(|b| b.as_bool()).unwrap_or(false);
         let timeout_secs = v.get("timeout_secs").and_then(|t| t.as_u64()).unwrap_or(60).min(300);
-        let mut proc_cmd = if cfg!(windows) {
-            let mut c = tokio::process::Command::new("cmd");
-            c.args(["/C", cmd]);
-            c
-        } else {
-            let mut c = tokio::process::Command::new("sh");
-            c.args(["-c", cmd]);
-            c
+
+        if background {
+            let seq = BG_JOB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let job_id = format!("bg-{seq}");
+            let mut child = shell_command(cmd, &ctx.workdir).spawn()?;
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let out_buf = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+            let exit_slot = Arc::new(Mutex::new(None));
+            let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+
+            {
+                let mut guard = bg_jobs().lock().map_err(|_| CoreError::Tool {
+                    tool: "bash".into(),
+                    message: "bg job lock poisoned".into(),
+                })?;
+                guard.insert(
+                    job_id.clone(),
+                    BgJob {
+                        id: job_id.clone(),
+                        command: cmd.to_string(),
+                        started_at: std::time::Instant::now(),
+                        output: Arc::clone(&out_buf),
+                        exit_code: Arc::clone(&exit_slot),
+                        kill_tx: Some(kill_tx),
+                    },
+                );
+            }
+
+            let out_for_stdout = Arc::clone(&out_buf);
+            let out_for_stderr = Arc::clone(&out_buf);
+            tokio::spawn(async move {
+                let h_out = tokio::spawn(async move {
+                    if let Some(s) = stdout {
+                        let mut lines = BufReader::new(s).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            push_bg_line(&out_for_stdout, line);
+                        }
+                    }
+                });
+                let h_err = tokio::spawn(async move {
+                    if let Some(s) = stderr {
+                        let mut lines = BufReader::new(s).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            push_bg_line(&out_for_stderr, format!("[stderr] {line}"));
+                        }
+                    }
+                });
+                let code = tokio::select! {
+                    status = child.wait() => status.ok().and_then(|s| s.code()).unwrap_or(-1),
+                    _ = &mut kill_rx => {
+                        let _ = child.kill().await;
+                        -9
+                    }
+                };
+                let _ = h_out.await;
+                let _ = h_err.await;
+                if let Ok(mut g) = exit_slot.lock() {
+                    *g = Some(code);
+                }
+            });
+
+            return Ok(ToolResult {
+                output: format!("Started background job {job_id}: {cmd}"),
+                metadata: Some(json!({ "job_id": job_id, "background": true })),
+            });
+        }
+
+        let mut child = shell_command(cmd, &ctx.workdir).spawn()?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let ptx_out = ctx.progress_tx.clone();
+        let ptx_err = ctx.progress_tx.clone();
+
+        let out_task = tokio::spawn(async move {
+            let mut acc = String::new();
+            if let Some(s) = stdout {
+                let mut lines = BufReader::new(s).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(ref tx) = ptx_out {
+                        let _ = tx.try_send(line.clone());
+                    }
+                    if acc.len() < 262_144 {
+                        if !acc.is_empty() {
+                            acc.push('\n');
+                        }
+                        acc.push_str(&line);
+                    }
+                }
+            }
+            acc
+        });
+
+        let err_task = tokio::spawn(async move {
+            let mut acc = String::new();
+            if let Some(s) = stderr {
+                let mut lines = BufReader::new(s).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(ref tx) = ptx_err {
+                        let _ = tx.try_send(format!("[err] {line}"));
+                    }
+                    if acc.len() < 262_144 {
+                        if !acc.is_empty() {
+                            acc.push('\n');
+                        }
+                        acc.push_str(&line);
+                    }
+                }
+            }
+            acc
+        });
+
+        let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+            Ok(res) => res?,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = out_task.await;
+                let _ = err_task.await;
+                return Err(CoreError::Tool {
+                    tool: "bash".into(),
+                    message: format!("timed out after {timeout_secs}s"),
+                });
+            }
         };
-        let fut = proc_cmd.current_dir(&ctx.workdir).output();
-        let output = tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await.map_err(|_| CoreError::Tool { tool: "bash".into(), message: format!("timed out after {timeout_secs}s") })??;
-        let code = output.status.code().unwrap_or(-1);
-        Ok(ToolResult { output: format!("exit={code}\n--- stdout ---\n{}\n--- stderr ---\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), metadata: Some(json!({ "exit_code": code })) })
+        let stdout_str = out_task.await.unwrap_or_default();
+        let stderr_str = err_task.await.unwrap_or_default();
+        let code = status.code().unwrap_or(-1);
+        Ok(ToolResult {
+            output: format!("exit={code}\n--- stdout ---\n{stdout_str}\n--- stderr ---\n{stderr_str}"),
+            metadata: Some(json!({ "exit_code": code })),
+        })
     }
 }
 

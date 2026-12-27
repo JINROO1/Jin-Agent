@@ -689,3 +689,187 @@ pub fn format_compact_tokens(tokens: usize) -> String {
         tokens.to_string()
     }
 }
+
+/// Optional per-project overrides loaded from `<workdir>/.jin/config.toml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectConfigOverride {
+    /// Override default provider.
+    #[serde(default)]
+    pub default_provider: Option<String>,
+    /// Override default model.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Override thinking level.
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Override sampling temperature.
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    /// Override compaction threshold.
+    #[serde(default)]
+    pub compaction_threshold: Option<usize>,
+    /// Override auto_verify post-edit check.
+    #[serde(default)]
+    pub auto_verify: Option<bool>,
+    /// Override fast model.
+    #[serde(default)]
+    pub fast_model: Option<String>,
+    /// Override strong model.
+    #[serde(default)]
+    pub strong_model: Option<String>,
+    /// Extra text appended to the system prompt for this project.
+    #[serde(default)]
+    pub system_prompt_append: Option<String>,
+    /// Project-level lifecycle hooks appended to global hooks.
+    #[serde(default)]
+    pub hooks: Vec<crate::resilience::HookConfig>,
+    /// Project-level extra allowed shell prefixes.
+    #[serde(default)]
+    pub permission_allow: Vec<String>,
+    /// Project-level extra denied shell patterns.
+    #[serde(default)]
+    pub permission_deny: Vec<String>,
+}
+
+impl JinConfig {
+    /// Loads global configuration from `global_path` and merges `<workdir>/.jin/config.toml` if present.
+    pub fn load_for_workdir(global_path: &Path, workdir: &Path) -> Result<Self, CoreError> {
+        let mut cfg = Self::load_from(global_path)?;
+        let project_cfg_path = workdir.join(".jin").join("config.toml");
+        if project_cfg_path.is_file() {
+            let raw = std::fs::read_to_string(&project_cfg_path)?;
+            let ov = toml::from_str::<ProjectConfigOverride>(&raw).map_err(|e| {
+                CoreError::Config(format!(
+                    "failed to parse project config {}: {e}",
+                    project_cfg_path.display()
+                ))
+            })?;
+            if let Some(p) = ov.default_provider {
+                cfg.default_provider = p;
+            }
+            if let Some(m) = ov.default_model {
+                cfg.default_model = m;
+            }
+            if let Some(t) = ov.thinking_level {
+                cfg.thinking_level = t;
+            }
+            if let Some(temp) = ov.temperature {
+                cfg.temperature = temp;
+            }
+            if let Some(ct) = ov.compaction_threshold {
+                cfg.compaction_threshold = ct;
+            }
+            if let Some(av) = ov.auto_verify {
+                cfg.auto_verify = av;
+            }
+            if let Some(fm) = ov.fast_model {
+                cfg.fast_model = Some(fm);
+            }
+            if let Some(sm) = ov.strong_model {
+                cfg.strong_model = Some(sm);
+            }
+            if let Some(extra) = ov.system_prompt_append {
+                if !extra.trim().is_empty() {
+                    cfg.system_prompt.push_str("\n\n");
+                    cfg.system_prompt.push_str(extra.trim());
+                }
+            }
+            cfg.hooks.extend(ov.hooks);
+            cfg.permission_allow.extend(ov.permission_allow);
+            cfg.permission_deny.extend(ov.permission_deny);
+        }
+        Ok(cfg)
+    }
+}
+
+/// Derives the canonical persistent rule key for a sensitive `(tool, args)` call.
+pub fn rule_pattern_for_sensitive(tool: &str, args: &str) -> String {
+    if tool == "bash" {
+        let cmd = serde_json::from_str::<serde_json::Value>(args)
+            .ok()
+            .and_then(|v| v.get("command").and_then(|c| c.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        let parts: Vec<&str> = cmd.split_whitespace().take(2).collect();
+        let prefix = if parts.is_empty() { "bash".to_string() } else { parts.join(" ") };
+        return format!("bash:{prefix}");
+    }
+    format!("tool:{tool}")
+}
+
+/// Loads merged [`jin_security::PermissionRules`] from `~/.jin/agent/rules.toml`, `<workdir>/.jin/rules.toml`, and [`JinConfig`].
+pub fn load_rules_for_workdir(cfg: &JinConfig, workdir: &Path) -> jin_security::PermissionRules {
+    let mut rules = jin_security::PermissionRules::default();
+    let mut merge_file = |path: &Path| {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(file_rules) = toml::from_str::<jin_security::PermissionRules>(&raw) {
+                for a in file_rules.allow_commands {
+                    if !rules.allow_commands.contains(&a) {
+                        rules.allow_commands.push(a);
+                    }
+                }
+                for d in file_rules.deny_commands {
+                    if !rules.deny_commands.contains(&d) {
+                        rules.deny_commands.push(d);
+                    }
+                }
+                for p in file_rules.deny_paths {
+                    if !rules.deny_paths.contains(&p) {
+                        rules.deny_paths.push(p);
+                    }
+                }
+                for t in file_rules.allow_tools {
+                    if !rules.allow_tools.contains(&t) {
+                        rules.allow_tools.push(t);
+                    }
+                }
+                if file_rules.workspace_root.is_some() {
+                    rules.workspace_root = file_rules.workspace_root;
+                }
+            }
+        }
+    };
+    merge_file(&JinConfig::default_home_dir().join("rules.toml"));
+    merge_file(&workdir.join(".jin").join("rules.toml"));
+    for a in &cfg.permission_allow {
+        if !rules.allow_commands.contains(a) {
+            rules.allow_commands.push(a.clone());
+        }
+    }
+    for d in &cfg.permission_deny {
+        if !rules.deny_commands.contains(d) {
+            rules.deny_commands.push(d.clone());
+        }
+    }
+    rules
+}
+
+/// Persists an allow rule for `(tool, args)` into `<workdir>/.jin/rules.toml` and returns the saved rule label.
+pub fn save_allow_rule_for_workdir(
+    workdir: &Path,
+    tool: &str,
+    args: &str,
+) -> Result<String, CoreError> {
+    let rules_path = workdir.join(".jin").join("rules.toml");
+    let mut rules = if rules_path.is_file() {
+        let raw = std::fs::read_to_string(&rules_path)?;
+        toml::from_str::<jin_security::PermissionRules>(&raw).unwrap_or_default()
+    } else {
+        jin_security::PermissionRules::default()
+    };
+    let label = rule_pattern_for_sensitive(tool, args);
+    if let Some(cmd_prefix) = label.strip_prefix("bash:") {
+        if !rules.allow_commands.iter().any(|c| c == cmd_prefix) {
+            rules.allow_commands.push(cmd_prefix.to_string());
+        }
+    } else if !rules.allow_tools.iter().any(|t| t == tool) {
+        rules.allow_tools.push(tool.to_string());
+    }
+    if let Some(parent) = rules_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = toml::to_string_pretty(&rules)
+        .map_err(|e| CoreError::Config(format!("failed to serialize rules.toml: {e}")))?;
+    crate::checkpoint::atomic_write_file(&rules_path, body.as_bytes())?;
+    Ok(label)
+}
+

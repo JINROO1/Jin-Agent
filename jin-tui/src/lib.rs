@@ -691,7 +691,107 @@ mod tests {
         let at: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(at.contains("Allow once"));
         assert!(at.contains("Allow session"));
+        assert!(at.contains("Always rule"));
         assert!(at.contains("Deny"));
         assert!(at.contains("delete_file"));
+    }
+
+    #[test]
+    fn theme_picker_22_themes_narrow_termux_fuzzy_files_diff_agents_and_streaming_tail() {
+        use crate::helpers::{find_workspace_conflicts, parse_diff_files, suggest_at_mentions};
+
+        // 1. All 22 themes + light/dark categorization + live preview open/filter.
+        assert_eq!(ThemeKind::ALL.len(), 22);
+        assert!(ThemeKind::SolarizedLight.is_light());
+        assert!(ThemeKind::RosePineDawn.is_light());
+        assert!(!ThemeKind::TokyoNight.is_light());
+
+        let mut state = sample_state();
+        state.open_theme_picker();
+        assert_eq!(state.modal, ActiveModal::ThemePicker);
+        assert_eq!(state.theme_before_preview, Some(ThemeKind::NeoTerminal));
+        assert_eq!(state.filtered_themes().len(), 22);
+        state.modal_query = "rose".into();
+        let rose = state.filtered_themes();
+        assert!(rose.contains(&ThemeKind::RosePine));
+        assert!(rose.contains(&ThemeKind::RosePineDawn));
+        state.modal_query.clear();
+
+        // Render ThemePicker in both 80x24 and ultra-narrow 36x18 Termux dimensions.
+        let mut wide = Terminal::new(TestBackend::new(80, 24)).expect("wide");
+        wide.draw(|f| draw(f, &state)).expect("draw theme picker wide");
+        let wt: String = wide.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(wt.contains("Theme Picker"));
+
+        let mut narrow = Terminal::new(TestBackend::new(36, 18)).expect("narrow");
+        narrow.draw(|f| draw(f, &state)).expect("draw theme picker narrow");
+
+        // 2. Fuzzy @file autocomplete + conflict scan + diff file splitting.
+        let tmp = std::env::temp_dir().join(format!("jin_tui_new_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("src")).expect("mkdir");
+        std::fs::write(tmp.join("src/runner_helper.rs"), "fn ok() {}\n").expect("write");
+        std::fs::write(
+            tmp.join("src/conflict.rs"),
+            "<<<<<<< HEAD\nlet x = 1;\n=======\nlet x = 2;\n>>>>>>> branch\n",
+        )
+        .expect("write conflict");
+
+        let sugg = suggest_at_mentions(&tmp, "runh");
+        assert!(sugg.iter().any(|(s, _)| s.contains("src/runner_helper.rs")));
+        let conflicts = find_workspace_conflicts(&tmp);
+        assert_eq!(conflicts, vec!["src/conflict.rs"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let multi_diff = "diff --git a/foo.rs b/foo.rs\n--- a/foo.rs\n+++ b/foo.rs\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/bar.rs b/bar.rs\n--- a/bar.rs\n+++ b/bar.rs\n@@ -1 +1 @@\n-c\n+d\n";
+        let files = parse_diff_files(multi_diff);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "foo.rs");
+        assert_eq!(files[1].0, "bar.rs");
+
+        // 3. Interactive Diff modal with conflict markers & Agents modal detail/steer.
+        state.diff_files = files;
+        state.diff_conflicts = vec!["foo.rs".into()];
+        state.modal = ActiveModal::Diff;
+        wide.draw(|f| draw(f, &state)).expect("draw diff modal");
+        let dt: String = wide.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(dt.contains("foo.rs"));
+        assert!(dt.contains("revert"));
+        assert!(dt.contains("conflict"));
+
+        state.subagent_records.push(state::SubagentSummary {
+            id: "sub-1".into(),
+            name: "reviewer".into(),
+            status: "running".into(),
+            detail: "Inspecting crate structure".into(),
+        });
+        state.agent_detail_open = true;
+        state.agent_steer_input = Some("focus on tests".into());
+        state.modal = ActiveModal::Agents;
+        wide.draw(|f| draw(f, &state)).expect("draw agents modal");
+        let agt: String = wide.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(agt.contains("reviewer"));
+        assert!(agt.contains("focus on tests"));
+
+        // 4. Live tool streaming tail in transcript.
+        state.modal = ActiveModal::None;
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::ToolExecutionStarted {
+                call_id: "b1".into(),
+                tool: "bash".into(),
+                args: r#"{"command":"cargo test"}"#.into(),
+            }),
+        );
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::ToolProgress {
+                call_id: "b1".into(),
+                tool: "bash".into(),
+                line: "running 42 tests".into(),
+            }),
+        );
+        wide.draw(|f| draw(f, &state)).expect("draw live tail");
+        let lt: String = wide.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(lt.contains("running 42 tests"));
     }
 }

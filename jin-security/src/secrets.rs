@@ -93,6 +93,9 @@ pub struct PermissionRules {
     /// Path substrings always blocked from read/write.
     #[serde(default)]
     pub deny_paths: Vec<String>,
+    /// Sensitive tool names explicitly allowed without prompting (e.g. `delete_file`, `git_commit`).
+    #[serde(default)]
+    pub allow_tools: Vec<String>,
     /// Optional workspace root boundary; writes outside are denied when set.
     #[serde(default)]
     pub workspace_root: Option<PathBuf>,
@@ -119,6 +122,7 @@ impl Default for PermissionRules {
                 ".gnupg/".into(),
                 "/etc/shadow".into(),
             ],
+            allow_tools: Vec::new(),
             workspace_root: None,
         }
     }
@@ -181,6 +185,13 @@ impl PermissionRules {
             }
         }
         PermissionDecision::Allow
+    }
+
+    /// Returns `true` when `tool_name` is explicitly permitted via `allow_tools`.
+    pub fn is_tool_allowed(&self, tool_name: &str) -> bool {
+        self.allow_tools
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tool_name))
     }
 }
 

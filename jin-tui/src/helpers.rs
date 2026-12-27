@@ -4,8 +4,8 @@
 //! fuzzy matching, risky-command detection, and exact wrapped line counting.
 
 use jin_core::{
-    build_repo_map, format_compact_tokens, git_diff_staged, git_diff_working,
-    is_free_provider_or_model, JinConfig, ModelContextInfo,
+    build_repo_map, detect_merge_conflicts, format_compact_tokens, git_diff_staged,
+    git_diff_working, is_free_provider_or_model, walk_workspace_files, JinConfig, ModelContextInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -25,10 +25,12 @@ pub struct Attachment {
     pub line_count: Option<usize>,
     /// Loaded UTF-8 preview/body for text attachments.
     pub content: Option<String>,
+    /// Base64-encoded multimodal image payload when `is_image` is true.
+    pub image: Option<jin_core::ImageAttachment>,
 }
 
 impl Attachment {
-    /// Builds an attachment from `path`, reading line count & text content if it is not an image.
+    /// Builds an attachment from `path`, reading line count & text content or base64-encoding images.
     pub fn from_path(path: PathBuf) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!("File not found: {}", path.display()));
@@ -40,11 +42,14 @@ impl Attachment {
             .to_ascii_lowercase();
         let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp");
         if is_image {
+            let encoded = jin_core::ImageAttachment::from_path(&path)
+                .map_err(|e| format!("Cannot load image {}: {e}", path.display()))?;
             return Ok(Self {
                 path,
                 is_image: true,
                 line_count: None,
                 content: None,
+                image: Some(encoded),
             });
         }
         let raw = std::fs::read_to_string(&path)
@@ -64,6 +69,7 @@ impl Attachment {
             is_image: false,
             line_count: Some(lines),
             content: Some(truncated),
+            image: None,
         })
     }
 
@@ -76,7 +82,12 @@ impl Attachment {
             .unwrap_or_else(|| self.path.display().to_string());
         if self.is_image {
             let icon = if ascii { "[img]" } else { "🖼" };
-            format!("{icon} {name}")
+            if let Some(ref img) = self.image {
+                let kb = (img.bytes / 1024).max(1);
+                format!("{icon} {name} · {kb}KB")
+            } else {
+                format!("{icon} {name}")
+            }
         } else {
             let icon = if ascii { "[file]" } else { "📎" };
             let lc = self.line_count.unwrap_or(0);
@@ -410,43 +421,33 @@ pub fn collect_doctor_lines(provider: &str, model: &str, cfg: &JinConfig) -> Vec
     lines
 }
 
-/// Lists workspace files matching `prefix` for `@file` autocomplete (capped at 12).
-pub fn suggest_files(workdir: &Path, prefix: &str) -> Vec<String> {
-    let mut results = Vec::new();
-    let needle = prefix.to_ascii_lowercase();
-    let (search_dir, base_prefix) = if let Some(slash) = prefix.rfind('/') {
-        let dir_part = &prefix[..=slash];
-        (workdir.join(dir_part), dir_part.to_string())
-    } else {
-        (workdir.to_path_buf(), String::new())
-    };
-    let name_needle = prefix
-        .rfind('/')
-        .map(|s| prefix[s + 1..].to_ascii_lowercase())
-        .unwrap_or(needle);
-
-    let Ok(entries) = std::fs::read_dir(&search_dir) else {
-        return results;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name == "target" || name == "node_modules" {
-            continue;
-        }
-        if !name.to_ascii_lowercase().contains(&name_needle) {
-            continue;
-        }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let rel = if is_dir {
-            format!("{base_prefix}{name}/")
-        } else {
-            format!("{base_prefix}{name}")
-        };
-        results.push(rel);
+/// Lists workspace files matching `query` via fuzzy/prefix ranking for `@file` autocomplete (capped at 12).
+pub fn suggest_files(workdir: &Path, query: &str) -> Vec<String> {
+    let needle = query.trim().to_ascii_lowercase();
+    let files = walk_workspace_files(workdir, 600);
+    if needle.is_empty() {
+        return files.into_iter().take(12).collect();
     }
-    results.sort();
-    results.truncate(12);
-    results
+    let mut scored: Vec<(u8, String)> = files
+        .into_iter()
+        .filter_map(|rel| {
+            let low = rel.to_ascii_lowercase();
+            let base = low.rsplit('/').next().unwrap_or(&low);
+            if low.starts_with(&needle) {
+                Some((0, rel))
+            } else if base.starts_with(&needle) {
+                Some((1, rel))
+            } else if low.contains(&needle) {
+                Some((2, rel))
+            } else if fuzzy_match(&low, &needle) {
+                Some((3, rel))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().take(12).map(|(_, p)| p).collect()
 }
 
 /// Built-in smart `@context` mention tokens offered in autocomplete.
@@ -457,7 +458,7 @@ pub const AT_MENTIONS: &[(&str, &str)] = &[
     ("@repo", "Compact repository map"),
 ];
 
-/// Returns `@context` suggestions (special tokens + matching workspace files).
+/// Returns `@context` suggestions (special tokens + fuzzy matching workspace files).
 pub fn suggest_at_mentions(workdir: &Path, token: &str) -> Vec<(String, String)> {
     let needle = token.to_ascii_lowercase();
     let mut out = Vec::new();
@@ -472,6 +473,56 @@ pub fn suggest_at_mentions(workdir: &Path, token: &str) -> Vec<(String, String)>
     }
     out.truncate(12);
     out
+}
+
+/// Splits unified `git diff` output into per-file `(path, patch)` chunks.
+pub fn parse_diff_files(diff_text: &str) -> Vec<(String, String)> {
+    let trimmed = diff_text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut cur_path: Option<String> = None;
+    let mut cur_buf = String::new();
+    for line in diff_text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(p) = cur_path.take() {
+                out.push((p, std::mem::take(&mut cur_buf)));
+            }
+            let path = rest
+                .split_whitespace()
+                .nth(1)
+                .map(|b| b.strip_prefix("b/").unwrap_or(b).to_string())
+                .unwrap_or_else(|| rest.to_string());
+            cur_path = Some(path);
+            cur_buf.push_str(line);
+            cur_buf.push('\n');
+        } else {
+            cur_buf.push_str(line);
+            cur_buf.push('\n');
+        }
+    }
+    if let Some(p) = cur_path {
+        out.push((p, cur_buf));
+    } else if !cur_buf.trim().is_empty() {
+        out.push(("diff".to_string(), cur_buf));
+    }
+    out
+}
+
+/// Scans workspace files for unresolved Git merge conflict markers (`<<<<<<<`).
+pub fn find_workspace_conflicts(workdir: &Path) -> Vec<String> {
+    let mut conflicted = Vec::new();
+    for rel in walk_workspace_files(workdir, 400) {
+        let full = workdir.join(&rel);
+        let Ok(content) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        if !detect_merge_conflicts(&content).is_empty() {
+            conflicted.push(rel);
+        }
+    }
+    conflicted
 }
 
 fn cap_utf8(s: &str, max_bytes: usize) -> String {

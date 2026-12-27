@@ -4,9 +4,10 @@
 //! and all slash commands.
 
 use crate::helpers::{
-    collect_doctor_lines, collect_git_snapshot, expand_at_mentions, format_tokens_compact,
-    is_risky_command, load_extension_rows, load_history, load_mcp_summaries, load_templates,
-    provider_has_api_key, save_history, set_extension_trust_state, suggest_files, Attachment,
+    collect_doctor_lines, collect_git_snapshot, expand_at_mentions, find_workspace_conflicts,
+    format_tokens_compact, is_risky_command, load_extension_rows, load_history, load_mcp_summaries,
+    load_templates, parse_diff_files, provider_has_api_key, save_history,
+    set_extension_trust_state, suggest_files, Attachment,
 };
 use crate::i18n::{tr, Lang};
 use crate::keybindings::Keybindings;
@@ -37,6 +38,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
@@ -181,19 +183,36 @@ impl RuntimeCtx {
         if !injected.is_empty() {
             state.push_toast(format!("Context: {}", injected.join(", ")), false);
         }
+        let mut img_atts: Vec<jin_core::ImageAttachment> = Vec::new();
         if !state.attachments.is_empty() {
             let mut ctx_block = String::new();
             for a in state.attachments.drain(..) {
                 if let Some(body) = a.content {
                     ctx_block.push_str(&format!("\n\n--- Attached file: {} ---\n{body}\n", a.path.display()));
+                } else if let Some(img) = a.image {
+                    ctx_block.push_str(&format!("\n\n[Attached image: {} ({})]\n", a.path.display(), img.mime));
+                    img_atts.push(img);
                 } else {
                     ctx_block.push_str(&format!("\n\n[Attached image: {}]\n", a.path.display()));
                 }
             }
             full_prompt.push_str(&ctx_block);
         }
+        if !img_atts.is_empty()
+            && !self
+                .cfg
+                .resolve_model_context(&state.provider, &state.model)
+                .supports_vision
+        {
+            state.push_toast(
+                format!("{} lacks vision — sending image metadata note only", state.model),
+                true,
+            );
+        }
 
-        state.session.add_user_message(&full_prompt);
+        state
+            .session
+            .add_user_message_with_attachments(&full_prompt, img_atts.clone());
         state.is_busy = true;
         state.live_phase = "Thinking".into();
         state.active_iteration = 1;
@@ -214,7 +233,9 @@ impl RuntimeCtx {
         let tx = self.agent_tx.clone();
         tokio::spawn(async move {
             let mut guard = ag.lock().await;
-            let res = guard.run_prompt(&full_prompt, tx.clone(), Some(cancel_rx)).await;
+            let res = guard
+                .run_prompt_with_attachments(&full_prompt, img_atts, tx.clone(), Some(cancel_rx))
+                .await;
             if matches!(res, Err(CoreError::Cancelled)) {
                 return;
             }
@@ -337,7 +358,9 @@ pub async fn run_tui_with_options(
     let cfg_path = options
         .config_path
         .unwrap_or_else(JinConfig::default_config_path);
-    let cfg = options.config.unwrap_or_else(|| JinConfig::load_from(&cfg_path).unwrap_or_default());
+    let cfg = options
+        .config
+        .unwrap_or_else(|| JinConfig::load_for_workdir(&cfg_path, session.workdir()).unwrap_or_default());
     let history_path = JinConfig::default_home_dir().join("history");
 
     let mut state = AppState::new(
@@ -398,7 +421,13 @@ pub async fn run_tui_with_options(
     }
     let mut subagent_rx = options.subagent_rx;
 
+    let term_paused = Arc::new(AtomicBool::new(false));
+    let term_paused_reader = Arc::clone(&term_paused);
     std::thread::spawn(move || loop {
+        if term_paused_reader.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         if let Ok(true) = event::poll(Duration::from_millis(80)) {
             if let Ok(ev) = event::read() {
                 let msg = match ev {
@@ -423,6 +452,10 @@ pub async fn run_tui_with_options(
     let mut pending_stream_draw = false;
 
     while !state.should_quit {
+        if state.pending_external_editor {
+            state.pending_external_editor = false;
+            run_external_editor_for_prompt(&mut state, &mut terminal, &term_paused);
+        }
         // Dirty-flag rendering: skip redundant redraws while idle (saves battery/CPU on Termux!).
         if state.dirty {
             if let Ok(size) = terminal.size() {
@@ -613,12 +646,18 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
             | ActiveModal::ReverseSearch
             | ActiveModal::ProviderPicker
             | ActiveModal::ModelPicker
+            | ActiveModal::ThemePicker
             | ActiveModal::ToolsExt
             | ActiveModal::Templates
             | ActiveModal::CopyPicker
             | ActiveModal::Agents
             | ActiveModal::Pins => {
                 state.modal_selected = state.modal_selected.saturating_sub(1);
+                if state.modal == ActiveModal::ThemePicker {
+                    if let Some(t) = state.filtered_themes().get(state.modal_selected).copied() {
+                        state.theme = t;
+                    }
+                }
                 state.dirty = true;
             }
             _ => update(state, AppEvent::Scroll(4)),
@@ -667,6 +706,16 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                 let len = state.filtered_models().len();
                 if state.modal_selected + 1 < len {
                     state.modal_selected += 1;
+                }
+                state.dirty = true;
+            }
+            ActiveModal::ThemePicker => {
+                let list = state.filtered_themes();
+                if state.modal_selected + 1 < list.len() {
+                    state.modal_selected += 1;
+                }
+                if let Some(t) = list.get(state.modal_selected).copied() {
+                    state.theme = t;
                 }
                 state.dirty = true;
             }
@@ -836,10 +885,7 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
         return;
     }
     if Keybindings::matches(&kb.diff, key) {
-        ctx.refresh_git(state, true);
-        state.diff_scroll = 0;
-        state.modal = ActiveModal::Diff;
-        state.dirty = true;
+        open_diff_modal(state, ctx);
         return;
     }
     if Keybindings::matches(&kb.help, key) {
@@ -949,6 +995,11 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
             KeyCode::Char('l') => {
                 state.search_query = None;
                 state.search_matches.clear();
+                state.dirty = true;
+                return;
+            }
+            KeyCode::Char('g') => {
+                state.pending_external_editor = true;
                 state.dirty = true;
                 return;
             }
@@ -1114,11 +1165,31 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 state.dirty = true;
             }
             KeyCode::Up => {
-                state.diff_scroll = state.diff_scroll.saturating_sub(1);
+                if state.diff_files.len() > 1 {
+                    state.diff_selected_file = state.diff_selected_file.saturating_sub(1);
+                    state.diff_scroll = 0;
+                } else {
+                    state.diff_scroll = state.diff_scroll.saturating_sub(1);
+                }
                 state.dirty = true;
             }
             KeyCode::Down => {
-                state.diff_scroll = state.diff_scroll.saturating_add(1);
+                if state.diff_files.len() > 1 {
+                    if state.diff_selected_file + 1 < state.diff_files.len() {
+                        state.diff_selected_file += 1;
+                        state.diff_scroll = 0;
+                    }
+                } else {
+                    state.diff_scroll = state.diff_scroll.saturating_add(1);
+                }
+                state.dirty = true;
+            }
+            KeyCode::Char('k') => {
+                state.diff_scroll = state.diff_scroll.saturating_sub(2);
+                state.dirty = true;
+            }
+            KeyCode::Char('j') => {
+                state.diff_scroll = state.diff_scroll.saturating_add(2);
                 state.dirty = true;
             }
             KeyCode::PageUp => {
@@ -1128,6 +1199,43 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             KeyCode::PageDown => {
                 state.diff_scroll = state.diff_scroll.saturating_add(10);
                 state.dirty = true;
+            }
+            KeyCode::Char('r') => {
+                if let Some((rel, _)) = state.diff_files.get(state.diff_selected_file).cloned() {
+                    let wd = state.session.workdir().to_path_buf();
+                    let out = std::process::Command::new("git")
+                        .args(["checkout", "--", &rel])
+                        .current_dir(&wd)
+                        .output();
+                    match out {
+                        Ok(o) if o.status.success() => {
+                            open_diff_modal(state, ctx);
+                            state.push_toast(format!("Reverted {rel}"), false);
+                        }
+                        Ok(o) => {
+                            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                            state.push_toast(format!("Revert failed: {err}"), true);
+                        }
+                        Err(e) => state.push_toast(format!("Revert failed: {e}"), true),
+                    }
+                }
+            }
+            KeyCode::Char('m') => {
+                if state.diff_conflicts.is_empty() {
+                    state.push_toast("No merge conflicts detected", false);
+                } else {
+                    let list = state.diff_conflicts.join(", ");
+                    state.modal = ActiveModal::None;
+                    let prompt = format!(
+                        "Resolve the Git merge conflicts in: {list}. Preserve both sides' intent cleanly."
+                    );
+                    if state.is_busy {
+                        state.prompt_queue.push_back(prompt);
+                        state.push_toast("Queued merge-conflict resolution prompt", false);
+                    } else {
+                        ctx.start_prompt(state, prompt);
+                    }
+                }
             }
             _ => {}
         },
@@ -1574,6 +1682,80 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 _ => {}
             }
         }
+        ActiveModal::ThemePicker => {
+            let preview_selected = |s: &mut AppState| {
+                let list = s.filtered_themes();
+                if !list.is_empty() {
+                    let idx = s.modal_selected.min(list.len() - 1);
+                    s.modal_selected = idx;
+                    s.theme = list[idx];
+                }
+                s.dirty = true;
+            };
+            match key.code {
+                KeyCode::Esc => {
+                    if let Some(prev) = state.theme_before_preview.take() {
+                        state.theme = prev;
+                    }
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.modal_selected = state.modal_selected.saturating_sub(1);
+                    preview_selected(state);
+                }
+                KeyCode::Down => {
+                    let len = state.filtered_themes().len();
+                    if state.modal_selected + 1 < len {
+                        state.modal_selected += 1;
+                    }
+                    preview_selected(state);
+                }
+                KeyCode::PageUp => {
+                    state.modal_selected = state.modal_selected.saturating_sub(8);
+                    preview_selected(state);
+                }
+                KeyCode::PageDown => {
+                    let len = state.filtered_themes().len();
+                    if len > 0 {
+                        state.modal_selected = (state.modal_selected + 8).min(len - 1);
+                    }
+                    preview_selected(state);
+                }
+                KeyCode::Home => {
+                    state.modal_selected = 0;
+                    preview_selected(state);
+                }
+                KeyCode::End => {
+                    let len = state.filtered_themes().len();
+                    if len > 0 {
+                        state.modal_selected = len - 1;
+                    }
+                    preview_selected(state);
+                }
+                KeyCode::Backspace => {
+                    state.modal_query.pop();
+                    state.modal_selected = 0;
+                    preview_selected(state);
+                }
+                KeyCode::Enter => {
+                    let list = state.filtered_themes();
+                    if let Some(kind) = list.get(state.modal_selected).copied() {
+                        state.theme = kind;
+                    }
+                    state.theme_before_preview = None;
+                    state.modal = ActiveModal::None;
+                    ctx.persist_ui_prefs(state);
+                    state.push_toast(format!("Theme: {}", state.theme.as_str()), false);
+                }
+                KeyCode::Char(c) => {
+                    state.modal_query.push(c);
+                    state.modal_selected = 0;
+                    preview_selected(state);
+                }
+                _ => {}
+            }
+        }
         ActiveModal::Login => match key.code {
             KeyCode::Esc => {
                 state.login_buffer.clear();
@@ -1797,83 +1979,122 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             }
             _ => {}
         },
-        ActiveModal::Agents => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                state.modal = ActiveModal::None;
-                state.dirty = true;
-            }
-            KeyCode::Up => {
-                state.modal_selected = state.modal_selected.saturating_sub(1);
-                state.dirty = true;
-            }
-            KeyCode::Down => {
-                if state.modal_selected + 1 < state.subagent_records.len() {
-                    state.modal_selected += 1;
-                }
-                state.dirty = true;
-            }
-            KeyCode::PageUp => {
-                state.modal_selected = state.modal_selected.saturating_sub(8);
-                state.dirty = true;
-            }
-            KeyCode::PageDown => {
-                if !state.subagent_records.is_empty() {
-                    state.modal_selected = (state.modal_selected + 8).min(state.subagent_records.len() - 1);
-                }
-                state.dirty = true;
-            }
-            KeyCode::Home => {
-                state.modal_selected = 0;
-                state.dirty = true;
-            }
-            KeyCode::End => {
-                if !state.subagent_records.is_empty() {
-                    state.modal_selected = state.subagent_records.len() - 1;
-                }
-                state.dirty = true;
-            }
-            KeyCode::Char('k') => {
-                if let Some(rec) = state.subagent_records.get(state.modal_selected).cloned() {
-                    let tctx = ToolContext {
-                        workdir: state.session.workdir().to_path_buf(),
-                        session_id: Some(state.session.id),
-                        ask_handler: None,
-                    };
-                    let args = serde_json::json!({ "id": rec.id }).to_string();
-                    let res = {
-                        let guard = ctx.agent.lock().await;
-                        guard.tools().execute("subagent_stop", &args, &tctx).await
-                    };
-                    match res {
-                        Ok(_) => state.push_toast(format!("Stop requested for '{}'", rec.name), false),
-                        Err(e) => state.push_toast(format!("Stop failed: {e}"), true),
+        ActiveModal::Agents => {
+            if let Some(mut buf) = state.agent_steer_input.take() {
+                match key.code {
+                    KeyCode::Esc => {
+                        state.dirty = true;
+                    }
+                    KeyCode::Enter => {
+                        let instr = buf.trim().to_string();
+                        if !instr.is_empty() {
+                            if let Some(rec) = state.subagent_records.get(state.modal_selected).cloned() {
+                                let tctx = ToolContext {
+                                    workdir: state.session.workdir().to_path_buf(),
+                                    session_id: Some(state.session.id),
+                                    ask_handler: None,
+                                    progress_tx: None,
+                                };
+                                let args = serde_json::json!({
+                                    "id": rec.id,
+                                    "instruction": instr,
+                                })
+                                .to_string();
+                                let res = {
+                                    let guard = ctx.agent.lock().await;
+                                    guard.tools().execute("subagent_steer", &args, &tctx).await
+                                };
+                                match res {
+                                    Ok(_) => state.push_toast(format!("Steered '{}'", rec.name), false),
+                                    Err(e) => state.push_toast(format!("Steer failed: {e}"), true),
+                                }
+                            }
+                        }
+                        state.dirty = true;
+                    }
+                    KeyCode::Backspace => {
+                        buf.pop();
+                        state.agent_steer_input = Some(buf);
+                        state.dirty = true;
+                    }
+                    KeyCode::Char(c) => {
+                        buf.push(c);
+                        state.agent_steer_input = Some(buf);
+                        state.dirty = true;
+                    }
+                    _ => {
+                        state.agent_steer_input = Some(buf);
                     }
                 }
+                return;
             }
-            KeyCode::Char('s') => {
-                if let Some(rec) = state.subagent_records.get(state.modal_selected).cloned() {
-                    let tctx = ToolContext {
-                        workdir: state.session.workdir().to_path_buf(),
-                        session_id: Some(state.session.id),
-                        ask_handler: None,
-                    };
-                    let args = serde_json::json!({
-                        "id": rec.id,
-                        "instruction": "Summarize current progress and finish concisely."
-                    })
-                    .to_string();
-                    let res = {
-                        let guard = ctx.agent.lock().await;
-                        guard.tools().execute("subagent_steer", &args, &tctx).await
-                    };
-                    match res {
-                        Ok(_) => state.push_toast(format!("Steered '{}'", rec.name), false),
-                        Err(e) => state.push_toast(format!("Steer failed: {e}"), true),
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    state.modal = ActiveModal::None;
+                    state.dirty = true;
+                }
+                KeyCode::Enter | KeyCode::Char('d') => {
+                    state.agent_detail_open = !state.agent_detail_open;
+                    state.dirty = true;
+                }
+                KeyCode::Up => {
+                    state.modal_selected = state.modal_selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Down => {
+                    if state.modal_selected + 1 < state.subagent_records.len() {
+                        state.modal_selected += 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::PageUp => {
+                    state.modal_selected = state.modal_selected.saturating_sub(8);
+                    state.dirty = true;
+                }
+                KeyCode::PageDown => {
+                    if !state.subagent_records.is_empty() {
+                        state.modal_selected = (state.modal_selected + 8).min(state.subagent_records.len() - 1);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Home => {
+                    state.modal_selected = 0;
+                    state.dirty = true;
+                }
+                KeyCode::End => {
+                    if !state.subagent_records.is_empty() {
+                        state.modal_selected = state.subagent_records.len() - 1;
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Char('k') => {
+                    if let Some(rec) = state.subagent_records.get(state.modal_selected).cloned() {
+                        let tctx = ToolContext {
+                            workdir: state.session.workdir().to_path_buf(),
+                            session_id: Some(state.session.id),
+                            ask_handler: None,
+                            progress_tx: None,
+                        };
+                        let args = serde_json::json!({ "id": rec.id }).to_string();
+                        let res = {
+                            let guard = ctx.agent.lock().await;
+                            guard.tools().execute("subagent_stop", &args, &tctx).await
+                        };
+                        match res {
+                            Ok(_) => state.push_toast(format!("Stop requested for '{}'", rec.name), false),
+                            Err(e) => state.push_toast(format!("Stop failed: {e}"), true),
+                        }
                     }
                 }
+                KeyCode::Char('s') => {
+                    if state.subagent_records.get(state.modal_selected).is_some() {
+                        state.agent_steer_input = Some(String::new());
+                        state.dirty = true;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         ActiveModal::Pins => {
             let pins = state.pinned_entries();
             match key.code {
@@ -2023,7 +2244,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     state.dirty = true;
                 }
                 KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => {
-                    ap.selected = (ap.selected + 1) % 4;
+                    ap.selected = (ap.selected + 1) % 5;
                     state.dirty = true;
                 }
                 KeyCode::Char('d') | KeyCode::Char('D') => {
@@ -2048,6 +2269,15 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     }
                     state.push_toast(format!("Allowed '{tool}' for session"), false);
                 }
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    let label = jin_core::rule_pattern_for_sensitive(&ap.tool, &ap.detail);
+                    state.approval_state = None;
+                    state.modal = ActiveModal::None;
+                    if let Some(tx) = ctx.pending_approval_reply.take() {
+                        let _ = tx.send(ApprovalDecision::AlwaysAllowRule);
+                    }
+                    state.push_toast(format!("Saved rule '{label}' in .jin/rules.toml"), false);
+                }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     state.approval_state = None;
                     state.modal = ActiveModal::None;
@@ -2058,18 +2288,20 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 }
                 KeyCode::Enter => {
                     let sel = ap.selected;
-                    if sel == 3 {
+                    if sel == 4 {
                         ap.show_detail = !ap.show_detail;
                         state.dirty = true;
                         return;
                     }
                     let tool = ap.tool.clone();
+                    let rule_label = jin_core::rule_pattern_for_sensitive(&ap.tool, &ap.detail);
                     let decision = match sel {
                         0 => ApprovalDecision::AllowOnce,
                         1 => {
                             state.session_allowed_tools.insert(tool.clone());
                             ApprovalDecision::AllowSession
                         }
+                        2 => ApprovalDecision::AlwaysAllowRule,
                         _ => ApprovalDecision::Deny,
                     };
                     state.approval_state = None;
@@ -2077,10 +2309,15 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     if let Some(tx) = ctx.pending_approval_reply.take() {
                         let _ = tx.send(decision);
                     }
-                    if decision == ApprovalDecision::Deny {
-                        state.push_toast("Action denied", true);
-                    } else if decision == ApprovalDecision::AllowSession {
-                        state.push_toast(format!("Allowed '{tool}' for session"), false);
+                    match decision {
+                        ApprovalDecision::Deny => state.push_toast("Action denied", true),
+                        ApprovalDecision::AllowSession => {
+                            state.push_toast(format!("Allowed '{tool}' for session"), false);
+                        }
+                        ApprovalDecision::AlwaysAllowRule => {
+                            state.push_toast(format!("Saved rule '{rule_label}' in .jin/rules.toml"), false);
+                        }
+                        ApprovalDecision::AllowOnce => {}
                     }
                     state.dirty = true;
                 }
@@ -2551,17 +2788,18 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
         }
         "/theme" => {
             if arg.is_empty() {
-                update(state, AppEvent::CycleTheme);
-                ctx.persist_ui_prefs(state);
+                state.open_theme_picker();
             } else if let Some(kind) = ThemeKind::from_name(arg) {
                 state.theme = kind;
+                state.theme_before_preview = None;
                 ctx.persist_ui_prefs(state);
                 state.push_toast(format!("Theme: {}", kind.as_str()), false);
             } else {
                 state.push_toast(
-                    "Unknown theme (neo-terminal|dark|light|high-contrast|neon|tokyo-night|catppuccin|gruvbox)",
+                    format!("Unknown theme '{arg}'. Opening /theme picker..."),
                     true,
                 );
+                state.open_theme_picker();
             }
         }
         "/thinking" => {
@@ -2624,7 +2862,12 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
         }
         "/compact" => {
             let mut guard = ctx.agent.lock().await;
-            let (before, after) = guard.compact_now();
+            let (before, after) = if arg.eq_ignore_ascii_case("smart") {
+                let r = guard.compact_smart().await;
+                (r.original_tokens, r.compacted_tokens)
+            } else {
+                guard.compact_now()
+            };
             state.session = guard.session().clone();
             state.refresh_metrics();
             state.push_toast(format!("Compacted {before} -> {after} tokens"), false);
@@ -2687,21 +2930,49 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             }
         }
         "/export" => {
-            let fmt = if arg.eq_ignore_ascii_case("json") {
-                "json"
-            } else {
-                "md"
-            };
+            let parts: Vec<&str> = arg.split_whitespace().collect();
             let slug = state
                 .session
                 .name
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
                 .collect::<String>();
-            let path = state
-                .session
-                .workdir()
-                .join(format!("jin-session-{slug}.{fmt}"));
+            let (fmt, path) = match parts.as_slice() {
+                [] => ("md", state.session.workdir().join(format!("jin-session-{slug}.md"))),
+                [one] if one.eq_ignore_ascii_case("json") => (
+                    "json",
+                    state.session.workdir().join(format!("jin-session-{slug}.json")),
+                ),
+                [one] if one.eq_ignore_ascii_case("md") => (
+                    "md",
+                    state.session.workdir().join(format!("jin-session-{slug}.md")),
+                ),
+                [custom] => {
+                    let p = if std::path::Path::new(custom).is_absolute() {
+                        PathBuf::from(custom)
+                    } else {
+                        state.session.workdir().join(custom)
+                    };
+                    let fmt = if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                        "json"
+                    } else {
+                        "md"
+                    };
+                    (fmt, p)
+                }
+                [fmt_arg, custom, ..] => {
+                    let fmt = if fmt_arg.eq_ignore_ascii_case("json") { "json" } else { "md" };
+                    let p = if std::path::Path::new(custom).is_absolute() {
+                        PathBuf::from(custom)
+                    } else {
+                        state.session.workdir().join(custom)
+                    };
+                    (fmt, p)
+                }
+            };
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let payload = if fmt == "json" {
                 state.session.export_json().map_err(|e| e.to_string())
             } else {
@@ -2712,11 +2983,12 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 Err(e) => state.push_toast(format!("Export failed: {e}"), true),
             }
         }
-        "/diff" => {
-            ctx.refresh_git(state, true);
-            state.diff_scroll = 0;
-            state.modal = ActiveModal::Diff;
+        "/edit-prompt" => {
+            state.pending_external_editor = true;
             state.dirty = true;
+        }
+        "/diff" => {
+            open_diff_modal(state, ctx);
         }
         "/templates" => {
             state.templates = load_templates(&JinConfig::default_home_dir().join("templates.toml"));
@@ -2726,6 +2998,8 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
         }
         "/agents" => {
             state.modal_selected = 0;
+            state.agent_steer_input = None;
+            state.agent_detail_open = true;
             state.modal = ActiveModal::Agents;
             state.dirty = true;
         }
@@ -3477,3 +3751,98 @@ pub fn copy_osc52(text: &str) -> io::Result<()> {
     write!(stdout, "\x1b]52;c;{encoded}\x07")?;
     stdout.flush()
 }
+
+fn open_diff_modal(state: &mut AppState, ctx: &RuntimeCtx) {
+    ctx.refresh_git(state, true);
+    state.diff_files = parse_diff_files(&state.git_diff_text);
+    state.diff_conflicts = find_workspace_conflicts(state.session.workdir());
+    state.diff_selected_file = 0;
+    state.diff_scroll = 0;
+    state.modal = ActiveModal::Diff;
+    state.dirty = true;
+}
+
+fn run_external_editor_for_prompt<B: ratatui::backend::Backend + io::Write>(
+    state: &mut AppState,
+    terminal: &mut Terminal<B>,
+    term_paused: &Arc<AtomicBool>,
+) {
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("EDITOR").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| {
+            if std::process::Command::new("nano")
+                .arg("--version")
+                .output()
+                .is_ok()
+            {
+                "nano".to_string()
+            } else {
+                "vi".to_string()
+            }
+        });
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "jin-prompt-{}-{}.md",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    ));
+    if let Err(e) = std::fs::write(&tmp_path, state.input.as_str()) {
+        state.push_toast(format!("Failed to create temp prompt file: {e}"), true);
+        return;
+    }
+
+    term_paused.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(95));
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+    let _ = disable_raw_mode();
+
+    let status = if let Some((prog, rest)) = editor
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .split_first()
+    {
+        std::process::Command::new(prog)
+            .args(rest)
+            .arg(&tmp_path)
+            .status()
+    } else {
+        Err(io::Error::new(io::ErrorKind::NotFound, "empty editor"))
+    };
+
+    let _ = enable_raw_mode();
+    let _ = execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    );
+    let _ = terminal.clear();
+    term_paused.store(false, Ordering::SeqCst);
+
+    match status {
+        Ok(st) if st.success() => match std::fs::read_to_string(&tmp_path) {
+            Ok(edited) => {
+                let trimmed = edited.trim_end_matches(['\r', '\n']).to_string();
+                state.input.clear();
+                state.input.insert_str(&trimmed);
+                state.push_toast(
+                    format!("Loaded {} chars from {}", trimmed.len(), editor),
+                    false,
+                );
+            }
+            Err(e) => state.push_toast(format!("Failed to read edited prompt: {e}"), true),
+        },
+        Ok(st) => state.push_toast(format!("Editor '{editor}' exited with {st}"), true),
+        Err(e) => state.push_toast(format!("Could not launch editor '{editor}': {e}"), true),
+    }
+    let _ = std::fs::remove_file(&tmp_path);
+    state.dirty = true;
+}
+
