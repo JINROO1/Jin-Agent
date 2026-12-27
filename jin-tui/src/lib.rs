@@ -25,7 +25,7 @@ pub use state::{
 };
 pub use themes::{TerminalCaps, ThemeKind, ThemePalette};
 pub use ui::{
-    compute_touch_regions, compute_transcript_max_scroll, draw, list_window,
+    compute_touch_regions, compute_transcript_max_scroll, draw, list_window, wrap_styled_lines,
     COMPACT_WIDTH_BREAKPOINT, SIDEBAR_BREAKPOINT,
 };
 
@@ -793,5 +793,65 @@ mod tests {
         wide.draw(|f| draw(f, &state)).expect("draw live tail");
         let lt: String = wide.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(lt.contains("running 42 tests"));
+    }
+
+    #[test]
+    fn word_wrap_scroll_always_reaches_final_transcript_line_without_cutoff() {
+        let mut session = Session::ephemeral("que puedes hacer", "/tmp/project");
+        session.add_user_message("que puedes hacer en este proyecto");
+        let mut body = String::from(
+            "Puedo ayudarte con tareas completas de ingenieria, analisis profundo de codigo, \
+             ejecucion de pruebas automaticas y automatizacion multiarchivo en tu repositorio.\n\n",
+        );
+        for sec in ["Codigo", "Ejecucion", "Git", "Investigacion", "Agentes"] {
+            body.push_str(&format!("**{sec}**\n"));
+            body.push_str("- Herramienta con descripcion larga que envuelve palabras completas por limite de ancho visual en terminal\n");
+            body.push_str("- Otra capacidad con iconos Unicode 🔹🔸🚀 y varios argumentos extensos para provocar saltos\n\n");
+        }
+        body.push_str("**Otros**\n- Preguntar al usuario con ask y planificar\n- FINAL_VISIBLE_TAIL\n");
+        session.add_assistant_message(&body, Some("pensamiento largo".into()), vec![]);
+
+        let mut state = AppState::new(
+            session,
+            "bansos".into(),
+            "hy4-flash-free".into(),
+            ThinkingLevel::High,
+            ThemeKind::Dracula,
+            Keybindings::default(),
+            46,
+        );
+        state.ascii_mode = false;
+
+        for (w, h) in [(110u16, 26u16), (44u16, 20u16)] {
+            let rect = Rect::new(0, 0, w, h);
+            state.last_max_scroll = compute_transcript_max_scroll(rect, &state);
+            assert!(state.last_max_scroll > 0);
+            state.scroll_from_bottom = 0;
+
+            let mut term = Terminal::new(TestBackend::new(w, h)).expect("backend");
+            term.draw(|f| draw(f, &state)).expect("draw bottom");
+            let buf: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert!(
+                buf.contains("FINAL_VISIBLE_TAIL"),
+                "final line cut off at {w}x{h}!"
+            );
+
+            // Scroll up then scroll all the way down again; must land back on final line.
+            update(&mut state, AppEvent::Scroll(8));
+            assert!(state.scroll_from_bottom > 0);
+            update(&mut state, AppEvent::Scroll(-20));
+            assert_eq!(state.scroll_from_bottom, 0);
+            term.draw(|f| draw(f, &state)).expect("draw scrolled back");
+            let buf2: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert!(buf2.contains("FINAL_VISIBLE_TAIL"));
+        }
+
+        // Verify wrap_styled_lines keeps every row <= max_width display columns.
+        let wrapped = wrap_styled_lines(
+            vec![ratatui::text::Line::from("alpha beta gamma delta epsilon zeta")],
+            12,
+        );
+        assert!(wrapped.len() >= 3);
+        assert!(wrapped.iter().all(|l| l.width() <= 12));
     }
 }

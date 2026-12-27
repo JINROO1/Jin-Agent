@@ -2,7 +2,7 @@
 //! with mobile/Termux compact layout, rich Markdown, language syntax highlighting,
 //! diff cards, interactive modals, attachment chips, and optional touch bar.
 
-use crate::helpers::{count_wrapped_lines, format_tokens_compact};
+use crate::helpers::format_tokens_compact;
 use crate::highlight::{
     highlight_code_line_for_lang, looks_like_diff, render_rich_markdown_line, style_diff_line,
     styled_search_spans, CodeLang,
@@ -16,6 +16,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
+use std::borrow::Cow;
 
 /// Terminal width threshold below which the sidebar auto-hides for responsive layout.
 pub const SIDEBAR_BREAKPOINT: u16 = 90;
@@ -39,87 +40,32 @@ pub fn draw(frame: &mut Frame, state: &AppState) {
         area,
     );
 
-    let show_header = !state.focus_mode && area.height >= 8;
-    let is_compact_header = area.width < COMPACT_WIDTH_BREAKPOINT || state.compact_density;
-    let header_h = if is_compact_header { 1 } else { 3 };
-    let suggestions = state.slash_suggestions();
-    let show_suggestions =
-        state.modal == ActiveModal::None && !suggestions.is_empty() && area.height >= 10;
-    let show_chips = !state.attachments.is_empty() && area.height >= 9;
-    let show_touch_bar = state.show_touch_bar && area.height >= 9 && area.width >= 32;
-
-    let inner_input_w = area.width.saturating_sub(5).max(10) as usize;
-    let input_wrapped_lines = state
-        .input
-        .as_str()
-        .split('\n')
-        .map(|l| {
-            let len = l.chars().count();
-            if len == 0 {
-                1
-            } else {
-                len.div_ceil(inner_input_w)
-            }
-        })
-        .sum::<usize>()
-        .clamp(1, 5) as u16;
-    let input_h = (input_wrapped_lines + 2).min(area.height / 2).max(3);
-
-    let mut constraints = Vec::new();
-    if show_header {
-        constraints.push(Constraint::Length(header_h));
-    }
-    constraints.push(Constraint::Min(4));
-    if show_suggestions {
-        constraints.push(Constraint::Length(suggestions.len().min(6) as u16 + 2));
-    }
-    if show_chips {
-        constraints.push(Constraint::Length(1));
-    }
-    constraints.push(Constraint::Length(input_h));
-    if show_touch_bar {
-        constraints.push(Constraint::Length(1));
+    let layout = compute_main_layout(area, state);
+    if let Some(header_area) = layout.header {
+        render_header(frame, header_area, state, &palette, border_type, layout.is_compact_header);
     }
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(constraints)
-        .split(area);
-
-    let mut idx = 0usize;
-    if show_header {
-        render_header(frame, chunks[idx], state, &palette, border_type, is_compact_header);
-        idx += 1;
+    render_transcript(frame, layout.transcript, state, &palette, border_type);
+    if let Some(sidebar_area) = layout.sidebar {
+        render_sidebar(frame, sidebar_area, state, &palette, border_type);
     }
 
-    let body_area = chunks[idx];
-    idx += 1;
-    let show_sidebar =
-        !state.focus_mode && state.sidebar_visible && area.width >= SIDEBAR_BREAKPOINT;
-    if show_sidebar {
-        let sb_w = state.sidebar_width.clamp(22, 42).min(body_area.width / 3);
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(40), Constraint::Length(sb_w)])
-            .split(body_area);
-        render_transcript(frame, cols[0], state, &palette, border_type);
-        render_sidebar(frame, cols[1], state, &palette, border_type);
-    } else {
-        render_transcript(frame, body_area, state, &palette, border_type);
+    if let Some(sugg_area) = layout.suggestions {
+        render_suggestions(
+            frame,
+            sugg_area,
+            &layout.suggestions_list,
+            state.suggestion_idx,
+            &palette,
+            border_type,
+        );
     }
-
-    if show_suggestions {
-        render_suggestions(frame, chunks[idx], &suggestions, state.suggestion_idx, &palette, border_type);
-        idx += 1;
+    if let Some(chips_area) = layout.chips {
+        render_attachment_chips(frame, chips_area, state, &palette);
     }
-    if show_chips {
-        render_attachment_chips(frame, chunks[idx], state, &palette);
-        idx += 1;
-    }
-    render_input(frame, chunks[idx], state, &palette, border_type);
-    idx += 1;
-    if show_touch_bar {
-        render_touch_bar(frame, chunks[idx], state, &palette);
+    render_input(frame, layout.input, state, &palette, border_type);
+    if let Some(tb_area) = layout.touch_bar {
+        render_touch_bar(frame, tb_area, state, &palette);
     }
 
     render_active_modal(frame, area, state, &palette, border_type);
@@ -339,17 +285,28 @@ fn render_header(
     frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
 }
 
-/// Computes the exact wrapped `max_scroll` for the transcript pane so scroll clamping
-/// and `n`/`N` or `/pins` jumps stay accurate on narrow terminals.
-pub fn compute_transcript_max_scroll(area: Rect, state: &AppState) -> u16 {
+struct MainLayout {
+    header: Option<Rect>,
+    transcript: Rect,
+    sidebar: Option<Rect>,
+    suggestions: Option<Rect>,
+    chips: Option<Rect>,
+    input: Rect,
+    touch_bar: Option<Rect>,
+    is_compact_header: bool,
+    suggestions_list: Vec<(String, String)>,
+}
+
+fn compute_main_layout(area: Rect, state: &AppState) -> MainLayout {
     let show_header = !state.focus_mode && area.height >= 8;
     let is_compact_header = area.width < COMPACT_WIDTH_BREAKPOINT || state.compact_density;
     let header_h = if is_compact_header { 1 } else { 3 };
-    let suggestions = state.slash_suggestions();
+    let suggestions_list = state.slash_suggestions();
     let show_suggestions =
-        state.modal == ActiveModal::None && !suggestions.is_empty() && area.height >= 10;
+        state.modal == ActiveModal::None && !suggestions_list.is_empty() && area.height >= 10;
     let show_chips = !state.attachments.is_empty() && area.height >= 9;
     let show_touch_bar = state.show_touch_bar && area.height >= 9 && area.width >= 32;
+
     let inner_input_w = area.width.saturating_sub(5).max(10) as usize;
     let input_wrapped_lines = state
         .input
@@ -366,40 +323,236 @@ pub fn compute_transcript_max_scroll(area: Rect, state: &AppState) -> u16 {
         .sum::<usize>()
         .clamp(1, 5) as u16;
     let input_h = (input_wrapped_lines + 2).min(area.height / 2).max(3);
-    let mut used = input_h;
+
+    let mut constraints = Vec::new();
     if show_header {
-        used = used.saturating_add(header_h);
+        constraints.push(Constraint::Length(header_h));
     }
+    constraints.push(Constraint::Min(4));
     if show_suggestions {
-        used = used.saturating_add(suggestions.len().min(6) as u16 + 2);
+        constraints.push(Constraint::Length(suggestions_list.len().min(6) as u16 + 2));
     }
     if show_chips {
-        used = used.saturating_add(1);
+        constraints.push(Constraint::Length(1));
     }
+    constraints.push(Constraint::Length(input_h));
     if show_touch_bar {
-        used = used.saturating_add(1);
+        constraints.push(Constraint::Length(1));
     }
-    let body_h = area.height.saturating_sub(used).max(4);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+
+    let mut idx = 0usize;
+    let header = if show_header {
+        let r = chunks[idx];
+        idx += 1;
+        Some(r)
+    } else {
+        None
+    };
+
+    let body_area = chunks[idx];
+    idx += 1;
+
     let show_sidebar =
         !state.focus_mode && state.sidebar_visible && area.width >= SIDEBAR_BREAKPOINT;
-    let transcript_w = if show_sidebar {
-        let sb_w = state.sidebar_width.clamp(22, 42).min(area.width / 3);
-        area.width.saturating_sub(sb_w).max(40)
+    let (transcript, sidebar) = if show_sidebar {
+        let sb_w = state.sidebar_width.clamp(22, 42).min(body_area.width / 3);
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(40), Constraint::Length(sb_w)])
+            .split(body_area);
+        (cols[0], Some(cols[1]))
     } else {
-        area.width
+        (body_area, None)
     };
-    let t_area = Rect::new(0, 0, transcript_w, body_h);
+
+    let suggestions = if show_suggestions {
+        let r = chunks[idx];
+        idx += 1;
+        Some(r)
+    } else {
+        None
+    };
+    let chips = if show_chips {
+        let r = chunks[idx];
+        idx += 1;
+        Some(r)
+    } else {
+        None
+    };
+    let input = chunks[idx];
+    idx += 1;
+    let touch_bar = if show_touch_bar {
+        Some(chunks[idx])
+    } else {
+        None
+    };
+
+    MainLayout {
+        header,
+        transcript,
+        sidebar,
+        suggestions,
+        chips,
+        input,
+        touch_bar,
+        is_compact_header,
+        suggestions_list,
+    }
+}
+
+#[inline]
+fn char_display_width(c: char) -> usize {
+    if c.is_ascii() {
+        return if c.is_control() { 0 } else { 1 };
+    }
+    let mut buf = [0u8; 4];
+    let s: &str = c.encode_utf8(&mut buf);
+    Span::raw(s).width()
+}
+
+fn push_styled_char<'a>(spans: &mut Vec<Span<'a>>, ch: char, style: Style) {
+    if let Some(last) = spans.last_mut() {
+        if last.style == style {
+            match &mut last.content {
+                Cow::Owned(s) => s.push(ch),
+                Cow::Borrowed(b) => {
+                    let mut owned = (*b).to_string();
+                    owned.push(ch);
+                    last.content = Cow::Owned(owned);
+                }
+            }
+            return;
+        }
+    }
+    spans.push(Span::styled(ch.to_string(), style));
+}
+
+fn make_aligned_line<'a>(spans: Vec<Span<'a>>, align: Option<ratatui::layout::Alignment>) -> Line<'a> {
+    let mut line = Line::from(spans);
+    if let Some(a) = align {
+        line = line.alignment(a);
+    }
+    line
+}
+
+fn flush_word<'a>(
+    word: &mut Vec<(char, Style)>,
+    word_w: &mut usize,
+    cur_spans: &mut Vec<Span<'a>>,
+    cur_w: &mut usize,
+    out: &mut Vec<Line<'a>>,
+    align: Option<ratatui::layout::Alignment>,
+    max_width: usize,
+) {
+    if word.is_empty() {
+        return;
+    }
+    if *cur_w + *word_w <= max_width {
+        for (c, st) in word.drain(..) {
+            push_styled_char(cur_spans, c, st);
+        }
+        *cur_w += *word_w;
+        *word_w = 0;
+        return;
+    }
+    if *word_w <= max_width {
+        if !cur_spans.is_empty() || *cur_w > 0 {
+            out.push(make_aligned_line(std::mem::take(cur_spans), align));
+            *cur_w = 0;
+        }
+        for (c, st) in word.drain(..) {
+            push_styled_char(cur_spans, c, st);
+        }
+        *cur_w = *word_w;
+        *word_w = 0;
+        return;
+    }
+    // Unbreakable token wider than `max_width`: flush current line (unless tiny 1-4 col indent)
+    // and split cleanly on character display-width boundaries.
+    if *cur_w > 4 {
+        out.push(make_aligned_line(std::mem::take(cur_spans), align));
+        *cur_w = 0;
+    }
+    for (c, st) in word.drain(..) {
+        let cw = char_display_width(c);
+        if *cur_w > 0 && *cur_w + cw > max_width {
+            out.push(make_aligned_line(std::mem::take(cur_spans), align));
+            *cur_w = 0;
+        }
+        push_styled_char(cur_spans, c, st);
+        *cur_w += cw;
+    }
+    *word_w = 0;
+}
+
+/// Word-wraps styled [`Line`]s to exact visual `max_width` terminal columns (respecting
+/// word boundaries and Unicode display widths), ensuring rendered row count matches
+/// [`compute_transcript_max_scroll`] 1:1 with zero bottom cutoff.
+pub fn wrap_styled_lines<'a>(lines: Vec<Line<'a>>, max_width: usize) -> Vec<Line<'a>> {
+    let w = max_width.max(1);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        if line.width() <= w {
+            out.push(line);
+            continue;
+        }
+        let align = line.alignment;
+        let mut cur_spans: Vec<Span<'a>> = Vec::new();
+        let mut cur_w: usize = 0;
+        let mut word: Vec<(char, Style)> = Vec::new();
+        let mut word_w: usize = 0;
+        let start_len = out.len();
+
+        for sp in line.spans {
+            let st = sp.style;
+            for raw_ch in sp.content.chars() {
+                let ch = if raw_ch == '\t' { ' ' } else { raw_ch };
+                if ch.is_whitespace() {
+                    flush_word(&mut word, &mut word_w, &mut cur_spans, &mut cur_w, &mut out, align, w);
+                    let cw = char_display_width(ch);
+                    if cur_w + cw <= w {
+                        push_styled_char(&mut cur_spans, ch, st);
+                        cur_w += cw;
+                    } else {
+                        out.push(make_aligned_line(std::mem::take(&mut cur_spans), align));
+                        cur_w = 0;
+                    }
+                } else {
+                    let cw = char_display_width(ch);
+                    word.push((ch, st));
+                    word_w += cw;
+                }
+            }
+        }
+        flush_word(&mut word, &mut word_w, &mut cur_spans, &mut cur_w, &mut out, align, w);
+        if !cur_spans.is_empty() || out.len() == start_len {
+            out.push(make_aligned_line(cur_spans, align));
+        }
+    }
+    out
+}
+
+/// Computes the exact wrapped `max_scroll` for the transcript pane so scroll clamping,
+/// mouse scrolling, and `n`/`N` or `/pins` jumps reach the true bottom on any screen width.
+pub fn compute_transcript_max_scroll(area: Rect, state: &AppState) -> u16 {
+    let layout = compute_main_layout(area, state);
+    let t_area = layout.transcript;
     let palette = state
         .theme
         .resolved_palette(state.transparent_bg, state.term_caps.truecolor);
     let lines = build_transcript_lines(t_area, state, &palette);
     let inner_width = t_area.width.saturating_sub(2).max(1) as usize;
     let inner_height = t_area.height.saturating_sub(2) as usize;
-    let widths: Vec<usize> = lines
-        .iter()
-        .map(|l| l.spans.iter().map(|s| s.content.chars().count()).sum())
-        .collect();
-    count_wrapped_lines(&widths, inner_width).saturating_sub(inner_height) as u16
+    let wrapped = wrap_styled_lines(lines, inner_width);
+    wrapped
+        .len()
+        .saturating_sub(inner_height)
+        .min(u16::MAX as usize) as u16
 }
 
 fn render_transcript(
@@ -410,22 +563,15 @@ fn render_transcript(
     border_type: BorderType,
 ) {
     let lines = build_transcript_lines(area, state, palette);
-    let search = state
-        .search_query
-        .as_deref()
-        .map(str::to_ascii_lowercase);
-    // Accurate wrapped line count so scrolling works properly on narrow Termux screens!
     let inner_width = area.width.saturating_sub(2).max(1) as usize;
     let inner_height = area.height.saturating_sub(2) as usize;
-    let widths: Vec<usize> = lines
-        .iter()
-        .map(|l| l.spans.iter().map(|s| s.content.chars().count()).sum())
-        .collect();
-    let total_wrapped = count_wrapped_lines(&widths, inner_width);
-    let max_scroll = total_wrapped.saturating_sub(inner_height) as u16;
+    let wrapped = wrap_styled_lines(lines, inner_width);
+    let max_scroll = wrapped
+        .len()
+        .saturating_sub(inner_height)
+        .min(u16::MAX as usize) as u16;
     let scroll_from_bottom = state.scroll_from_bottom.min(max_scroll);
     let scroll_y = max_scroll.saturating_sub(scroll_from_bottom);
-    let _ = search;
 
     let title_base = tr(state.language, "transcript");
     let title = if let Some(q) = &state.search_query {
@@ -454,9 +600,8 @@ fn render_transcript(
         .border_style(Style::default().fg(palette.border))
         .style(Style::default().bg(palette.bg));
 
-    let para = Paragraph::new(lines)
+    let para = Paragraph::new(wrapped)
         .block(block)
-        .wrap(Wrap { trim: false })
         .scroll((scroll_y, 0));
     frame.render_widget(para, area);
 }
