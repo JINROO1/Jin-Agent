@@ -4,15 +4,15 @@
 //! and all slash commands.
 
 use crate::helpers::{
-    collect_doctor_lines, collect_git_snapshot, is_risky_command, load_extension_rows,
-    load_history, load_mcp_summaries, load_templates, provider_has_api_key, save_history,
-    set_extension_trust_state, suggest_files, Attachment,
+    collect_doctor_lines, collect_git_snapshot, expand_at_mentions, format_tokens_compact,
+    is_risky_command, load_extension_rows, load_history, load_mcp_summaries, load_templates,
+    provider_has_api_key, save_history, set_extension_trust_state, suggest_files, Attachment,
 };
 use crate::i18n::{tr, Lang};
 use crate::keybindings::Keybindings;
 use crate::state::{
-    update, ActiveModal, AppEvent, AppState, AskPromptState, ConfirmState, SessionTreeEntry,
-    TouchAction,
+    update, ActiveModal, AppEvent, AppState, ApprovalModalState, AskPromptState, ConfirmState,
+    SessionTreeEntry, TouchAction,
 };
 use crate::themes::ThemeKind;
 use crate::ui::{compute_touch_regions, compute_transcript_max_scroll, draw};
@@ -28,8 +28,9 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use jin_core::{
-    git_diff_staged, git_diff_working, load_hierarchical_instructions, review_diff_findings,
-    suggest_conventional_commit, Agent, AgentEvent, AskHandler, CoreError, JinConfig, MemoryBank,
+    git_diff_staged, git_diff_working, is_free_provider_or_model, load_hierarchical_instructions,
+    review_diff_findings, suggest_conventional_commit, Agent, AgentEvent, ApprovalDecision,
+    ApprovalHandler, ApprovalRequest, AskHandler, CoreError, JinConfig, MemoryBank,
     ProviderRegistry, Role, Session, SessionManager, ThinkingLevel, ToolContext, UsageStats,
 };
 use ratatui::backend::CrosstermBackend;
@@ -103,6 +104,35 @@ impl AskHandler for TuiAskHandler {
     }
 }
 
+/// Incoming interactive sensitive-action approval request routed to the TUI modal.
+struct ApprovalIpcRequest {
+    req: ApprovalRequest,
+    reply: oneshot::Sender<ApprovalDecision>,
+}
+
+struct TuiApprovalHandler {
+    tx: mpsc::Sender<ApprovalIpcRequest>,
+}
+
+#[async_trait]
+impl ApprovalHandler for TuiApprovalHandler {
+    async fn request_approval(&self, req: ApprovalRequest) -> ApprovalDecision {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ApprovalIpcRequest {
+                req,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return ApprovalDecision::Deny;
+        }
+        reply_rx.await.unwrap_or(ApprovalDecision::Deny)
+    }
+}
+
 /// Extra launch options passed from `jin-cli` into the TUI runner.
 #[derive(Default)]
 pub struct TuiLaunchOptions {
@@ -123,6 +153,7 @@ struct RuntimeCtx {
     history_path: PathBuf,
     cancel_tx: Option<watch::Sender<bool>>,
     pending_ask_reply: Option<oneshot::Sender<Result<String, CoreError>>>,
+    pending_approval_reply: Option<oneshot::Sender<ApprovalDecision>>,
 }
 
 impl RuntimeCtx {
@@ -144,7 +175,12 @@ impl RuntimeCtx {
     }
 
     fn start_prompt(&mut self, state: &mut AppState, prompt: String) {
-        let mut full_prompt = prompt;
+        let recent_errors = state.recent_session_errors();
+        let (mut full_prompt, injected) =
+            expand_at_mentions(&prompt, state.session.workdir(), &recent_errors);
+        if !injected.is_empty() {
+            state.push_toast(format!("Context: {}", injected.join(", ")), false);
+        }
         if !state.attachments.is_empty() {
             let mut ctx_block = String::new();
             for a in state.attachments.drain(..) {
@@ -159,6 +195,10 @@ impl RuntimeCtx {
 
         state.session.add_user_message(&full_prompt);
         state.is_busy = true;
+        state.live_phase = "Thinking".into();
+        state.active_iteration = 1;
+        state.turn_edited_files = 0;
+        state.pending_verify_cmd = None;
         state.streaming_text.clear();
         state.streaming_thinking.clear();
         state.turn_started_at = Some(Instant::now());
@@ -184,7 +224,7 @@ impl RuntimeCtx {
     async fn sync_session_from_agent(&self, state: &mut AppState) {
         let guard = self.agent.lock().await;
         state.session = guard.session().clone();
-        state.refresh_metrics();
+        state.refresh_metrics_with_config(&self.cfg);
         state.recompute_search_matches();
         state.dirty = true;
     }
@@ -280,9 +320,11 @@ pub async fn run_tui_with_options(
     let mut terminal = Terminal::new(backend)?;
 
     let (ask_tx, mut ask_rx) = mpsc::channel::<AskRequest>(8);
+    let (approval_tx, mut approval_rx) = mpsc::channel::<ApprovalIpcRequest>(8);
     let (session, provider, model, thinking_level, tool_count) = {
         let mut guard = agent.lock().await;
         guard.set_ask_handler(Some(Arc::new(TuiAskHandler { tx: ask_tx })));
+        guard.set_approval_handler(Some(Arc::new(TuiApprovalHandler { tx: approval_tx })));
         (
             guard.session().clone(),
             guard.config().provider.clone(),
@@ -318,6 +360,12 @@ pub async fn run_tui_with_options(
     if cfg.sidebar_width >= 22 {
         state.sidebar_width = cfg.sidebar_width;
     }
+    state.refresh_metrics_with_config(&cfg);
+    // Sync agent's initial compaction threshold to real resolved model context window.
+    {
+        let mut guard = agent.lock().await;
+        guard.set_compaction_threshold(state.compaction_threshold);
+    }
     state.history = load_history(&history_path);
 
     let (term_tx, mut term_rx) = mpsc::channel::<TermEvent>(128);
@@ -332,10 +380,12 @@ pub async fn run_tui_with_options(
         history_path,
         cancel_tx: None,
         pending_ask_reply: None,
+        pending_approval_reply: None,
     };
     ctx.refresh_catalogs(&mut state);
     ctx.refresh_tool_rows(&mut state).await;
     ctx.refresh_git(&mut state, false);
+    refresh_session_tree_cache(&mut state, &ctx);
     if state.provider == "bansos" || jin_core::bansos::is_extension_installed() {
         let is_active_bansos = state.provider == "bansos";
         tokio::spawn(async move {
@@ -473,6 +523,23 @@ pub async fn run_tui_with_options(
                 state.modal = ActiveModal::Ask;
                 state.dirty = true;
                 immediate_draw = true;
+            }
+            Some(ap_req) = approval_rx.recv() => {
+                if state.session_allowed_tools.contains(&ap_req.req.tool) {
+                    let _ = ap_req.reply.send(ApprovalDecision::AllowOnce);
+                } else {
+                    ctx.pending_approval_reply = Some(ap_req.reply);
+                    state.approval_state = Some(ApprovalModalState {
+                        tool: ap_req.req.tool,
+                        summary: ap_req.req.summary,
+                        detail: ap_req.req.detail,
+                        selected: 0,
+                        show_detail: false,
+                    });
+                    state.modal = ActiveModal::Approval;
+                    state.dirty = true;
+                    immediate_draw = true;
+                }
             }
             Some(sub_evt) = async {
                 match subagent_rx.as_mut() {
@@ -802,6 +869,60 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
         }
     }
 
+    // Turn-to-turn navigation (`Alt+Up`/`Alt+Down` anywhere, or `[`/`]` with empty input).
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        if key.code == KeyCode::Up {
+            if let Some((n, tot)) = state.jump_turn(true) {
+                state.push_toast(format!("Turn {n}/{tot}"), false);
+            }
+            return;
+        }
+        if key.code == KeyCode::Down {
+            if let Some((n, tot)) = state.jump_turn(false) {
+                state.push_toast(format!("Turn {n}/{tot}"), false);
+            }
+            return;
+        }
+    }
+    if state.input.is_empty() && !state.is_busy {
+        match key.code {
+            KeyCode::Char('[') => {
+                if let Some((n, tot)) = state.jump_turn(true) {
+                    state.push_toast(format!("Turn {n}/{tot}"), false);
+                }
+                return;
+            }
+            KeyCode::Char(']') => {
+                if let Some((n, tot)) = state.jump_turn(false) {
+                    state.push_toast(format!("Turn {n}/{tot}"), false);
+                }
+                return;
+            }
+            KeyCode::Char('v') if state.pending_verify_cmd.is_some() => {
+                if let Some(cmd) = state.pending_verify_cmd.take() {
+                    run_direct_shell_command(state, &cmd).await;
+                }
+                return;
+            }
+            KeyCode::Char(d @ '1'..='4') if state.session.messages().is_empty() => {
+                let idx = (d as u8 - b'1') as usize;
+                let wd = state.session.workdir().display().to_string();
+                let active_id = state.session.id.to_string();
+                let target_id = state
+                    .session_tree
+                    .iter()
+                    .filter(|s| s.workdir == wd && s.id != active_id)
+                    .nth(idx)
+                    .map(|s| s.id.clone());
+                if let Some(tid) = target_id {
+                    handle_slash_command(state, &format!("/resume {tid}"), ctx).await;
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+
     // readline-style input editing shortcuts.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
@@ -906,19 +1027,27 @@ async fn handle_key(state: &mut AppState, key: KeyEvent, ctx: &mut RuntimeCtx) {
             }
         }
         KeyCode::Tab => {
-            if !suggestions.is_empty() {
+            if let Some((start, token)) = state.input.active_at_token() {
+                if !suggestions.is_empty() {
+                    let idx = state.suggestion_idx.min(suggestions.len().saturating_sub(1));
+                    let repl = suggestions[idx].0.clone();
+                    state.input.replace_before_cursor(start, &repl);
+                    state.suggestion_idx = 0;
+                    state.dirty = true;
+                } else {
+                    let token_owned = token.to_string();
+                    let matches = suggest_files(state.session.workdir(), &token_owned);
+                    if let Some(first) = matches.first() {
+                        let repl = format!("@{first}");
+                        state.input.replace_before_cursor(start, &repl);
+                        state.dirty = true;
+                    }
+                }
+            } else if !suggestions.is_empty() {
                 let idx = state.suggestion_idx.min(suggestions.len().saturating_sub(1));
                 state.input.set(suggestions[idx].0.clone());
                 state.suggestion_idx = 0;
                 state.dirty = true;
-            } else if let Some((start, token)) = state.input.active_at_token() {
-                let token_owned = token.to_string();
-                let matches = suggest_files(state.session.workdir(), &token_owned);
-                if let Some(first) = matches.first() {
-                    let repl = format!("@{first}");
-                    state.input.replace_before_cursor(start, &repl);
-                    state.dirty = true;
-                }
             }
         }
         KeyCode::Backspace => {
@@ -1883,6 +2012,81 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
             }
             _ => {}
         },
+        ActiveModal::Approval => {
+            let Some(ref mut ap) = state.approval_state else {
+                state.modal = ActiveModal::None;
+                return;
+            };
+            match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    ap.selected = ap.selected.saturating_sub(1);
+                    state.dirty = true;
+                }
+                KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => {
+                    ap.selected = (ap.selected + 1) % 4;
+                    state.dirty = true;
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') => {
+                    ap.show_detail = !ap.show_detail;
+                    state.dirty = true;
+                }
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    state.approval_state = None;
+                    state.modal = ActiveModal::None;
+                    if let Some(tx) = ctx.pending_approval_reply.take() {
+                        let _ = tx.send(ApprovalDecision::AllowOnce);
+                    }
+                    state.dirty = true;
+                }
+                KeyCode::Char('s') | KeyCode::Char('S') => {
+                    let tool = ap.tool.clone();
+                    state.session_allowed_tools.insert(tool.clone());
+                    state.approval_state = None;
+                    state.modal = ActiveModal::None;
+                    if let Some(tx) = ctx.pending_approval_reply.take() {
+                        let _ = tx.send(ApprovalDecision::AllowSession);
+                    }
+                    state.push_toast(format!("Allowed '{tool}' for session"), false);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    state.approval_state = None;
+                    state.modal = ActiveModal::None;
+                    if let Some(tx) = ctx.pending_approval_reply.take() {
+                        let _ = tx.send(ApprovalDecision::Deny);
+                    }
+                    state.push_toast("Action denied", true);
+                }
+                KeyCode::Enter => {
+                    let sel = ap.selected;
+                    if sel == 3 {
+                        ap.show_detail = !ap.show_detail;
+                        state.dirty = true;
+                        return;
+                    }
+                    let tool = ap.tool.clone();
+                    let decision = match sel {
+                        0 => ApprovalDecision::AllowOnce,
+                        1 => {
+                            state.session_allowed_tools.insert(tool.clone());
+                            ApprovalDecision::AllowSession
+                        }
+                        _ => ApprovalDecision::Deny,
+                    };
+                    state.approval_state = None;
+                    state.modal = ActiveModal::None;
+                    if let Some(tx) = ctx.pending_approval_reply.take() {
+                        let _ = tx.send(decision);
+                    }
+                    if decision == ApprovalDecision::Deny {
+                        state.push_toast("Action denied", true);
+                    } else if decision == ApprovalDecision::AllowSession {
+                        state.push_toast(format!("Allowed '{tool}' for session"), false);
+                    }
+                    state.dirty = true;
+                }
+                _ => {}
+            }
+        }
         ActiveModal::Confirm => match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('s') | KeyCode::Char('S') => {
                 let pending = state.confirm_state.take().and_then(|c| c.pending_prompt);
@@ -1923,8 +2127,10 @@ async fn apply_provider_model(
     state.model = model.clone();
     ctx.cfg.default_provider = provider.clone();
     ctx.cfg.default_model = model.clone();
-    ctx.save_config();
+    let ctx_info = ctx.cfg.resolve_model_context(&provider, &model);
+    let threshold = ctx.cfg.effective_compaction_threshold(ctx_info.context_window);
     let compat = ctx.cfg.model_compat(&provider, &model);
+    ctx.save_config();
     let refreshed_registry = if provider == "bansos" {
         Some(Arc::new(ProviderRegistry::from_config(&ctx.cfg)))
     } else {
@@ -1939,11 +2145,20 @@ async fn apply_provider_model(
             c.provider = provider.clone();
             c.model = model.clone();
             c.compat = compat;
+            c.compaction_threshold = threshold;
         });
     }
     state.has_api_key = provider_has_api_key(&state.provider, &ctx.cfg);
-    state.refresh_metrics();
-    state.push_toast(format!("Switched to {provider} / {model}"), false);
+    state.last_usage_input_tokens = None;
+    state.last_usage_output_tokens = 0;
+    state.refresh_metrics_with_config(&ctx.cfg);
+    state.push_toast(
+        format!(
+            "Switched to {provider} / {model} ({} ctx)",
+            format_tokens_compact(ctx_info.context_window)
+        ),
+        false,
+    );
 }
 
 fn open_tree_modal(state: &mut AppState, ctx: &RuntimeCtx) {
@@ -2015,11 +2230,20 @@ async fn create_new_session(state: &mut AppState, ctx: &RuntimeCtx, raw_name: &s
     state.streaming_thinking.clear();
     state.running_tool = None;
     state.tool_summaries.clear();
+    state.file_changes.clear();
+    state.inline_diffs.clear();
+    state.last_usage_input_tokens = None;
+    state.last_usage_output_tokens = 0;
+    state.pending_verify_cmd = None;
+    state.turn_edited_files = 0;
+    state.tool_calls_ok = 0;
+    state.tool_calls_err = 0;
     state.search_query = None;
     state.search_matches.clear();
     state.scroll_from_bottom = 0;
     state.unseen_while_scrolled = 0;
-    state.refresh_metrics();
+    state.refresh_project_info();
+    state.refresh_metrics_with_config(&ctx.cfg);
     refresh_session_tree_cache(state, ctx);
     state.push_toast(format!("New session '{name}'"), false);
 }
@@ -2083,7 +2307,12 @@ pub(crate) fn format_context_summary(
     checkpoint_count: usize,
     instruction_files: &[String],
 ) -> String {
-    let tokens = state.session.token_count();
+    let tokens = state.active_context_tokens();
+    let token_src = if state.last_usage_input_tokens.is_some() {
+        "real usage"
+    } else {
+        "estimated"
+    };
     let limit = state.context_limit.max(1);
     let pct = (tokens as f64 / limit as f64) * 100.0;
     let msgs = state.session.messages();
@@ -2097,33 +2326,57 @@ pub(crate) fn format_context_summary(
     } else {
         instruction_files.join(", ")
     };
+    let cost_line = if state.is_free_model {
+        format!("$0.00 (~${:.2} saved)", state.estimated_savings_usd)
+    } else {
+        format!("${:.4}", state.estimated_cost_usd)
+    };
+    let adds: usize = state.file_changes.iter().map(|f| f.additions).sum();
+    let dels: usize = state.file_changes.iter().map(|f| f.deletions).sum();
     format!(
         "Context summary\n\
          - Session: {} ({})\n\
-         - Workdir: {}\n\
-         - Provider / Model: {} / {}\n\
+         - Workdir: {} [{}]\n\
+         - Provider / Model: {} / {} (ctx source: {})\n\
          - Mode: {} | Thinking: {}\n\
-         - Tokens: ~{tokens} / {limit} ({pct:.1}%) | Est. cost: ${:.4}\n\
+         - Tokens: {} / {} ({pct:.1}%, {token_src}) | Auto-compact @ {}\n\
+         - Cost: {cost_line}\n\
          - Messages: {} (user={user_n}, assistant={asst_n}, tool={tool_n}, pinned={pin_n})\n\
+         - Changed files: {} (+{adds} -{dels})\n\
          - Active tools: {} | Checkpoints: {checkpoint_count} | Queue: {}\n\
          - Git: {branch} (dirty={})\n\
          - Instructions: {instr}",
         state.session.name,
         state.session.id,
         state.session.workdir().display(),
+        state.project_ecosystem.as_deref().unwrap_or("generic"),
         state.provider,
         state.model,
+        state.context_source,
         state.active_mode,
         state.thinking_level,
-        state.estimated_cost_usd,
+        format_tokens_compact(tokens),
+        format_tokens_compact(limit),
+        format_tokens_compact(state.compaction_threshold),
         msgs.len(),
+        state.file_changes.len(),
         state.active_tool_count,
         state.prompt_queue.len(),
         state.git_dirty_count,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn format_stats_summary(active: &Session, all_saved: &[Session]) -> String {
+    format_stats_summary_for(active, all_saved, "", "")
+}
+
+pub(crate) fn format_stats_summary_for(
+    active: &Session,
+    all_saved: &[Session],
+    provider: &str,
+    model: &str,
+) -> String {
     let scope_sessions: Vec<Session> = if all_saved.is_empty() {
         vec![active.clone()]
     } else {
@@ -2135,6 +2388,18 @@ pub(crate) fn format_stats_summary(active: &Session, all_saved: &[Session]) -> S
     };
     let stats = UsageStats::from_sessions(&scope_sessions);
     let active_tokens = active.token_count();
+    let is_free = !provider.is_empty() && is_free_provider_or_model(provider, model);
+    let cost_line = if is_free {
+        format!("$0.00 (saved ~${:.2} vs $3/1M blended)", stats.estimated_usd())
+    } else {
+        format!("${:.4} (@$3/1M blended)", stats.estimated_usd())
+    };
+    let ok_calls = stats.tool_calls.saturating_sub(stats.tool_errors);
+    let rate_str = if stats.tool_calls > 0 {
+        format!("{:.0}%", (ok_calls as f64 / stats.tool_calls as f64) * 100.0)
+    } else {
+        "n/a".into()
+    };
     let mut top_tools: Vec<(&String, &usize)> = stats.tool_breakdown.iter().collect();
     top_tools.sort_by(|a, b| b.1.cmp(a.1));
     let tools_line = if top_tools.is_empty() {
@@ -2149,16 +2414,16 @@ pub(crate) fn format_stats_summary(active: &Session, all_saved: &[Session]) -> S
     };
     format!(
         "Usage & cost stats\n\
-         - Active session: ~{active_tokens} tokens ({} msgs)\n\
+         - Active session: ~{} tokens ({} msgs)\n\
          - Total sessions: {} | Total msgs: {}\n\
-         - Total est. tokens: {} | Est. cost (@$3/1M blended): ${:.4}\n\
-         - Tool calls: {} (errors: {})\n\
+         - Total est. tokens: {} | Est. cost: {cost_line}\n\
+         - Tool calls: {} (ok: {ok_calls}, errors: {}, success: {rate_str})\n\
          - Top tools: {tools_line}",
+        format_tokens_compact(active_tokens),
         active.messages().len(),
         stats.sessions,
         stats.messages,
-        stats.estimated_tokens,
-        stats.estimated_usd(),
+        format_tokens_compact(stats.estimated_tokens),
         stats.tool_calls,
         stats.tool_errors,
     )
@@ -2648,6 +2913,7 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 state.session = guard.session().clone();
             }
             ctx.refresh_git(state, false);
+            state.refresh_project_info();
             state.push_toast(format!("Workdir: {}", resolved.display()), false);
         }
         "/context" => {
@@ -2828,7 +3094,7 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
                 .as_ref()
                 .and_then(|m| m.list_all().ok())
                 .unwrap_or_default();
-            let summary = format_stats_summary(&state.session, &all);
+            let summary = format_stats_summary_for(&state.session, &all, &state.provider, &state.model);
             push_system_note(state, summary);
         }
         "/logs" => {

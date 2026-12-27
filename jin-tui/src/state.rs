@@ -2,17 +2,18 @@
 //! and pure reducer (`update`) powering the upgraded Neo-Terminal Minimalista TUI.
 
 use crate::helpers::{
-    context_limit_for, estimate_cost_usd, fuzzy_match, parse_submit_plan_args, parse_todo_output,
-    summarize_tool_args, Attachment, ExtRow, PendingPlan, PromptTemplate, TodoEntry,
+    estimate_cost_usd, estimate_savings_usd, fuzzy_match, parse_submit_plan_args,
+    parse_todo_output, suggest_at_mentions, summarize_tool_args, Attachment, ExtRow, PendingPlan,
+    PromptTemplate, TodoEntry,
 };
 use crate::highlight::{extract_code_blocks, extract_last_code_block};
 use crate::i18n::{tr, Lang};
 use crate::input_buf::InputBuffer;
 use crate::keybindings::Keybindings;
 use crate::themes::{TerminalCaps, ThemeKind};
-use jin_core::{AgentEvent, Role, Session, ThinkingLevel};
+use jin_core::{AgentEvent, JinConfig, Role, Session, ThinkingLevel};
 use jin_subagent::SubagentEvent;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Slash commands advertised by the autocomplete bar and command palette.
@@ -115,6 +116,8 @@ pub enum ActiveModal {
     Ask,
     /// Interactive approval card for `submit_plan`.
     PlanApproval,
+    /// Interactive approval card for sensitive tool actions (`delete_file`, `git_commit`, risky `bash`).
+    Approval,
     /// Interactive Y/N confirmation prompt.
     Confirm,
 }
@@ -193,6 +196,8 @@ pub struct SidebarSections {
     pub show_context: bool,
     /// Show live `todo` checklist.
     pub show_todos: bool,
+    /// Show accumulated changed files (`+A -D`) in the session.
+    pub show_changed_files: bool,
     /// Show subagent statuses.
     pub show_subagents: bool,
 }
@@ -204,6 +209,7 @@ impl Default for SidebarSections {
             show_git: true,
             show_context: true,
             show_todos: true,
+            show_changed_files: true,
             show_subagents: true,
         }
     }
@@ -261,6 +267,49 @@ pub struct ConfirmState {
     pub pending_prompt: Option<String>,
 }
 
+/// Accumulated diff summary for a single file modified during the active session.
+#[derive(Debug, Clone)]
+pub struct FileChangeEntry {
+    /// Relative path (or absolute if outside workdir).
+    pub path: String,
+    /// Accumulated added lines.
+    pub additions: usize,
+    /// Accumulated deleted lines.
+    pub deletions: usize,
+    /// Most recent unified diff snippet.
+    pub last_diff: String,
+}
+
+/// Inline diff card attached to a specific transcript tool-result message index.
+#[derive(Debug, Clone)]
+pub struct InlineDiffRecord {
+    /// Message index in `session.messages()` that produced the diff.
+    pub msg_idx: usize,
+    /// File path changed.
+    pub path: String,
+    /// Added lines count.
+    pub additions: usize,
+    /// Deleted lines count.
+    pub deletions: usize,
+    /// Compact unified diff snippet.
+    pub diff: String,
+}
+
+/// Pending interactive sensitive-action approval card state.
+#[derive(Debug, Clone)]
+pub struct ApprovalModalState {
+    /// Tool name requesting execution.
+    pub tool: String,
+    /// Short human-readable summary.
+    pub summary: String,
+    /// Full JSON arguments detail.
+    pub detail: String,
+    /// Currently selected action button (`0=Allow once`, `1=Allow session`, `2=Deny`, `3=Detail`).
+    pub selected: usize,
+    /// Whether the full JSON detail block is expanded.
+    pub show_detail: bool,
+}
+
 /// Complete Elm-architecture state rendered by [`crate::ui::draw`].
 pub struct AppState {
     /// Active session transcript.
@@ -287,8 +336,20 @@ pub struct AppState {
     pub thinking_level: ThinkingLevel,
     /// Whether the active provider has a usable API key (or needs none).
     pub has_api_key: bool,
-    /// Context window limit for the token gauge.
+    /// Real context window limit for the token gauge.
     pub context_limit: usize,
+    /// Auto-scaled compaction threshold in tokens.
+    pub compaction_threshold: usize,
+    /// Source of resolved context window (`catalog`, `discovered`, `family`, `preset`, `custom`, `fallback`).
+    pub context_source: &'static str,
+    /// True when active provider/model is free or local ($0.00).
+    pub is_free_model: bool,
+    /// Cached remote `/models` context window sizes (`provider/model` -> tokens).
+    pub model_context_cache: HashMap<String, usize>,
+    /// Last real prompt/input token count reported by the provider.
+    pub last_usage_input_tokens: Option<usize>,
+    /// Last real completion/output token count reported by the provider.
+    pub last_usage_output_tokens: usize,
     /// Active theme.
     pub theme: ThemeKind,
     /// Active UI language.
@@ -335,6 +396,12 @@ pub struct AppState {
     pub is_busy: bool,
     /// Turn start time for duration & tok/s calculation.
     pub turn_started_at: Option<Instant>,
+    /// Live turn phase label (`Thinking`, `Streaming`, `Editing foo.rs`, `Running bash`).
+    pub live_phase: String,
+    /// Active loop iteration number (1-based).
+    pub active_iteration: usize,
+    /// Max tool iterations configured on the agent.
+    pub max_iterations: usize,
     /// Last turn speed (tokens/sec).
     pub last_tok_per_sec: Option<f64>,
     /// Last turn duration (seconds).
@@ -403,6 +470,26 @@ pub struct AppState {
     pub pending_plan: Option<PendingPlan>,
     /// Interactive Y/N confirmation state.
     pub confirm_state: Option<ConfirmState>,
+    /// Interactive sensitive-action approval card state.
+    pub approval_state: Option<ApprovalModalState>,
+    /// Tools allowed for the remainder of this session via Approval modal.
+    pub session_allowed_tools: HashSet<String>,
+    /// Accumulated per-file diff statistics for the Inspector `Changed files` panel.
+    pub file_changes: Vec<FileChangeEntry>,
+    /// Inline diff previews attached to transcript messages.
+    pub inline_diffs: Vec<InlineDiffRecord>,
+    /// Files edited during the currently running turn.
+    pub turn_edited_files: usize,
+    /// Suggested post-edit verify command (triggered by pressing `v` with empty input).
+    pub pending_verify_cmd: Option<String>,
+    /// Detected project ecosystem name (e.g. `rust`, `node`, `python`, `go`).
+    pub project_ecosystem: Option<String>,
+    /// Detected project verifier command (e.g. `cargo check`).
+    pub project_verifier_cmd: Option<String>,
+    /// Session tool execution counters for live success rate.
+    pub tool_calls_ok: usize,
+    /// Session failed tool execution counter.
+    pub tool_calls_err: usize,
     /// Active toast notifications.
     pub toasts: Vec<Toast>,
     /// Active tool count for sidebar display.
@@ -415,6 +502,8 @@ pub struct AppState {
     pub touch_regions: Vec<TouchRegion>,
     /// Estimated session cost in USD.
     pub estimated_cost_usd: f64,
+    /// Equivalent commercial API spend saved using free/local models.
+    pub estimated_savings_usd: f64,
     /// Optional compact `jin-bansos` indicator rendered in the header (`relay: ON`, `warp: ON`, etc.).
     pub bansos_indicator: Option<String>,
     /// Pending terminal bell flag consumed by runner.
@@ -436,8 +525,13 @@ impl AppState {
         keybindings: Keybindings,
         active_tool_count: usize,
     ) -> Self {
-        let context_limit = context_limit_for(&provider, &model);
-        let cost = estimate_cost_usd(&provider, &model, session.token_count());
+        let default_cfg = JinConfig::default();
+        let ctx_info = default_cfg.resolve_model_context(&provider, &model);
+        let compaction_threshold = default_cfg.effective_compaction_threshold(ctx_info.context_window);
+        let tokens = session.token_count();
+        let cost = estimate_cost_usd(&provider, &model, tokens);
+        let savings = estimate_savings_usd(&provider, &model, tokens);
+        let verifier = jin_core::detect_project_verifier(session.workdir());
         let term_caps = TerminalCaps::detect();
         Self {
             session,
@@ -452,7 +546,13 @@ impl AppState {
             model,
             thinking_level,
             has_api_key: true,
-            context_limit,
+            context_limit: ctx_info.context_window,
+            compaction_threshold,
+            context_source: ctx_info.source,
+            is_free_model: ctx_info.is_free,
+            model_context_cache: HashMap::new(),
+            last_usage_input_tokens: None,
+            last_usage_output_tokens: 0,
             theme,
             language: Lang::En,
             keybindings,
@@ -476,6 +576,9 @@ impl AppState {
             tool_summaries: HashMap::new(),
             is_busy: false,
             turn_started_at: None,
+            live_phase: String::new(),
+            active_iteration: 0,
+            max_iterations: default_cfg.max_tool_iterations,
             last_tok_per_sec: None,
             last_duration_secs: None,
             last_ctrl_c: None,
@@ -510,12 +613,29 @@ impl AppState {
             ask_state: None,
             pending_plan: None,
             confirm_state: None,
+            approval_state: None,
+            session_allowed_tools: HashSet::new(),
+            file_changes: Vec::new(),
+            inline_diffs: Vec::new(),
+            turn_edited_files: 0,
+            pending_verify_cmd: None,
+            project_ecosystem: verifier.as_ref().map(|v| v.ecosystem.clone()),
+            project_verifier_cmd: verifier.map(|v| {
+                if !v.test_cmd.is_empty() {
+                    v.test_cmd.join(" ")
+                } else {
+                    v.check_cmd.join(" ")
+                }
+            }),
+            tool_calls_ok: 0,
+            tool_calls_err: 0,
             toasts: Vec::new(),
             active_tool_count,
             subagent_statuses: Vec::new(),
             subagent_records: Vec::new(),
             touch_regions: Vec::new(),
             estimated_cost_usd: cost,
+            estimated_savings_usd: savings,
             bansos_indicator: jin_core::bansos::status_bar_text(),
             pending_bell: false,
             dirty: true,
@@ -538,11 +658,129 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Recomputes `context_limit` and `estimated_cost_usd` from active model & tokens.
+    /// Returns the most accurate current token count (real provider usage if known, else heuristic).
+    pub fn active_context_tokens(&self) -> usize {
+        self.last_usage_input_tokens
+            .map(|inp| inp.saturating_add(self.last_usage_output_tokens))
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| self.session.token_count())
+    }
+
+    /// Recomputes `context_limit`, `compaction_threshold`, cost, and savings from active model & tokens.
     pub fn refresh_metrics(&mut self) {
-        self.context_limit = context_limit_for(&self.provider, &self.model);
-        self.estimated_cost_usd =
-            estimate_cost_usd(&self.provider, &self.model, self.session.token_count());
+        let mut cfg = JinConfig::default();
+        cfg.model_context_cache = self.model_context_cache.clone();
+        self.refresh_metrics_with_config(&cfg);
+    }
+
+    /// Recomputes model context & cost metrics using a live [`JinConfig`].
+    pub fn refresh_metrics_with_config(&mut self, cfg: &JinConfig) {
+        let info = cfg.resolve_model_context(&self.provider, &self.model);
+        self.context_limit = info.context_window;
+        self.compaction_threshold = cfg.effective_compaction_threshold(info.context_window);
+        self.context_source = info.source;
+        self.is_free_model = info.is_free;
+        self.model_context_cache = cfg.model_context_cache.clone();
+        self.max_iterations = cfg.max_tool_iterations;
+        let tokens = self.active_context_tokens();
+        self.estimated_cost_usd = estimate_cost_usd(&self.provider, &self.model, tokens);
+        self.estimated_savings_usd = estimate_savings_usd(&self.provider, &self.model, tokens);
+    }
+
+    /// Refreshes detected project ecosystem and verifier command for `session.workdir()`.
+    pub fn refresh_project_info(&mut self) {
+        let verifier = jin_core::detect_project_verifier(self.session.workdir());
+        self.project_ecosystem = verifier.as_ref().map(|v| v.ecosystem.clone());
+        self.project_verifier_cmd = verifier.map(|v| {
+            if !v.test_cmd.is_empty() {
+                v.test_cmd.join(" ")
+            } else {
+                v.check_cmd.join(" ")
+            }
+        });
+    }
+
+    /// Computes live streaming throughput (`tok/s`) when busy and emitting text/thinking.
+    pub fn live_tok_per_sec(&self) -> Option<f64> {
+        if !self.is_busy {
+            return self.last_tok_per_sec;
+        }
+        let started = self.turn_started_at?;
+        let chars = self.streaming_text.len() + self.streaming_thinking.len();
+        let secs = started.elapsed().as_secs_f64();
+        if chars >= 12 && secs >= 0.25 {
+            Some((chars as f64 / 4.0) / secs)
+        } else {
+            None
+        }
+    }
+
+    /// Collects recent error lines from the session for `@errors` expansion.
+    pub fn recent_session_errors(&self) -> Vec<String> {
+        self.session
+            .messages()
+            .iter()
+            .rev()
+            .filter(|m| {
+                (m.role == Role::System && m.content.starts_with("Error:"))
+                    || (m.role == Role::Tool && m.tool_success == Some(false))
+            })
+            .take(8)
+            .map(|m| {
+                let first: String = m.content.lines().next().unwrap_or("").chars().take(180).collect();
+                if let Some(ref tool) = m.tool_name {
+                    format!("[tool:{tool}] {first}")
+                } else {
+                    first
+                }
+            })
+            .collect()
+    }
+
+    /// Jumps scroll offset to the previous (`prev = true`) or next user turn.
+    /// Returns `Some((turn_number_1based, total_turns))` when turns exist.
+    pub fn jump_turn(&mut self, prev: bool) -> Option<(usize, usize)> {
+        let user_indices: Vec<usize> = self
+            .session
+            .messages()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.role == Role::User).then_some(i))
+            .collect();
+        if user_indices.is_empty() {
+            return None;
+        }
+        let total = self.session.messages().len().max(1);
+        let current_ratio = if self.last_max_scroll == 0 {
+            1.0
+        } else {
+            1.0 - (self.scroll_from_bottom as f64 / self.last_max_scroll as f64)
+        };
+        let approx_msg = (current_ratio * total as f64).round() as usize;
+        let target_pos = if prev {
+            user_indices
+                .iter()
+                .rposition(|&idx| idx + 1 < approx_msg)
+                .unwrap_or(0)
+        } else {
+            user_indices
+                .iter()
+                .position(|&idx| idx > approx_msg)
+                .unwrap_or(user_indices.len() - 1)
+        };
+        let target_idx = user_indices[target_pos];
+        jump_approx_to_message(self, target_idx);
+        if target_pos == user_indices.len() - 1 && !prev {
+            self.scroll_from_bottom = 0;
+            self.unseen_while_scrolled = 0;
+        }
+        self.dirty = true;
+        Some((target_pos + 1, user_indices.len()))
+    }
+
+    /// Returns inline diff record(s) associated with transcript message index `msg_idx`.
+    pub fn inline_diffs_for(&self, msg_idx: usize) -> Vec<&InlineDiffRecord> {
+        self.inline_diffs.iter().filter(|d| d.msg_idx == msg_idx).collect()
     }
 
     /// Refreshes the compact `jin-bansos` status indicator without touching disk unnecessarily.
@@ -581,10 +819,13 @@ impl AppState {
         changed
     }
 
-    /// Returns matching slash-command or argument suggestions when typing `/...`.
+    /// Returns matching slash-command, argument, or `@context` mention suggestions.
     pub fn slash_suggestions(&self) -> Vec<(String, String)> {
         let text = self.input.as_str();
         if !text.starts_with('/') {
+            if let Some((_, tok)) = self.input.active_at_token() {
+                return suggest_at_mentions(self.session.workdir(), tok);
+            }
             return Vec::new();
         }
         if let Some(space_pos) = text.find(' ') {
@@ -1023,6 +1264,8 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             state.streaming_thinking.clear();
             state.running_tool = None;
             state.is_busy = false;
+            state.live_phase.clear();
+            state.active_iteration = 0;
             state.turn_started_at = None;
             state.push_toast(tr(state.language, "turn_cancelled"), false);
         }
@@ -1031,8 +1274,10 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             state.dirty = true;
         }
         AppEvent::Agent(ae) => match ae {
-            AgentEvent::ThinkingStarted { .. } => {
+            AgentEvent::ThinkingStarted { iteration } => {
                 state.is_busy = true;
+                state.active_iteration = iteration;
+                state.live_phase = "Thinking".into();
                 if state.turn_started_at.is_none() {
                     state.turn_started_at = Some(Instant::now());
                 }
@@ -1040,6 +1285,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             }
             AgentEvent::TokenChunk { text } => {
                 state.streaming_text.push_str(&text);
+                state.live_phase = "Streaming".into();
                 if state.scroll_from_bottom > 0 {
                     state.unseen_while_scrolled = state.unseen_while_scrolled.saturating_add(1);
                 }
@@ -1047,6 +1293,50 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             }
             AgentEvent::ThinkingChunk { text } => {
                 state.streaming_thinking.push_str(&text);
+                state.live_phase = "Thinking".into();
+                state.dirty = true;
+            }
+            AgentEvent::UsageUpdated {
+                input_tokens,
+                output_tokens,
+            } => {
+                if input_tokens > 0 {
+                    state.last_usage_input_tokens = Some(input_tokens);
+                }
+                state.last_usage_output_tokens = output_tokens;
+                let tokens = state.active_context_tokens();
+                state.estimated_cost_usd = estimate_cost_usd(&state.provider, &state.model, tokens);
+                state.estimated_savings_usd = estimate_savings_usd(&state.provider, &state.model, tokens);
+                state.dirty = true;
+            }
+            AgentEvent::FileChanged {
+                path,
+                tool: _,
+                additions,
+                deletions,
+                diff,
+            } => {
+                state.turn_edited_files = state.turn_edited_files.saturating_add(1);
+                let msg_idx = state.session.messages().len().saturating_sub(1);
+                state.inline_diffs.push(InlineDiffRecord {
+                    msg_idx,
+                    path: path.clone(),
+                    additions,
+                    deletions,
+                    diff: diff.clone(),
+                });
+                if let Some(existing) = state.file_changes.iter_mut().find(|f| f.path == path) {
+                    existing.additions = existing.additions.saturating_add(additions);
+                    existing.deletions = existing.deletions.saturating_add(deletions);
+                    existing.last_diff = diff;
+                } else {
+                    state.file_changes.push(FileChangeEntry {
+                        path,
+                        additions,
+                        deletions,
+                        last_diff: diff,
+                    });
+                }
                 state.dirty = true;
             }
             AgentEvent::ToolExecutionStarted {
@@ -1056,6 +1346,24 @@ pub fn update(state: &mut AppState, event: AppEvent) {
             } => {
                 flush_streaming_buffers(state, None);
                 let summary = summarize_tool_args(&tool, &args);
+                let short_target: String = summary
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&summary)
+                    .chars()
+                    .take(24)
+                    .collect();
+                state.live_phase = match tool.as_str() {
+                    "edit" | "write" | "hashline_edit" | "multi_edit" if !short_target.is_empty() => {
+                        format!("Editing {short_target}")
+                    }
+                    "read" | "symbol_outline" if !short_target.is_empty() => {
+                        format!("Reading {short_target}")
+                    }
+                    "grep" | "ast_grep" | "find" => "Searching".into(),
+                    "run_tests" => "Running tests".into(),
+                    _ => format!("Running {tool}"),
+                };
                 state
                     .tool_summaries
                     .insert(call_id.clone(), (summary.clone(), None));
@@ -1091,6 +1399,11 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 if tool == "todo" && success {
                     state.todo_items = parse_todo_output(&result);
                 }
+                if success {
+                    state.tool_calls_ok = state.tool_calls_ok.saturating_add(1);
+                } else {
+                    state.tool_calls_err = state.tool_calls_err.saturating_add(1);
+                }
                 state.running_tool = None;
                 state.session.add_tool_result(&call_id, &tool, &result, success);
                 if !success {
@@ -1103,6 +1416,7 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 new_tokens,
                 projected_tools,
             } => {
+                state.last_usage_input_tokens = None;
                 state.refresh_metrics();
                 state.push_toast(
                     format!("Compacted {original_tokens} -> {new_tokens} tok ({projected_tools} tools)"),
@@ -1176,6 +1490,13 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 state.streaming_thinking.clear();
                 state.running_tool = None;
                 state.is_busy = false;
+                state.live_phase.clear();
+                if state.turn_edited_files > 0 {
+                    if let Some(ref cmd) = state.project_verifier_cmd {
+                        state.pending_verify_cmd = Some(cmd.clone());
+                    }
+                    state.turn_edited_files = 0;
+                }
                 if state.scroll_from_bottom == 0 {
                     state.unseen_while_scrolled = 0;
                 }
@@ -1187,7 +1508,9 @@ pub fn update(state: &mut AppState, event: AppEvent) {
                 flush_streaming_buffers(state, Some("_(incomplete: stream interrupted)_"));
                 state.is_busy = false;
                 state.running_tool = None;
+                state.live_phase.clear();
                 state.turn_started_at = None;
+                state.turn_edited_files = 0;
                 state.push_toast(message.clone(), true);
                 state
                     .session

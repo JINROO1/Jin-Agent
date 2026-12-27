@@ -2,7 +2,7 @@
 //! with mobile/Termux compact layout, rich Markdown, language syntax highlighting,
 //! diff cards, interactive modals, attachment chips, and optional touch bar.
 
-use crate::helpers::count_wrapped_lines;
+use crate::helpers::{count_wrapped_lines, format_tokens_compact};
 use crate::highlight::{
     highlight_code_line_for_lang, looks_like_diff, render_rich_markdown_line, style_diff_line,
     styled_search_spans, CodeLang,
@@ -10,9 +10,9 @@ use crate::highlight::{
 use crate::i18n::tr;
 use crate::state::{ActiveModal, AppState, TouchAction, TouchRegion};
 use crate::themes::ThemePalette;
-use jin_core::Role;
+use jin_core::{JinConfig, Role};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
@@ -179,9 +179,19 @@ fn render_header(
     let status_lbl = if state.is_busy {
         let elapsed = state
             .turn_started_at
-            .map(|t| format!(" {:.0}s", t.elapsed().as_secs_f64()))
+            .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
             .unwrap_or_default();
-        format!(" {} {}{}", state.spinner_glyph(), tr(state.language, "working"), elapsed)
+        let phase = if state.live_phase.is_empty() {
+            tr(state.language, "working").to_string()
+        } else {
+            state.live_phase.clone()
+        };
+        let iter = if state.active_iteration > 0 {
+            format!(" {}/{}", state.active_iteration, state.max_iterations)
+        } else {
+            String::new()
+        };
+        format!(" {} {phase}{iter}{elapsed}", state.spinner_glyph())
     } else {
         let dot = if state.ascii_mode { "*" } else { "●" };
         format!(" {dot} {}", tr(state.language, "ready"))
@@ -192,7 +202,9 @@ fn render_header(
         palette.accent
     };
     let brand = if state.ascii_mode { "jin" } else { "◆ Jin" };
-    let tokens = state.session.token_count();
+    let tokens = state.active_context_tokens();
+    let tok_compact = format_tokens_compact(tokens);
+    let lim_compact = format_tokens_compact(state.context_limit.max(1));
 
     if compact {
         let mut spans = vec![
@@ -206,7 +218,7 @@ fn render_header(
                 format!("{} ", short_model(&state.model, 16)),
                 Style::default().fg(palette.accent_alt),
             ),
-            Span::styled(format!("· {tokens}t"), Style::default().fg(palette.muted)),
+            Span::styled(format!("· {tok_compact}/{lim_compact}"), Style::default().fg(palette.muted)),
         ];
         if !state.prompt_queue.is_empty() {
             spans.push(Span::styled(
@@ -262,10 +274,10 @@ fn render_header(
         ));
     }
     spans.push(Span::styled(
-        format!("· {tokens} tok "),
+        format!("· {tok_compact}/{lim_compact} "),
         Style::default().fg(palette.muted),
     ));
-    if let Some(tps) = state.last_tok_per_sec {
+    if let Some(tps) = state.live_tok_per_sec() {
         spans.push(Span::styled(
             format!("· {tps:.0} tok/s "),
             Style::default().fg(palette.muted),
@@ -655,9 +667,10 @@ fn build_transcript_lines<'a>(
                         Style::default().fg(palette.muted),
                     ),
                 ]));
+                let inline_diffs = state.inline_diffs_for(msg_idx);
                 if state.tools_expanded {
                     let max_lines = 200usize;
-                    let is_diff = matches!(name, "edit" | "hashline_edit") || looks_like_diff(&msg.content);
+                    let is_diff = matches!(name, "edit" | "hashline_edit" | "multi_edit") || looks_like_diff(&msg.content);
                     let pipe = if state.ascii_mode { "  |   " } else { "  │   " };
                     for raw in msg.content.lines().take(max_lines) {
                         if is_diff {
@@ -677,6 +690,29 @@ fn build_transcript_lines<'a>(
                             Style::default()
                                 .fg(palette.muted)
                                 .add_modifier(Modifier::ITALIC),
+                        )));
+                    }
+                }
+                for rec in inline_diffs {
+                    let pipe = if state.ascii_mode { "  |   " } else { "  │   " };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("  {branch} "), Style::default().fg(palette.border)),
+                        Span::styled(format!("{} ", rec.path), Style::default().fg(palette.fg).add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("+{}", rec.additions), Style::default().fg(palette.tool_ok).add_modifier(Modifier::BOLD)),
+                        Span::styled(" ", Style::default()),
+                        Span::styled(format!("-{}", rec.deletions), Style::default().fg(palette.tool_err).add_modifier(Modifier::BOLD)),
+                    ]));
+                    let preview_limit = if state.tools_expanded { 48 } else { 8 };
+                    let diff_lines: Vec<&str> = rec.diff.lines().collect();
+                    for raw in diff_lines.iter().take(preview_limit) {
+                        let mut dl = style_diff_line(raw, palette);
+                        dl.spans.insert(0, Span::styled(pipe, Style::default().fg(palette.border)));
+                        lines.push(dl);
+                    }
+                    if diff_lines.len() > preview_limit {
+                        lines.push(Line::from(Span::styled(
+                            format!("{pipe}… ({} more diff lines · Ctrl+O)", diff_lines.len() - preview_limit),
+                            Style::default().fg(palette.muted).add_modifier(Modifier::ITALIC),
                         )));
                     }
                 }
@@ -834,20 +870,49 @@ fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<
         Style::default().fg(palette.muted),
     )));
     lines.push(Line::from(""));
+
+    let wd = state.session.workdir().display().to_string();
+    let eco = state
+        .project_ecosystem
+        .as_deref()
+        .unwrap_or("generic");
+    let ctx_label = format_tokens_compact(state.context_limit);
+    let free_tag = if state.is_free_model { " [free]" } else { "" };
+
     lines.push(Line::from(vec![
-        Span::styled("  dir:   ", Style::default().fg(palette.muted)),
-        Span::styled(
-            state.session.workdir().display().to_string(),
-            Style::default().fg(palette.fg),
-        ),
+        Span::styled("  dir    ", Style::default().fg(palette.muted)),
+        Span::styled(wd.clone(), Style::default().fg(palette.fg)),
+        Span::styled(format!("  [{eco}]"), Style::default().fg(palette.thinking)),
     ]));
+    if let Some(ref br) = state.git_branch {
+        let dirty = if state.git_dirty_count > 0 {
+            format!(" ({} modified)", state.git_dirty_count)
+        } else {
+            " (clean)".into()
+        };
+        lines.push(Line::from(vec![
+            Span::styled("  git    ", Style::default().fg(palette.muted)),
+            Span::styled(br.clone(), Style::default().fg(palette.fg)),
+            Span::styled(dirty, Style::default().fg(palette.muted)),
+        ]));
+    }
     lines.push(Line::from(vec![
-        Span::styled("  model: ", Style::default().fg(palette.muted)),
+        Span::styled("  model  ", Style::default().fg(palette.muted)),
         Span::styled(
             format!("{} / {}", state.provider, state.model),
             Style::default().fg(palette.accent_alt),
         ),
+        Span::styled(
+            format!(" · {ctx_label} ctx{free_tag}"),
+            Style::default().fg(palette.muted),
+        ),
     ]));
+    if let Some(ref vcmd) = state.project_verifier_cmd {
+        lines.push(Line::from(vec![
+            Span::styled("  verify ", Style::default().fg(palette.muted)),
+            Span::styled(vcmd.clone(), Style::default().fg(palette.tool_ok)),
+        ]));
+    }
     if !state.has_api_key {
         lines.push(Line::from(""));
         let warn = if state.ascii_mode { "!" } else { "⚠" };
@@ -858,9 +923,35 @@ fn render_welcome<'a>(state: &AppState, palette: &ThemePalette, lines: &mut Vec<
                 .add_modifier(Modifier::BOLD),
         )));
     }
+
+    let recent_here: Vec<_> = state
+        .session_tree
+        .iter()
+        .filter(|s| s.workdir == wd && s.id != state.session.id.to_string())
+        .take(4)
+        .collect();
+    if !recent_here.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "  recent sessions (press 1-4 or /resume)",
+            Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
+        )));
+        for (i, s) in recent_here.iter().enumerate() {
+            let short_id: String = s.id.chars().take(8).collect();
+            lines.push(Line::from(vec![
+                Span::styled(format!("  [{}] ", i + 1), Style::default().fg(palette.accent_alt)),
+                Span::styled(s.name.clone(), Style::default().fg(palette.fg)),
+                Span::styled(
+                    format!(" · {short_id} ({} msgs)", s.message_count),
+                    Style::default().fg(palette.muted),
+                ),
+            ]));
+        }
+    }
+
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  /model · /tree · /diff · /templates · /doctor · /lang es",
+        "  quick: /review · /mode plan · /run <cmd> · /model · @diff · @repo",
         Style::default().fg(palette.muted),
     )));
 }
@@ -950,7 +1041,10 @@ fn render_sidebar(
         constraints.push(Constraint::Length(2));
     }
     if sec.show_context {
-        constraints.push(Constraint::Length(4));
+        constraints.push(Constraint::Length(5));
+    }
+    if sec.show_changed_files && !state.file_changes.is_empty() {
+        constraints.push(Constraint::Length((state.file_changes.len().min(5) + 1) as u16));
     }
     if sec.show_todos && !state.todo_items.is_empty() {
         constraints.push(Constraint::Length((state.todo_items.len().min(6) + 2) as u16));
@@ -1025,23 +1119,58 @@ fn render_sidebar(
     }
 
     if sec.show_context {
-        let tokens = state.session.token_count();
-        let ratio = (tokens as f64 / state.context_limit.max(1) as f64).clamp(0.0, 1.0);
+        let tokens = state.active_context_tokens();
+        let limit = state.context_limit.max(1);
+        let ratio = (tokens as f64 / limit as f64).clamp(0.0, 1.0);
+        let pct = (ratio * 100.0).round() as usize;
+        let gauge_fg = if pct >= 85 {
+            palette.tool_err
+        } else if pct >= 60 {
+            Color::Rgb(245, 179, 66)
+        } else {
+            palette.tool_ok
+        };
+        let label = format!(
+            "{} / {} · {pct}%",
+            format_tokens_compact(tokens),
+            format_tokens_compact(limit)
+        );
+        let compact_at = format_tokens_compact(state.compaction_threshold);
         let ctx_chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(3), Constraint::Length(1)])
+            .constraints([Constraint::Length(3), Constraint::Length(1), Constraint::Length(1)])
             .split(chunks[ci]);
         let gauge = Gauge::default()
             .block(Block::default().title(Span::styled(
-                tr(state.language, "context"),
+                format!("{} ({compact_at})", tr(state.language, "context")),
                 Style::default().fg(palette.muted),
             )))
-            .gauge_style(Style::default().fg(palette.accent).bg(palette.bg))
+            .gauge_style(Style::default().fg(gauge_fg).bg(palette.bg))
             .ratio(ratio)
-            .label(format!("{tokens}/{}", state.context_limit));
+            .label(label);
         frame.render_widget(gauge, ctx_chunks[0]);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
+
+        let cost_spans = if state.is_free_model {
+            let mut spans = Vec::new();
+            if ctx_chunks[1].width >= 28 {
+                spans.push(Span::styled(
+                    format!("{}: ", tr(state.language, "cost")),
+                    Style::default().fg(palette.muted),
+                ));
+            }
+            spans.push(Span::styled(
+                "$0.00",
+                Style::default()
+                    .fg(palette.tool_ok)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                format!(" · ~${:.2} saved", state.estimated_savings_usd),
+                Style::default().fg(palette.accent_alt),
+            ));
+            spans
+        } else {
+            vec![
                 Span::styled(
                     format!("{}: ", tr(state.language, "cost")),
                     Style::default().fg(palette.muted),
@@ -1050,9 +1179,42 @@ fn render_sidebar(
                     format!("${:.4}", state.estimated_cost_usd),
                     Style::default().fg(palette.accent_alt),
                 ),
-            ])),
-            ctx_chunks[1],
+            ]
+        };
+        frame.render_widget(Paragraph::new(Line::from(cost_spans)), ctx_chunks[1]);
+
+        let total_tools = state.tool_calls_ok + state.tool_calls_err;
+        let meta_line = if total_tools > 0 {
+            let rate = (state.tool_calls_ok as f64 / total_tools as f64) * 100.0;
+            format!("Tools OK: {rate:.0}% ({}/{total_tools})", state.tool_calls_ok)
+        } else {
+            format!("ctx src: {}", state.context_source)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(meta_line, Style::default().fg(palette.muted)))),
+            ctx_chunks[2],
         );
+        ci += 1;
+    }
+
+    if sec.show_changed_files && !state.file_changes.is_empty() && ci < chunks.len() {
+        let mut flines = vec![Line::from(Span::styled(
+            format!("Changed files ({})", state.file_changes.len()),
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        for fc in state.file_changes.iter().rev().take(5) {
+            let name = fc.path.rsplit('/').next().unwrap_or(&fc.path);
+            let short_name = short_model(name, 14);
+            flines.push(Line::from(vec![
+                Span::styled(format!(" {short_name:<14} "), Style::default().fg(palette.fg)),
+                Span::styled(format!("+{}", fc.additions), Style::default().fg(palette.tool_ok)),
+                Span::styled(" ", Style::default()),
+                Span::styled(format!("-{}", fc.deletions), Style::default().fg(palette.tool_err)),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(flines), chunks[ci]);
         ci += 1;
     }
 
@@ -1218,18 +1380,33 @@ fn render_input(
 ) {
     let is_compact = area.width < COMPACT_WIDTH_BREAKPOINT;
     let prompt_label = if state.is_busy {
+        let phase = if state.live_phase.is_empty() {
+            "streaming"
+        } else {
+            &state.live_phase
+        };
+        let elapsed = state
+            .turn_started_at
+            .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
+            .unwrap_or_default();
+        let tps = state
+            .live_tok_per_sec()
+            .map(|v| format!(" · {v:.0}t/s"))
+            .unwrap_or_default();
         if is_compact {
-            format!(" {} Esc=stop ", state.spinner_glyph())
+            format!(" {} {phase}{elapsed} Esc=stop ", state.spinner_glyph())
         } else {
             format!(
-                " {} streaming · Enter=queue · Esc=cancel · ^C×2=quit ",
+                " {} {phase}{elapsed}{tps} · Enter=queue · Esc=cancel ",
                 state.spinner_glyph()
             )
         }
+    } else if let Some(ref vcmd) = state.pending_verify_cmd {
+        format!(" Prompt · [v] verify ({vcmd}) · ^K palette · [/] turns ")
     } else if is_compact {
         " Prompt · ^K menu · /help ".to_string()
     } else {
-        " Prompt · ^K palette · ^R history · ^B side · ^T theme · ^O tools · ^Y copy ".to_string()
+        " Prompt · ^K palette · ^R history · [ / ] turns · @diff/@repo · ^O tools ".to_string()
     };
     let block = Block::default()
         .title(Span::styled(prompt_label, Style::default().fg(palette.muted)))
@@ -1328,6 +1505,7 @@ fn render_active_modal(
         ActiveModal::Pins => render_pins_modal(frame, area, state, palette, border_type),
         ActiveModal::Ask => render_ask_modal(frame, area, state, palette, border_type),
         ActiveModal::PlanApproval => render_plan_modal(frame, area, state, palette, border_type),
+        ActiveModal::Approval => render_approval_modal(frame, area, state, palette, border_type),
         ActiveModal::Confirm => render_confirm_modal(frame, area, state, palette, border_type),
     }
 }
@@ -1533,29 +1711,51 @@ fn render_provider_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Th
 }
 
 fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
-    let popup = centered_rect(74, 66, area);
+    let popup = centered_rect(86, 70, area);
     frame.render_widget(Clear, popup);
     let list = state.filtered_models();
     let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
     let total = list.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
     let (start, end) = list_window(total, sel, visible_rows);
+    let mut cfg = JinConfig::default();
+    cfg.model_context_cache = state.model_context_cache.clone();
     let mut items = vec![ListItem::new(Span::styled(
         format!(" Filter/Custom model: {}_", state.modal_query),
         Style::default().fg(p.accent_alt),
     ))];
     for (offset, (id, _, m)) in list[start..end].iter().enumerate() {
+        let is_active = *id == state.provider && *m == state.model;
+        let info = cfg.resolve_model_context(id, m);
+        let ctx_s = format_tokens_compact(info.context_window);
+        let mut badges = String::new();
+        if info.supports_thinking {
+            badges.push_str(" [think]");
+        }
+        if info.supports_vision {
+            badges.push_str(" [vis]");
+        }
+        if info.is_free {
+            badges.push_str(" [free]");
+        }
+        let star = if is_active {
+            if state.ascii_mode { "*" } else { "★" }
+        } else {
+            " "
+        };
         let style = if start + offset == sel {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+        } else if is_active {
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(p.fg)
         };
         items.push(ListItem::new(Span::styled(
-            format!("  {m:<34} [{id}]"),
+            format!(" {star} {m:<32} {ctx_s:>5} [{id}]{badges}"),
             style,
         )));
     }
-    let title = title_with_pos("Select Model (Enter apply · Esc)", total, sel, visible_rows);
+    let title = title_with_pos("Select Model (★ active · Enter apply · Esc)", total, sel, visible_rows);
     frame.render_widget(
         List::new(items).block(popup_block(title, p, bt)),
         popup,
@@ -1924,6 +2124,61 @@ fn render_plan_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemeP
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .block(popup_block(" Plan Submitted (←/→ · Enter · Esc) ".into(), p, bt)),
+        popup,
+    );
+}
+
+fn render_approval_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
+    let popup = centered_rect(76, 48, area);
+    frame.render_widget(Clear, popup);
+    let Some(ref req) = state.approval_state else {
+        return;
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("  Tool: ", Style::default().fg(p.muted)),
+            Span::styled(req.tool.clone(), Style::default().fg(p.accent_alt).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(Span::styled(
+            format!("  {}", req.summary),
+            Style::default().fg(p.fg).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    if req.show_detail {
+        lines.push(Line::from(Span::styled(
+            "  Arguments:",
+            Style::default().fg(p.muted),
+        )));
+        for raw in req.detail.lines().take(8) {
+            lines.push(Line::from(Span::styled(
+                format!("    {raw}"),
+                Style::default().fg(p.fg),
+            )));
+        }
+        lines.push(Line::from(""));
+    }
+    let actions = ["Allow once", "Allow session", "Deny", if req.show_detail { "Hide detail" } else { "View detail" }];
+    let mut row = vec![Span::styled("  ", Style::default())];
+    for (i, a) in actions.iter().enumerate() {
+        let style = if i == req.selected {
+            Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.muted)
+        };
+        row.push(Span::styled(format!(" [{a}] "), style));
+        row.push(Span::styled(" ", Style::default()));
+    }
+    lines.push(Line::from(row));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  ←/→ select · Enter confirm · y allow · s session · n/Esc deny · d detail",
+        Style::default().fg(p.muted),
+    )));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(popup_block(" Approval Required ".into(), p, bt)),
         popup,
     );
 }

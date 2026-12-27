@@ -28,9 +28,21 @@ impl ContextCompactor {
     pub fn new(threshold_tokens: usize, keep_recent: usize) -> Self {
         Self { threshold_tokens, keep_recent: keep_recent.max(2) }
     }
+    /// Returns the active compaction threshold in tokens.
+    pub fn threshold_tokens(&self) -> usize {
+        self.threshold_tokens
+    }
+    /// Updates the compaction threshold dynamically (e.g. after model switch).
+    pub fn set_threshold(&mut self, threshold_tokens: usize) {
+        self.threshold_tokens = threshold_tokens.max(1_024);
+    }
     /// Returns `true` when session exceeds token threshold.
     pub fn should_compact(&self, session: &Session) -> bool {
         session.token_count() > self.threshold_tokens
+    }
+    /// Returns `true` when the provided token estimate (e.g. real provider usage) exceeds threshold.
+    pub fn should_compact_with_tokens(&self, current_tokens: usize) -> bool {
+        current_tokens > self.threshold_tokens
     }
     /// Projects older tool outputs and folds oldest turns if still above budget.
     pub fn compact(&self, session: &mut Session) -> CompactionReport {

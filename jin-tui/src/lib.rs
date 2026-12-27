@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn helpers_cover_context_limits_cost_todos_plan_fuzzy_and_wrap() {
-        assert_eq!(context_limit_for("gemini", "gemini-2.5-pro"), 1_000_000);
+        assert_eq!(context_limit_for("gemini", "gemini-2.5-pro"), 1_048_576);
         assert_eq!(context_limit_for("anthropic", "claude-sonnet-4"), 200_000);
         assert_eq!(context_limit_for("ollama", "llama3"), 64_000);
         assert!(estimate_cost_usd("anthropic", "claude-sonnet-4", 10_000) > 0.0);
@@ -515,5 +515,183 @@ mod tests {
         let stats_text = runner::format_stats_summary(&state.session, &[]);
         assert!(stats_text.contains("Tool calls: 1"));
         assert!(stats_text.contains("git_status(1)"));
+    }
+
+    #[test]
+    fn context_formatting_savings_and_at_mention_expansion_work() {
+        use crate::helpers::{estimate_savings_usd, expand_at_mentions, format_tokens_compact};
+
+        assert_eq!(format_tokens_compact(850), "850");
+        assert_eq!(format_tokens_compact(18_400), "18.4k");
+        assert_eq!(format_tokens_compact(200_000), "200k");
+        assert_eq!(format_tokens_compact(1_048_576), "1.0M");
+        assert_eq!(format_tokens_compact(4_194_304), "4.2M");
+
+        assert_eq!(estimate_cost_usd("bansos", "hy4-flash-free", 50_000), 0.0);
+        assert!(estimate_savings_usd("bansos", "hy4-flash-free", 50_000) > 0.0);
+        assert_eq!(estimate_savings_usd("anthropic", "claude-sonnet-4", 50_000), 0.0);
+
+        let tmp = std::env::temp_dir().join(format!("jin_tui_at_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        std::fs::write(tmp.join("demo.rs"), "line1\nline2\nline3\nline4\n").expect("write");
+
+        let (expanded, labels) = expand_at_mentions(
+            "Check @demo.rs:2-3 and @errors and @repo and @diff and @../secret",
+            &tmp,
+            &["Error: boom".into()],
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(expanded.contains("line2"));
+        assert!(expanded.contains("line3"));
+        assert!(!expanded.contains("line4"));
+        assert!(expanded.contains("Error: boom"));
+        assert!(expanded.contains("demo.rs"));
+        assert!(labels.iter().any(|l| l.contains("demo.rs")));
+        // Path traversal must never be expanded.
+        assert!(!expanded.contains("root:x:"));
+        assert!(!labels.iter().any(|l| l.contains("secret")));
+    }
+
+    #[test]
+    fn reducer_tracks_usage_file_changes_activity_verify_and_turn_jump() {
+        let mut state = sample_state();
+        state.project_verifier_cmd = Some("cargo test".into());
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::ThinkingStarted { iteration: 2 }),
+        );
+        assert_eq!(state.active_iteration, 2);
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::UsageUpdated {
+                input_tokens: 18_400,
+                output_tokens: 600,
+            }),
+        );
+        assert_eq!(state.active_context_tokens(), 19_000);
+
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::ToolExecutionFinished {
+                call_id: "c1".into(),
+                tool: "edit".into(),
+                result: "updated".into(),
+                success: true,
+            }),
+        );
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::FileChanged {
+                path: "src/main.rs".into(),
+                tool: "edit".into(),
+                additions: 3,
+                deletions: 1,
+                diff: "-old\n+new1\n+new2\n+new3".into(),
+            }),
+        );
+        assert_eq!(state.file_changes.len(), 1);
+        assert_eq!(state.file_changes[0].additions, 3);
+        assert_eq!(state.file_changes[0].deletions, 1);
+        assert_eq!(state.inline_diffs.len(), 1);
+        assert_eq!(state.turn_edited_files, 1);
+        assert_eq!(state.tool_calls_ok, 1);
+
+        update(
+            &mut state,
+            AppEvent::Agent(AgentEvent::Finished {
+                response: "done".into(),
+                total_tokens: 19_000,
+            }),
+        );
+        assert_eq!(state.pending_verify_cmd.as_deref(), Some("cargo test"));
+
+        // Add more messages and test turn navigation.
+        for i in 0..8 {
+            state.session.add_user_message(&format!("turn {i}"));
+            state.session.add_assistant_message(&"reply line\n".repeat(4), None, vec![]);
+        }
+        state.last_max_scroll = 40;
+        assert!(state.jump_turn(true).is_some());
+        assert!(state.scroll_from_bottom > 0);
+        assert!(state.jump_turn(false).is_some());
+    }
+
+    #[test]
+    fn headless_renders_dashboard_gauge_model_badges_changes_and_approval() {
+        // 1. Smart empty home dashboard with recent session for workdir.
+        let empty = Session::ephemeral("new", "/tmp/project");
+        let mut dash = AppState::new(
+            empty,
+            "bansos".into(),
+            "hy4-flash-free".into(),
+            ThinkingLevel::Medium,
+            ThemeKind::NeoTerminal,
+            Keybindings::default(),
+            30,
+        );
+        dash.git_branch = Some("main".into());
+        dash.git_dirty_count = 2;
+        dash.project_ecosystem = Some("rust".into());
+        dash.project_verifier_cmd = Some("cargo test".into());
+        dash.session_tree = vec![SessionTreeEntry {
+            id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+            name: "termux-dns-fix".into(),
+            parent_id: None,
+            workdir: "/tmp/project".into(),
+            message_count: 6,
+        }];
+        dash.refresh_metrics();
+        let mut term = Terminal::new(TestBackend::new(120, 36)).expect("backend");
+        term.draw(|f| draw(f, &dash)).expect("draw dashboard");
+        let dt: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(dt.contains("rust"));
+        assert!(dt.contains("main"));
+        assert!(dt.contains("1.0M ctx"));
+        assert!(dt.contains("[free]"));
+        assert!(dt.contains("cargo test"));
+        assert!(dt.contains("termux-dns-fix"));
+
+        // 2. Semantic context gauge + savings + Changed files panel.
+        dash.last_usage_input_tokens = Some(120_000);
+        dash.last_usage_output_tokens = 2_000;
+        dash.file_changes.push(state::FileChangeEntry {
+            path: "src/lib.rs".into(),
+            additions: 12,
+            deletions: 4,
+            last_diff: "-old\n+new".into(),
+        });
+        dash.refresh_metrics();
+        term.draw(|f| draw(f, &dash)).expect("draw sidebar");
+        let st: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(st.contains("122k / 1.0M"));
+        assert!(st.contains("saved"));
+        assert!(st.contains("Changed files"));
+        assert!(st.contains("+12"));
+        assert!(st.contains("-4"));
+
+        // 3. Enriched /model picker with real ctx and [free] badge.
+        dash.available_providers = vec![("bansos".into(), "Bansos".into(), "hy4-flash-free".into())];
+        dash.modal = ActiveModal::ModelPicker;
+        term.draw(|f| draw(f, &dash)).expect("draw model picker");
+        let mt: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(mt.contains("hy4-flash-free"));
+        assert!(mt.contains("1.0M"));
+        assert!(mt.contains("[free]"));
+
+        // 4. Approval modal.
+        dash.approval_state = Some(state::ApprovalModalState {
+            tool: "delete_file".into(),
+            summary: "old.rs".into(),
+            detail: r#"{"path":"old.rs"}"#.into(),
+            selected: 0,
+            show_detail: true,
+        });
+        dash.modal = ActiveModal::Approval;
+        term.draw(|f| draw(f, &dash)).expect("draw approval");
+        let at: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(at.contains("Allow once"));
+        assert!(at.contains("Allow session"));
+        assert!(at.contains("Deny"));
+        assert!(at.contains("delete_file"));
     }
 }

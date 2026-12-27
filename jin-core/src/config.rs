@@ -236,6 +236,9 @@ pub struct JinConfig {
     /// Optional per-provider requests-per-minute throttle (`0` = unlimited).
     #[serde(default)]
     pub max_rpm: usize,
+    /// Cached real context window sizes discovered from provider `/models` endpoints (keyed `provider/model`).
+    #[serde(default)]
+    pub model_context_cache: HashMap<String, usize>,
 }
 
 fn default_lang() -> String { "en".to_string() }
@@ -279,6 +282,7 @@ impl Default for JinConfig {
             permission_deny: Vec::new(),
             session_retention_days: 0,
             max_rpm: 0,
+            model_context_cache: HashMap::new(),
         }
     }
 }
@@ -377,12 +381,143 @@ impl JinConfig {
         self.api_keys.remove(provider_id);
     }
 
-    /// Finds compatibility flags for `(provider, model)`.
+    /// Records a discovered context window size from a remote `/models` response.
+    pub fn cache_model_context(&mut self, provider: &str, model: &str, context_window: usize) {
+        if context_window > 0 {
+            self.model_context_cache
+                .insert(format!("{provider}/{model}"), context_window);
+        }
+    }
+
+    /// Computes the auto-scaled compaction threshold for a model's real context window.
+    ///
+    /// When `self.compaction_threshold` is `0` or the untouched legacy default (`100_000`),
+    /// returns ~80% of `context_window` so 1M/4M models use their real window and 32k/64k
+    /// models compact safely before overflowing. Explicit user overrides are clamped below
+    /// `context_window`.
+    pub fn effective_compaction_threshold(&self, context_window: usize) -> usize {
+        let win = context_window.max(4_096);
+        let auto = self.compaction_threshold == 0 || self.compaction_threshold == 100_000;
+        let max_safe = win.saturating_sub((win / 10).clamp(1_024, 32_768));
+        if auto {
+            (win.saturating_mul(4) / 5).min(max_safe).max(2_048)
+        } else {
+            self.compaction_threshold.min(max_safe).max(2_048)
+        }
+    }
+
+    /// Resolves the active model's real context window and capability metadata.
+    ///
+    /// Resolution order:
+    /// 1. Explicit `custom_models` entry in `config.toml`
+    /// 2. Live/curated `bansos` catalog when `provider == "bansos"`
+    /// 3. Remote `/models` metadata cached in `model_context_cache`
+    /// 4. Well-known model family sizes (Gemini 2.x, GPT-4.1, Claude, etc.)
+    /// 5. Provider preset default `compat.max_context_tokens`
+    /// 6. Safe fallback `128_000`
+    pub fn resolve_model_context(&self, provider: &str, model: &str) -> ModelContextInfo {
+        let preset_compat = self
+            .all_providers()
+            .into_iter()
+            .find(|p| p.id == provider)
+            .map(|p| p.compat)
+            .unwrap_or_default();
+        let is_free = is_free_provider_or_model(provider, model);
+
+        if let Some(custom) = self
+            .custom_models
+            .iter()
+            .find(|m| m.provider == provider && m.id == model)
+        {
+            return ModelContextInfo {
+                context_window: custom.compat.max_context_tokens.max(1_024),
+                max_output_tokens: None,
+                supports_thinking: custom.compat.supports_thinking,
+                supports_vision: custom.compat.supports_vision,
+                is_free,
+                source: "custom",
+            };
+        }
+
+        if provider == "bansos" {
+            if let Some(def) = crate::bansos::lookup_model_def(model) {
+                return ModelContextInfo {
+                    context_window: def.context_window,
+                    max_output_tokens: Some(def.max_tokens),
+                    supports_thinking: def.reasoning,
+                    supports_vision: def.input.iter().any(|i| i == "image"),
+                    is_free: true,
+                    source: "catalog",
+                };
+            }
+        }
+
+        let cache_key = format!("{provider}/{model}");
+        if let Some(&cached) = self
+            .model_context_cache
+            .get(&cache_key)
+            .or_else(|| self.model_context_cache.get(model))
+        {
+            if cached > 0 {
+                return ModelContextInfo {
+                    context_window: cached,
+                    max_output_tokens: None,
+                    supports_thinking: preset_compat.supports_thinking,
+                    supports_vision: preset_compat.supports_vision,
+                    is_free,
+                    source: "discovered",
+                };
+            }
+        }
+
+        if let Some(inferred) = infer_known_model_context(model) {
+            return ModelContextInfo {
+                context_window: inferred,
+                max_output_tokens: None,
+                supports_thinking: preset_compat.supports_thinking,
+                supports_vision: preset_compat.supports_vision,
+                is_free,
+                source: "family",
+            };
+        }
+
+        if let Some(p) = self.all_providers().into_iter().find(|p| p.id == provider) {
+            return ModelContextInfo {
+                context_window: p.compat.max_context_tokens.max(1_024),
+                max_output_tokens: None,
+                supports_thinking: p.compat.supports_thinking,
+                supports_vision: p.compat.supports_vision,
+                is_free,
+                source: "preset",
+            };
+        }
+
+        ModelContextInfo {
+            context_window: 128_000,
+            max_output_tokens: None,
+            supports_thinking: preset_compat.supports_thinking,
+            supports_vision: preset_compat.supports_vision,
+            is_free,
+            source: "fallback",
+        }
+    }
+
+    /// Finds compatibility flags for `(provider, model)` with real context window sizing.
     pub fn model_compat(&self, provider: &str, model: &str) -> ModelCompatFlags {
         if let Some(custom) = self.custom_models.iter().find(|m| m.provider == provider && m.id == model) {
             return custom.compat.clone();
         }
-        self.all_providers().into_iter().find(|p| p.id == provider).map(|p| p.compat).unwrap_or_default()
+        let mut compat = self
+            .all_providers()
+            .into_iter()
+            .find(|p| p.id == provider)
+            .map(|p| p.compat)
+            .unwrap_or_default();
+        let info = self.resolve_model_context(provider, model);
+        compat.max_context_tokens = info.context_window;
+        compat.supports_thinking = info.supports_thinking;
+        compat.supports_vision = info.supports_vision;
+        compat
     }
 
     /// Returns all 44+ built-in presets merged with user custom providers.
@@ -477,4 +612,80 @@ pub fn builtin_provider_presets() -> Vec<ProviderPreset> {
         preset("localai", "LocalAI", OpenAiCompat, "http://127.0.0.1:8080/v1", "gpt-4", "", false, false, 64_000),
         preset("local-echo", "Local Offline Simulator", LocalEcho, "local://echo", "jin-echo-v1", "", true, false, 200_000),
     ]
+}
+
+/// Resolved context window and capability metadata for a `(provider, model)` pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelContextInfo {
+    /// Effective context window in tokens.
+    pub context_window: usize,
+    /// Known max completion tokens, if reported by catalog/metadata.
+    pub max_output_tokens: Option<usize>,
+    /// Emits thinking/reasoning tokens.
+    pub supports_thinking: bool,
+    /// Accepts image/vision inputs.
+    pub supports_vision: bool,
+    /// Free or local zero-cost model.
+    pub is_free: bool,
+    /// Resolution source (`"custom"`, `"catalog"`, `"discovered"`, `"family"`, `"preset"`, `"fallback"`).
+    pub source: &'static str,
+}
+
+/// Returns `true` when the provider or model ID represents a free or local zero-cost backend.
+pub fn is_free_provider_or_model(provider: &str, model: &str) -> bool {
+    let p = provider.to_ascii_lowercase();
+    let m = model.to_ascii_lowercase();
+    matches!(
+        p.as_str(),
+        "bansos" | "ollama" | "lmstudio" | "llamacpp" | "localai" | "vllm" | "local-echo"
+    ) || m.ends_with(":free")
+        || m.ends_with("-free")
+        || m == "openrouter/free"
+        || m == "kilo-auto/free"
+        || m == "big-pickle"
+}
+
+/// Infers well-known real context window sizes for common model families when not in catalog/cache.
+pub fn infer_known_model_context(model: &str) -> Option<usize> {
+    let m = model.to_ascii_lowercase();
+    if m.contains("gemini-2.5") || m.contains("gemini-2.0") || m.contains("gemini-1.5-pro") {
+        return Some(1_048_576);
+    }
+    if m.contains("gemini-1.5") {
+        return Some(1_000_000);
+    }
+    if m.contains("gpt-4.1") || m.contains("muse-ember") {
+        return Some(1_048_576);
+    }
+    if m.contains("gpt-5") || m.contains("o3") || m.contains("o4-mini") || m.contains("claude") {
+        return Some(200_000);
+    }
+    if m.contains("command-a") || m.contains("flint") || m.contains("iceman") {
+        return Some(262_144);
+    }
+    if m.contains("grok-3") {
+        return Some(131_072);
+    }
+    if m.contains("deepseek") || m.contains("gpt-4o") || m.contains("llama-3.3") || m.contains("qwen") || m.contains("glm-4") || m.contains("moonshot-v1-128k") {
+        return Some(128_000);
+    }
+    None
+}
+
+/// Formats a token count compactly for terminal UI gauges (e.g. `850`, `18.4k`, `200k`, `1.0M`, `4.2M`).
+pub fn format_compact_tokens(tokens: usize) -> String {
+    if tokens >= 1_000_000 {
+        let m = tokens as f64 / 1_000_000.0;
+        if (m - m.round()).abs() < 0.05 && m >= 1.0 && m < 10.0 {
+            format!("{:.1}M", m)
+        } else {
+            format!("{:.1}M", m)
+        }
+    } else if tokens >= 100_000 {
+        format!("{}k", (tokens + 500) / 1_000)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
 }

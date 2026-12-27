@@ -8,7 +8,7 @@ use crate::bansos::core::{
 use crate::bansos::wire::opencode_headers;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
@@ -55,6 +55,18 @@ pub struct RegisteredModel {
     pub source: Upstream,
 }
 
+/// Optional per-model context metadata extracted from upstream `/models` responses.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedModelMeta {
+    /// Maximum context window reported by upstream `/models`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<usize>,
+    /// Maximum completion tokens reported by upstream `/models`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<usize>,
+}
+
 /// On-disk cached list of live free model IDs (`~/.jin/agent/bansos-models.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +80,9 @@ pub struct CatalogCache {
     /// Live KiloCode model IDs seen at `/api/gateway/models`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kilo: Option<Vec<String>>,
+    /// Remote context/output token metadata keyed by model ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<HashMap<String, CachedModelMeta>>,
 }
 
 fn md(
@@ -183,7 +198,19 @@ pub fn save_catalog_cache(cache: &CatalogCache) {
     }
 }
 
-/// Filters curated models to those confirmed in `cache` plus pinned extras (`openrouter/free`).
+fn apply_cached_meta(def: &mut ModelDef, meta_map: Option<&HashMap<String, CachedModelMeta>>) {
+    if let Some(meta) = meta_map.and_then(|m| m.get(&def.id)) {
+        if let Some(ctx) = meta.context_window.filter(|&v| v > 0) {
+            def.context_window = ctx;
+        }
+        if let Some(max_out) = meta.max_tokens.filter(|&v| v > 0) {
+            def.max_tokens = max_out;
+        }
+    }
+}
+
+/// Filters curated models to those confirmed in `cache` plus pinned extras (`openrouter/free`),
+/// overlaying any real context metadata returned by upstream `/models`.
 pub fn models_from_cache(cache: &CatalogCache) -> Vec<RegisteredModel> {
     let opencode_set: HashSet<&str> = cache
         .opencode
@@ -199,18 +226,21 @@ pub fn models_from_cache(cache: &CatalogCache) -> Vec<RegisteredModel> {
         .iter()
         .map(String::as_str)
         .collect();
+    let meta_ref = cache.meta.as_ref();
 
     let mut out = Vec::new();
-    for m in known_opencode_models() {
+    for mut m in known_opencode_models() {
         if opencode_set.contains(m.id.as_str()) {
+            apply_cached_meta(&mut m, meta_ref);
             out.push(RegisteredModel {
                 def: m,
                 source: Upstream::Opencode,
             });
         }
     }
-    for m in known_kilo_models() {
+    for mut m in known_kilo_models() {
         if kilo_set.contains(m.id.as_str()) || m.id == "openrouter/free" {
+            apply_cached_meta(&mut m, meta_ref);
             out.push(RegisteredModel {
                 def: m,
                 source: Upstream::Kilo,
@@ -220,18 +250,54 @@ pub fn models_from_cache(cache: &CatalogCache) -> Vec<RegisteredModel> {
     out
 }
 
-/// Extracts model IDs from an OpenAI-style `{ "data": [{ "id": "..." }] }` response.
-pub fn parse_catalog_ids(data: &Value) -> Option<Vec<String>> {
-    let items = data.get("data")?.as_array()?;
-    let mut ids = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item.get("id")?.as_str()?;
-        ids.push(id.to_string());
+/// Looks up a model definition by ID from the live catalog first, then all curated models.
+pub fn lookup_model_def(model_id: &str) -> Option<ModelDef> {
+    if let Some(live) = get_alive_catalog().into_iter().find(|m| m.def.id == model_id) {
+        return Some(live.def);
     }
-    Some(ids)
+    all_curated_models()
+        .into_iter()
+        .find(|m| m.def.id == model_id)
+        .map(|m| m.def)
 }
 
-async fn fetch_catalog_ids(url: &str, with_opencode_headers: bool) -> Option<Vec<String>> {
+/// Extracts model IDs and optional context/output token metadata from an OpenAI-style `{ "data": [...] }` response.
+pub fn parse_catalog_entries(data: &Value) -> Option<(Vec<String>, HashMap<String, CachedModelMeta>)> {
+    let items = data.get("data")?.as_array()?;
+    let mut ids = Vec::with_capacity(items.len());
+    let mut meta = HashMap::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        ids.push(id.to_string());
+        let context_window = crate::resilience::extract_model_context_window(item);
+        let max_tokens = ["max_output_tokens", "max_tokens", "output_token_limit"]
+            .iter()
+            .find_map(|k| item.get(*k).and_then(Value::as_u64))
+            .or_else(|| {
+                item.get("top_provider")
+                    .and_then(|tp| tp.get("max_completion_tokens"))
+                    .and_then(Value::as_u64)
+            })
+            .filter(|&v| v > 0)
+            .map(|v| v as usize);
+        if context_window.is_some() || max_tokens.is_some() {
+            meta.insert(id.to_string(), CachedModelMeta { context_window, max_tokens });
+        }
+    }
+    Some((ids, meta))
+}
+
+/// Extracts model IDs from an OpenAI-style `{ "data": [{ "id": "..." }] }` response.
+pub fn parse_catalog_ids(data: &Value) -> Option<Vec<String>> {
+    parse_catalog_entries(data).map(|(ids, _)| ids)
+}
+
+async fn fetch_catalog_entries(
+    url: &str,
+    with_opencode_headers: bool,
+) -> Option<(Vec<String>, HashMap<String, CachedModelMeta>)> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -247,7 +313,7 @@ async fn fetch_catalog_ids(url: &str, with_opencode_headers: bool) -> Option<Vec
         return None;
     }
     let json: Value = resp.json().await.ok()?;
-    parse_catalog_ids(&json)
+    parse_catalog_entries(&json)
 }
 
 /// Refreshes both OpenCode and Kilo catalogs concurrently, keeping last-known data per source on failure.
@@ -258,15 +324,25 @@ pub async fn refresh_catalog_cache() -> CatalogCache {
 /// Refreshes catalogs from explicit endpoints (primarily for tests or custom gateways).
 pub async fn refresh_catalog_cache_with_urls(opencode_url: &str, kilo_url: &str) -> CatalogCache {
     let (opencode, kilo) = tokio::join!(
-        fetch_catalog_ids(opencode_url, true),
-        fetch_catalog_ids(kilo_url, false),
+        fetch_catalog_entries(opencode_url, true),
+        fetch_catalog_entries(kilo_url, false),
     );
     let prior = load_catalog_cache();
     let changed = opencode.is_some() || kilo.is_some();
+    let mut merged_meta = prior.meta.unwrap_or_default();
+    let oc_ids = opencode.map(|(ids, m)| {
+        merged_meta.extend(m);
+        ids
+    });
+    let kilo_ids = kilo.map(|(ids, m)| {
+        merged_meta.extend(m);
+        ids
+    });
     let next = CatalogCache {
         fetched_at: if changed { now_ms() } else { prior.fetched_at },
-        opencode: opencode.or(prior.opencode),
-        kilo: kilo.or(prior.kilo),
+        opencode: oc_ids.or(prior.opencode),
+        kilo: kilo_ids.or(prior.kilo),
+        meta: if merged_meta.is_empty() { None } else { Some(merged_meta) },
     };
     if changed {
         save_catalog_cache(&next);

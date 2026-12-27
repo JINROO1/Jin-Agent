@@ -3,7 +3,10 @@
 //! attachments, live `todo` / `submit_plan` parsers, extension/MCP listing,
 //! fuzzy matching, risky-command detection, and exact wrapped line counting.
 
-use jin_core::{builtin_provider_presets, JinConfig};
+use jin_core::{
+    build_repo_map, format_compact_tokens, git_diff_staged, git_diff_working,
+    is_free_provider_or_model, JinConfig, ModelContextInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -239,31 +242,29 @@ pub fn save_history(path: &Path, history: &[String]) {
     let _ = std::fs::write(path, body);
 }
 
-/// Looks up the context window size (tokens) for `(provider, model)`.
+/// Resolves full model context metadata using `cfg` (custom > bansos catalog > cache > family > preset > fallback).
+pub fn context_info_for(cfg: &JinConfig, provider: &str, model: &str) -> ModelContextInfo {
+    cfg.resolve_model_context(provider, model)
+}
+
+/// Looks up the real context window size (tokens) for `(provider, model)` using default config/catalogs.
 pub fn context_limit_for(provider: &str, model: &str) -> usize {
-    let m = model.to_ascii_lowercase();
-    if m.contains("gemini-2.5") || m.contains("gpt-4.1") {
-        return 1_000_000;
-    }
-    if m.contains("claude") {
-        return 200_000;
-    }
-    if let Some(p) = builtin_provider_presets()
-        .into_iter()
-        .find(|p| p.id == provider)
-    {
-        return p.compat.max_context_tokens;
-    }
-    128_000
+    JinConfig::default().resolve_model_context(provider, model).context_window
+}
+
+/// Formats a token count compactly (e.g. `18.4k`, `200k`, `1.0M`).
+pub fn format_tokens_compact(tokens: usize) -> String {
+    format_compact_tokens(tokens)
 }
 
 /// Estimates session cost in USD based on rough per-million blended token rates.
+/// Free/local backends (`bansos`, `ollama`, `vllm`, etc.) always report `$0.00`.
 pub fn estimate_cost_usd(provider: &str, model: &str, total_tokens: usize) -> f64 {
-    let p = provider.to_ascii_lowercase();
+    if is_free_provider_or_model(provider, model) {
+        return 0.0;
+    }
     let m = model.to_ascii_lowercase();
-    let rate_per_m = if matches!(p.as_str(), "local-echo" | "ollama" | "lmstudio" | "llamacpp" | "localai" | "vllm") {
-        0.0
-    } else if m.contains("opus") {
+    let rate_per_m = if m.contains("opus") {
         25.0
     } else if m.contains("sonnet") || m.contains("claude") {
         6.0
@@ -279,6 +280,14 @@ pub fn estimate_cost_usd(provider: &str, model: &str, total_tokens: usize) -> f6
         2.0
     };
     (total_tokens as f64 / 1_000_000.0) * rate_per_m
+}
+
+/// Estimates equivalent commercial API spend saved when using free/local models (~$3/1M blended).
+pub fn estimate_savings_usd(provider: &str, model: &str, total_tokens: usize) -> f64 {
+    if !is_free_provider_or_model(provider, model) {
+        return 0.0;
+    }
+    (total_tokens as f64 / 1_000_000.0) * 3.0
 }
 
 /// Git repository snapshot used by the header, sidebar, and `/diff`.
@@ -438,6 +447,162 @@ pub fn suggest_files(workdir: &Path, prefix: &str) -> Vec<String> {
     results.sort();
     results.truncate(12);
     results
+}
+
+/// Built-in smart `@context` mention tokens offered in autocomplete.
+pub const AT_MENTIONS: &[(&str, &str)] = &[
+    ("@diff", "Uncommitted git diff"),
+    ("@staged", "Staged git diff"),
+    ("@errors", "Recent tool/turn errors"),
+    ("@repo", "Compact repository map"),
+];
+
+/// Returns `@context` suggestions (special tokens + matching workspace files).
+pub fn suggest_at_mentions(workdir: &Path, token: &str) -> Vec<(String, String)> {
+    let needle = token.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for (kw, desc) in AT_MENTIONS {
+        let bare = &kw[1..];
+        if needle.is_empty() || bare.starts_with(&needle) || fuzzy_match(bare, &needle) {
+            out.push(((*kw).to_string(), (*desc).to_string()));
+        }
+    }
+    for rel in suggest_files(workdir, token) {
+        out.push((format!("@{rel}"), "file".into()));
+    }
+    out.truncate(12);
+    out
+}
+
+fn cap_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... (truncated)", &s[..end])
+}
+
+fn parse_file_range(spec: &str) -> (&str, Option<(usize, usize)>) {
+    if let Some((path, rest)) = spec.rsplit_once(':') {
+        if path.is_empty() {
+            return (spec, None);
+        }
+        if let Some((a, b)) = rest.split_once('-') {
+            if let (Ok(start), Ok(end)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                if start >= 1 && end >= start {
+                    return (path, Some((start, end)));
+                }
+            }
+        } else if let Ok(line) = rest.parse::<usize>() {
+            if line >= 1 {
+                let start = line.saturating_sub(5).max(1);
+                let end = line.saturating_add(15);
+                return (path, Some((start, end)));
+            }
+        }
+    }
+    (spec, None)
+}
+
+/// Expands inline `@diff`, `@staged`, `@errors`, `@repo`, `@file`, and `@file:start-end`
+/// mentions inside `prompt`, returning `(expanded_prompt, labels_injected)`.
+pub fn expand_at_mentions(
+    prompt: &str,
+    workdir: &Path,
+    recent_errors: &[String],
+) -> (String, Vec<String>) {
+    let mut blocks = Vec::new();
+    let mut labels = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let canon_root = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+
+    for raw_tok in prompt.split_whitespace() {
+        let trimmed = raw_tok.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ')' | ']' | '?'));
+        let Some(spec) = trimmed.strip_prefix('@') else {
+            continue;
+        };
+        if spec.is_empty() || !seen.insert(spec.to_string()) {
+            continue;
+        }
+        match spec.to_ascii_lowercase().as_str() {
+            "diff" => {
+                let diff = git_diff_working(workdir).unwrap_or_default();
+                let body = if diff.trim().is_empty() {
+                    "(working tree diff is empty)".to_string()
+                } else {
+                    cap_utf8(&diff, 16_000)
+                };
+                blocks.push(format!("--- @diff ---\n{body}"));
+                labels.push("@diff".into());
+            }
+            "staged" => {
+                let diff = git_diff_staged(workdir).unwrap_or_default();
+                let body = if diff.trim().is_empty() {
+                    "(staged diff is empty)".to_string()
+                } else {
+                    cap_utf8(&diff, 16_000)
+                };
+                blocks.push(format!("--- @staged ---\n{body}"));
+                labels.push("@staged".into());
+            }
+            "errors" => {
+                let body = if recent_errors.is_empty() {
+                    "(no recent errors in active session)".to_string()
+                } else {
+                    recent_errors
+                        .iter()
+                        .map(|e| format!("- {e}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                blocks.push(format!("--- @errors ---\n{}", cap_utf8(&body, 8_000)));
+                labels.push("@errors".into());
+            }
+            "repo" => {
+                let map = build_repo_map(workdir, 80);
+                blocks.push(format!("--- @repo ---\n{}", cap_utf8(&map, 8_000)));
+                labels.push("@repo".into());
+            }
+            _ => {
+                let (rel_path, range) = parse_file_range(spec);
+                let candidate = workdir.join(rel_path);
+                if !candidate.is_file() {
+                    continue;
+                }
+                let Ok(canon) = std::fs::canonicalize(&candidate) else {
+                    continue;
+                };
+                if !canon.starts_with(&canon_root) {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&canon) else {
+                    continue;
+                };
+                let body = if let Some((start, end)) = range {
+                    text.lines()
+                        .enumerate()
+                        .skip(start.saturating_sub(1))
+                        .take(end.saturating_sub(start) + 1)
+                        .map(|(i, l)| format!("{:>4}| {l}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    text
+                };
+                blocks.push(format!("--- @{spec} ---\n{}", cap_utf8(&body, 16_000)));
+                labels.push(format!("@{spec}"));
+            }
+        }
+    }
+
+    if blocks.is_empty() {
+        (prompt.to_string(), labels)
+    } else {
+        (format!("{prompt}\n\n{}", blocks.join("\n\n")), labels)
+    }
 }
 
 /// Compact summary row for extensions shown in `/ext`.

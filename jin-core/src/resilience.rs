@@ -503,12 +503,33 @@ pub fn build_http_client(proxy_url: Option<&str>, timeout_secs: u64) -> Result<r
     builder.build().map_err(|e| e.to_string())
 }
 
-/// Queries an OpenAI-compatible `/models` endpoint to discover available model IDs dynamically.
-pub async fn fetch_provider_models(
+/// Extracts an optional context window token count from a `/models` JSON entry.
+pub fn extract_model_context_window(item: &Value) -> Option<usize> {
+    for key in ["context_length", "context_window", "max_context_tokens", "input_token_limit", "max_input_tokens"] {
+        if let Some(n) = item.get(key).and_then(Value::as_u64) {
+            if n > 0 {
+                return Some(n as usize);
+            }
+        }
+    }
+    if let Some(n) = item
+        .get("top_provider")
+        .and_then(|tp| tp.get("context_length"))
+        .and_then(Value::as_u64)
+    {
+        if n > 0 {
+            return Some(n as usize);
+        }
+    }
+    None
+}
+
+/// Queries an OpenAI-compatible `/models` endpoint returning `(model_id, context_window)` pairs.
+pub async fn fetch_provider_models_with_meta(
     base_url: &str,
     api_key: Option<&str>,
     proxy_url: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<(String, Option<usize>)>, String> {
     let client = build_http_client(proxy_url, 12)?;
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let mut req = client.get(&url);
@@ -520,16 +541,27 @@ pub async fn fetch_provider_models(
         return Err(format!("HTTP {} from {url}", resp.status()));
     }
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let mut ids = Vec::new();
+    let mut entries = Vec::new();
     if let Some(arr) = body.get("data").and_then(Value::as_array) {
         for item in arr {
             if let Some(id) = item.get("id").and_then(Value::as_str) {
-                ids.push(id.to_string());
+                entries.push((id.to_string(), extract_model_context_window(item)));
             }
         }
     }
-    ids.sort();
-    Ok(ids)
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+/// Queries an OpenAI-compatible `/models` endpoint to discover available model IDs dynamically.
+pub async fn fetch_provider_models(
+    base_url: &str,
+    api_key: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Vec<String>, String> {
+    fetch_provider_models_with_meta(base_url, api_key, proxy_url)
+        .await
+        .map(|entries| entries.into_iter().map(|(id, _)| id).collect())
 }
 
 /// Returns `true` when running inside Termux on Android.

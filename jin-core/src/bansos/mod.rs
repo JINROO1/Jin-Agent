@@ -36,9 +36,9 @@ pub use self::installer::{
 pub use self::models::{
     all_curated_models, ensure_alive_catalog, get_alive_catalog, is_kilo_model,
     kilo_max_tokens_for, known_kilo_models, known_opencode_models, load_catalog_cache,
-    models_cache_file, models_from_cache, parse_catalog_ids, refresh_catalog_cache,
-    refresh_catalog_cache_with_urls, save_catalog_cache, set_alive_catalog, CatalogCache,
-    ModelDef, ProviderApi, RegisteredModel,
+    lookup_model_def, models_cache_file, models_from_cache, parse_catalog_entries,
+    parse_catalog_ids, refresh_catalog_cache, refresh_catalog_cache_with_urls, save_catalog_cache,
+    set_alive_catalog, CachedModelMeta, CatalogCache, ModelDef, ProviderApi, RegisteredModel,
 };
 pub use self::proxy::{
     describe_proxy, get_proxy_state, release_shared_proxy, sanitize_opencode_headers,

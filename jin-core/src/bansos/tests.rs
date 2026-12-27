@@ -349,6 +349,7 @@ fn path_validation_blocks_ssrf_and_path_traversal() {
         fetched_at: 0,
         opencode: Some(ids),
         kilo: None,
+        meta: None,
     });
     assert!(models.iter().any(|m| m.def.id == "openrouter/free"));
 }

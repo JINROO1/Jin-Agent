@@ -58,6 +58,13 @@ pub enum StreamChunk {
         /// JSON arguments string.
         arguments: String,
     },
+    /// Real token usage reported by the provider.
+    Usage {
+        /// Prompt / input tokens processed.
+        input_tokens: usize,
+        /// Completion / output tokens generated.
+        output_tokens: usize,
+    },
     /// Stream completed.
     Done,
 }
@@ -309,6 +316,26 @@ async fn process_anthropic_line(
                     let _ = tx.send(Ok(StreamChunk::ToolCall { id, name, arguments: if args.is_empty() { "{}".to_string() } else { args } })).await;
                 }
             }
+            Some("message_start") => {
+                if let Some(usage) = val.get("message").and_then(|m| m.get("usage")) {
+                    let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+                        + usage.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0)
+                        + usage.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let output = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    if input > 0 || output > 0 {
+                        let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
+                    }
+                }
+            }
+            Some("message_delta") => {
+                if let Some(usage) = val.get("usage") {
+                    let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let output = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    if input > 0 || output > 0 {
+                        let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
+                    }
+                }
+            }
             Some("message_stop") => {
                 if let Some((id, name, args)) = active_tool.take() {
                     if !name.is_empty() {
@@ -352,6 +379,15 @@ async fn emit_anthropic_json_response(
                 }
                 _ => {}
             }
+        }
+    }
+    if let Some(usage) = val.get("usage") {
+        let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+            + usage.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0)
+            + usage.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let output = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+        if input > 0 || output > 0 {
+            let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
         }
     }
     Ok(())
@@ -591,6 +627,13 @@ async fn process_openai_line(
                 return false;
             }
             "response.completed" => {
+                if let Some(usage) = val.get("response").and_then(|r| r.get("usage")) {
+                    let input = usage.get("input_tokens").or_else(|| usage.get("prompt_tokens")).and_then(Value::as_u64).unwrap_or(0);
+                    let output = usage.get("output_tokens").or_else(|| usage.get("completion_tokens")).and_then(Value::as_u64).unwrap_or(0);
+                    if input > 0 || output > 0 {
+                        let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
+                    }
+                }
                 flush_response_tools(response_tools, tx).await;
                 let _ = tx.send(Ok(StreamChunk::Done)).await;
                 return true;
@@ -639,6 +682,13 @@ async fn process_openai_line(
                     }
                 }
             }
+        }
+    }
+    if let Some(usage) = val.get("usage") {
+        let input = usage.get("prompt_tokens").or_else(|| usage.get("input_tokens")).and_then(Value::as_u64).unwrap_or(0);
+        let output = usage.get("completion_tokens").or_else(|| usage.get("output_tokens")).and_then(Value::as_u64).unwrap_or(0);
+        if input > 0 || output > 0 {
+            let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
         }
     }
     false
@@ -699,6 +749,13 @@ async fn emit_openai_json_response(
                 }
                 _ => {}
             }
+        }
+    }
+    if let Some(usage) = val.get("usage") {
+        let input = usage.get("prompt_tokens").or_else(|| usage.get("input_tokens")).and_then(Value::as_u64).unwrap_or(0);
+        let output = usage.get("completion_tokens").or_else(|| usage.get("output_tokens")).and_then(Value::as_u64).unwrap_or(0);
+        if input > 0 || output > 0 {
+            let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
         }
     }
     Ok(())
@@ -839,6 +896,13 @@ async fn emit_gemini_json_payload(
                 let arguments = fc.get("args").map(|a| a.to_string()).unwrap_or_else(|| "{}".to_string());
                 if !name.is_empty() { let _ = tx.send(Ok(StreamChunk::ToolCall { id: uuid::Uuid::new_v4().to_string(), name, arguments })).await; }
             }
+        }
+    }
+    if let Some(usage) = val.get("usageMetadata") {
+        let input = usage.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
+        let output = usage.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(0);
+        if input > 0 || output > 0 {
+            let _ = tx.send(Ok(StreamChunk::Usage { input_tokens: input as usize, output_tokens: output as usize })).await;
         }
     }
     Ok(())
@@ -1074,5 +1138,79 @@ mod tests {
         drop(tx2);
         assert!(matches!(rx2.recv().await, Some(Ok(StreamChunk::Thinking(s))) if s == "why"));
         assert!(matches!(rx2.recv().await, Some(Ok(StreamChunk::Text(s))) if s == "ans"));
+    }
+
+    #[tokio::test]
+    async fn stream_usage_parsing_for_anthropic_openai_and_gemini() {
+        // Anthropic message_start (with cache tokens) + message_delta.
+        let (atx, mut arx) = mpsc::channel(8);
+        let mut active_tool = None;
+        let mut saw_sse = false;
+        let mut raw = String::new();
+        process_anthropic_line(
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":40,"output_tokens":0}}}"#,
+            "anthropic",
+            &mut active_tool,
+            &mut saw_sse,
+            &mut raw,
+            &atx,
+        )
+        .await;
+        process_anthropic_line(
+            r#"data: {"type":"message_delta","usage":{"input_tokens":140,"output_tokens":55}}"#,
+            "anthropic",
+            &mut active_tool,
+            &mut saw_sse,
+            &mut raw,
+            &atx,
+        )
+        .await;
+        drop(atx);
+        assert!(matches!(arx.recv().await, Some(Ok(StreamChunk::Usage { input_tokens: 140, output_tokens: 0 }))));
+        assert!(matches!(arx.recv().await, Some(Ok(StreamChunk::Usage { input_tokens: 140, output_tokens: 55 }))));
+
+        // OpenAI Chat JSON usage fallback + Responses response.completed usage.
+        let (otx, mut orx) = mpsc::channel(8);
+        emit_openai_json_response(
+            r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":210,"completion_tokens":33}}"#,
+            "openai",
+            &otx,
+        )
+        .await
+        .expect("openai json");
+        drop(otx);
+        let _ = orx.recv().await; // Text("ok")
+        assert!(matches!(orx.recv().await, Some(Ok(StreamChunk::Usage { input_tokens: 210, output_tokens: 33 }))));
+
+        let (rtx, mut rrx) = mpsc::channel(8);
+        let mut pt = HashMap::new();
+        let mut rt = HashMap::new();
+        let mut rsaw = false;
+        let mut rraw = String::new();
+        process_openai_line(
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":300,"output_tokens":44}}}"#,
+            "openai",
+            &mut pt,
+            &mut rt,
+            &mut rsaw,
+            &mut rraw,
+            &rtx,
+        )
+        .await;
+        drop(rtx);
+        assert!(matches!(rrx.recv().await, Some(Ok(StreamChunk::Usage { input_tokens: 300, output_tokens: 44 }))));
+
+        // Gemini usageMetadata.
+        let (gtx, mut grx) = mpsc::channel(8);
+        emit_gemini_json_payload(
+            r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":60}}"#,
+            "gemini",
+            &gtx,
+        )
+        .await
+        .expect("gemini json");
+        drop(gtx);
+        let _ = grx.recv().await; // Text("hi")
+        assert!(matches!(grx.recv().await, Some(Ok(StreamChunk::Usage { input_tokens: 500, output_tokens: 60 }))));
     }
 }

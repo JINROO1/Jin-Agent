@@ -16,11 +16,18 @@ pub mod subagent_runner;
 pub mod tools;
 pub mod tools_ext;
 
-pub use agent::{Agent, AgentConfig, AgentEvent};
+pub use agent::{
+    compute_compact_diff, sensitive_action_for, Agent, AgentConfig, AgentEvent, ApprovalDecision,
+    ApprovalHandler, ApprovalRequest,
+};
 pub use ast_match::{search_dir as ast_search_dir, search_source_pattern as ast_search_source, AstMatch};
 pub use checkpoint::{atomic_write_file, CheckpointManager, FileTransaction, TurnCheckpoint};
 pub use compaction::{CompactionReport, ContextCompactor};
-pub use config::{builtin_provider_presets, CustomModelConfig, JinConfig, JinProfile, ModelCompatFlags, ProviderPreset, ProviderProtocol, ThinkingLevel};
+pub use config::{
+    builtin_provider_presets, format_compact_tokens, infer_known_model_context,
+    is_free_provider_or_model, CustomModelConfig, JinConfig, JinProfile, ModelCompatFlags,
+    ModelContextInfo, ProviderPreset, ProviderProtocol, ThinkingLevel,
+};
 pub use error::CoreError;
 pub use memory::{MemoryBank, MemoryEntry, MemoryKind, CASS_API_KEY_ENV};
 pub use project::{
@@ -32,7 +39,8 @@ pub use project::{
 };
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
 pub use resilience::{
-    build_http_client, fetch_provider_models, fuzzy_tool_name, is_read_only_tool, is_termux,
+    build_http_client, extract_model_context_window, fetch_provider_models,
+    fetch_provider_models_with_meta, fuzzy_tool_name, is_read_only_tool, is_termux,
     prune_sessions, repair_tool_call_json, route_model, run_hooks, termux_clipboard_set,
     termux_notify, termux_wake_lock, validate_json_schema_subset, HookConfig, HookEvent,
     LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
@@ -474,5 +482,115 @@ fn run() {
         std::fs::write(tmp.path().join("b.rs"), "pub struct DeltaV2;\n").expect("b2");
         let diff = reg.execute("git_diff", "{}", &ctx).await.expect("git_diff");
         assert!(diff.output.contains("DeltaV2"));
+    }
+
+    #[test]
+    fn dynamic_model_context_priority_scaling_and_free_detection() {
+        let mut cfg = JinConfig::default();
+
+        // Curated bansos catalog windows (real limits, not hardcoded 128k).
+        let hy = cfg.resolve_model_context("bansos", "hy4-flash-free");
+        assert_eq!(hy.context_window, 1_048_576);
+        assert!(hy.is_free);
+        let subq = cfg.resolve_model_context("bansos", "subq-savant-1.4-free");
+        assert_eq!(subq.context_window, 4_194_304);
+        assert!(subq.is_free);
+
+        // Family inference fallback.
+        assert_eq!(cfg.resolve_model_context("gemini", "gemini-2.5-pro").context_window, 1_048_576);
+        assert_eq!(cfg.resolve_model_context("anthropic", "claude-sonnet-4").context_window, 200_000);
+        assert_eq!(cfg.resolve_model_context("ollama", "llama3").context_window, 64_000);
+
+        // Remote model_context_cache overrides family inference.
+        cfg.cache_model_context("openai", "custom-alpha-1", 512_000);
+        let cached = cfg.resolve_model_context("openai", "custom-alpha-1");
+        assert_eq!(cached.context_window, 512_000);
+        assert_eq!(cached.source, "discovered");
+
+        // Explicit custom_models entry overrides everything including bansos catalog.
+        cfg.custom_models.push(CustomModelConfig {
+            provider: "bansos".into(),
+            id: "hy4-flash-free".into(),
+            base_url: None,
+            compat: ModelCompatFlags {
+                max_context_tokens: 300_000,
+                supports_thinking: true,
+                ..Default::default()
+            },
+        });
+        let overridden = cfg.resolve_model_context("bansos", "hy4-flash-free");
+        assert_eq!(overridden.context_window, 300_000);
+        assert_eq!(overridden.source, "custom");
+
+        // Compaction threshold auto-scales to ~80% when untouched default (100_000 or 0).
+        cfg.compaction_threshold = 100_000;
+        assert_eq!(cfg.effective_compaction_threshold(32_000), 25_600);
+        assert_eq!(cfg.effective_compaction_threshold(200_000), 160_000);
+        assert_eq!(cfg.effective_compaction_threshold(1_048_576), 838_860);
+
+        // Explicit custom override is respected and clamped inside [4_000, 90% window].
+        cfg.compaction_threshold = 50_000;
+        assert_eq!(cfg.effective_compaction_threshold(200_000), 50_000);
+        assert_eq!(cfg.effective_compaction_threshold(32_000), 28_800);
+
+        assert!(is_free_provider_or_model("bansos", "any"));
+        assert!(is_free_provider_or_model("ollama", "qwen2.5-coder"));
+        assert!(is_free_provider_or_model("openrouter", "model:free"));
+        assert!(!is_free_provider_or_model("anthropic", "claude-sonnet-4"));
+        assert_eq!(format_compact_tokens(850), "850");
+        assert_eq!(format_compact_tokens(18_400), "18.4k");
+        assert_eq!(format_compact_tokens(1_048_576), "1.0M");
+    }
+
+    #[test]
+    fn bansos_catalog_meta_parsing_and_backward_compat() {
+        let payload = serde_json::json!({
+            "data": [
+                {
+                    "id": "alpha-1m",
+                    "context_length": 1000000,
+                    "max_output_tokens": 32768
+                },
+                {
+                    "id": "beta-nested",
+                    "top_provider": {
+                        "context_length": 262144,
+                        "max_completion_tokens": 16384
+                    }
+                }
+            ]
+        });
+        let (ids, meta) = bansos::parse_catalog_entries(&payload).expect("parsed");
+        assert_eq!(ids, vec!["alpha-1m", "beta-nested"]);
+        assert_eq!(meta["alpha-1m"].context_window, Some(1_000_000));
+        assert_eq!(meta["alpha-1m"].max_tokens, Some(32_768));
+        assert_eq!(meta["beta-nested"].context_window, Some(262_144));
+        assert_eq!(meta["beta-nested"].max_tokens, Some(16_384));
+
+        // Legacy cache JSON without `meta` must still deserialize cleanly.
+        let legacy: bansos::CatalogCache =
+            serde_json::from_str(r#"{"fetched_at":1,"opencode":["big-pickle"],"kilo":null}"#)
+                .expect("legacy cache deserializes");
+        assert!(legacy.meta.is_none());
+        assert_eq!(legacy.opencode.unwrap_or_default(), vec!["big-pickle"]);
+    }
+
+    #[test]
+    fn compact_diff_and_sensitive_action_classification() {
+        let (add, del, diff) = compute_compact_diff("a\nb\nc\n", "a\nB\nc\n", 20);
+        assert_eq!(add, 1);
+        assert_eq!(del, 1);
+        assert!(diff.contains("-b"));
+        assert!(diff.contains("+B"));
+        let (add2, del2, diff2) = compute_compact_diff("a\nb\nc\n", "a\nb\nc\nd\n", 20);
+        assert_eq!(add2, 1);
+        assert_eq!(del2, 0);
+        assert!(diff2.contains("+d"));
+
+        assert!(sensitive_action_for("delete_file", r#"{"path":"foo.rs"}"#).is_some());
+        assert!(sensitive_action_for("git_commit", r#"{"message":"fix"}"#).is_some());
+        assert!(sensitive_action_for("bash", r#"{"command":"rm -rf build"}"#).is_some());
+        assert!(sensitive_action_for("bash", r#"{"command":"cargo test"}"#).is_none());
+        assert!(sensitive_action_for("read", r#"{"path":"Cargo.toml"}"#).is_none());
     }
 }
