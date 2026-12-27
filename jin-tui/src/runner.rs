@@ -366,7 +366,7 @@ pub async fn run_tui_with_options(
         }
     });
 
-    let mut ticker = tokio::time::interval(Duration::from_millis(120));
+    let mut ticker = tokio::time::interval(Duration::from_millis(30));
 
     while !state.should_quit {
         // Dirty-flag rendering: skip redundant redraws while idle (saves battery/CPU on Termux!).
@@ -390,14 +390,8 @@ pub async fn run_tui_with_options(
                 update(&mut state, AppEvent::Tick);
             }
             Some(ae) = agent_rx.recv() => {
-                let mut finished = matches!(ae, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
+                let finished = matches!(ae, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
                 update(&mut state, AppEvent::Agent(ae));
-                while let Ok(ae_next) = agent_rx.try_recv() {
-                    let fin = matches!(ae_next, AgentEvent::Finished { .. } | AgentEvent::Error { .. });
-                    if fin { finished = true; }
-                    update(&mut state, AppEvent::Agent(ae_next));
-                    if fin { finished = true; }
-                }
                 if finished {
                     ctx.cancel_tx = None;
                     ctx.sync_session_from_agent(&mut state).await;
