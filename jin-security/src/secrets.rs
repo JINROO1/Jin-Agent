@@ -177,7 +177,7 @@ impl PermissionRules {
         }
         if is_write {
             if let Some(ref root) = self.workspace_root {
-                let norm_root = std::fs::canonicalize(root).unwrap_or_else(|_| normalize_path(root));
+                let norm_root = resolve_target_for_boundary(root, root);
                 let norm_target = resolve_target_for_boundary(path, &norm_root);
                 if !norm_target.starts_with(&norm_root) {
                     return PermissionDecision::Deny;
@@ -213,6 +213,18 @@ fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+/// Strips Windows verbatim prefix (`\\?\` or `\\?\UNC\`) so lexical path comparisons match cleanly.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Resolves symlinks on the deepest existing ancestor and normalizes remaining segments.
 fn resolve_target_for_boundary(path: &Path, norm_root: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
@@ -222,7 +234,7 @@ fn resolve_target_for_boundary(path: &Path, norm_root: &Path) -> PathBuf {
     };
     let lexical = normalize_path(&joined);
     if let Ok(canon) = std::fs::canonicalize(&lexical) {
-        return canon;
+        return strip_verbatim_prefix(&canon);
     }
     let mut cursor = lexical.as_path();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
@@ -239,10 +251,11 @@ fn resolve_target_for_boundary(path: &Path, norm_root: &Path) -> PathBuf {
         }
     }
     let mut resolved = std::fs::canonicalize(cursor).unwrap_or_else(|_| cursor.to_path_buf());
+    resolved = strip_verbatim_prefix(&resolved);
     for seg in tail.into_iter().rev() {
         resolved.push(seg);
     }
-    normalize_path(&resolved)
+    normalize_path(&strip_verbatim_prefix(&resolved))
 }
 
 /// Computes lowercase hex SHA-256 digest of `bytes`.
@@ -775,6 +788,7 @@ mod tests {
     fn permission_rules_enforce_allow_ask_and_deny() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ws = tmp.path().join("jin-ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
         let rules = PermissionRules {
             workspace_root: Some(ws.clone()),
             ..Default::default()
