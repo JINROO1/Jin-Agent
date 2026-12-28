@@ -22,8 +22,9 @@ pub use codemode::{CodemodeCall, CodemodeCallResult, CodemodeExecutionReport, Co
 pub use error::ExtError;
 pub use js_engine::{evaluate_js, EvalOutcome, ToolInvoker, ToolTrace, DEFAULT_STEP_LIMIT};
 pub use manager::{
-    ExtensionCommandSpec, ExtensionKeybindingSpec, ExtensionManager, ExtensionManifest,
-    ExtensionPanelSpec, ExtensionProviderSpec, ExtensionThemeSpec, ExtensionToolSpec,
+    DesktopDockPanelSpec, DesktopToolbarActionSpec, DesktopUiExtensionSpec, ExtensionCommandSpec,
+    ExtensionKeybindingSpec, ExtensionManager, ExtensionManifest, ExtensionPanelSpec,
+    ExtensionProviderSpec, ExtensionTarget, ExtensionThemeSpec, ExtensionToolSpec,
     ExtensionTouchButtonSpec, ExtensionUiConfigSpec, ExtensionWidgetSpec, LoadedExtension,
 };
 pub use mcp::{
@@ -560,5 +561,82 @@ description = "Run hello_ext"
         )
         .await
         .is_err());
+    }
+
+    #[test]
+    fn extension_targets_keep_tui_and_desktop_ui_strictly_separated() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        let tui_dir = tmp.path().join("tui-widget");
+        std::fs::create_dir_all(&tui_dir).expect("mkdir tui");
+        std::fs::write(
+            tui_dir.join("extension.toml"),
+            r#"
+name = "tui-widget"
+version = "0.1.0"
+[[widgets]]
+id = "w1"
+slot = "status_bar"
+text = "git:{branch}"
+"#,
+        )
+        .expect("write tui ext");
+
+        let desk_dir = tmp.path().join("desk-panel");
+        std::fs::create_dir_all(&desk_dir).expect("mkdir desktop");
+        std::fs::write(
+            desk_dir.join("extension.toml"),
+            r##"
+name = "desk-panel"
+version = "0.1.0"
+[desktop]
+accent_color = "#2dd4bf"
+preview_layout = "split"
+[[desktop.dock_panels]]
+id = "tokens"
+title = "Design Tokens"
+zone = "inspector"
+description = "Inspect live CSS tokens"
+"##,
+        )
+        .expect("write desk ext");
+
+        let shared_dir = tmp.path().join("shared-tool");
+        std::fs::create_dir_all(&shared_dir).expect("mkdir shared");
+        std::fs::write(
+            shared_dir.join("extension.toml"),
+            r#"
+name = "shared-tool"
+version = "0.1.0"
+[[tools]]
+name = "my_shared_tool"
+description = "Shared tool usable from both hosts"
+"#,
+        )
+        .expect("write shared ext");
+
+        let mut tui_mgr = ExtensionManager::new();
+        assert_eq!(
+            tui_mgr
+                .discover_dir_for_target(tmp.path(), ExtensionTarget::Tui)
+                .expect("discover tui"),
+            vec!["shared-tool", "tui-widget"]
+        );
+
+        let mut desk_mgr = ExtensionManager::new();
+        assert_eq!(
+            desk_mgr
+                .discover_dir_for_target(tmp.path(), ExtensionTarget::Desktop)
+                .expect("discover desktop"),
+            vec!["desk-panel", "shared-tool"]
+        );
+
+        for name in ["desk-panel", "shared-tool"] {
+            desk_mgr.acknowledge(name, "ok").expect("ack");
+            desk_mgr.trust(name, "ok").expect("trust");
+        }
+        assert_eq!(desk_mgr.trusted_desktop_specs().len(), 1);
+        assert_eq!(desk_mgr.trusted_desktop_specs()[0].0, "desk-panel");
+        assert!(desk_mgr.trusted_widgets().is_empty());
     }
 }

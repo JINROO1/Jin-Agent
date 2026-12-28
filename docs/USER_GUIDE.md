@@ -131,11 +131,13 @@ Trusted extensions can customize every TUI surface safely:
 - **Commands, Touch Bar & Shortcuts** — Register custom `/` slash commands (`[[commands]]` with `note|toast|panel|prompt` output modes), colored touch-bar buttons (`[[touch_buttons]]`), and global shortcuts (`[[keybindings]]`).
 
 Inside the TUI:
-- `/create extension <prompt>` — Have Jin consult all relevant embedded docs (`self_docs`) and generate a compliant extension under `~/.jin/agent/extensions/<slug>/`.
+- `/create extension <prompt>` — Have Jin consult all relevant embedded docs (`self_docs`) and generate a compliant extension under `~/.jin/agent/extensions/<slug>/` (for terminal UI) or `~/.jin/agent/desktop-extensions/<slug>/` (for Jin Desktop Tauri v2).
 - `/ext` — Manage discovered extensions, trust/kill state (auto-reloads UI live), tools, and MCP servers.
 - `/ext refresh` — Hot-reload all trusted extension UI overrides, widgets, commands, touch buttons, and keybindings without restarting.
 - `/ext panel <id>` — Open a trusted extension UI modal backed by a shell command or sandboxed `.wasm` module.
 - `/theme <name>` — Apply any of the 29 built-in themes, 7 AMOLED `#000000` palettes, or a trusted extension `[[themes]]` entry.
+
+> **Jin Desktop (Tauri v2):** Installable desktop builds share the exact same Rust core, sessions, API keys, and functional `[[tools]]`/`[[providers]]` extensions, while keeping desktop UI extensions (`[desktop]`, `target = "desktop"`) isolated in `~/.jin/agent/desktop-extensions/`. See [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/DESKTOP_DESIGN.md`](DESKTOP_DESIGN.md).
 
 ---
 

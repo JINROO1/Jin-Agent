@@ -1,5 +1,9 @@
 # Neo-Terminal TUI Design (`jin-tui`)
 
+> This guide covers the **terminal UI (`jin-tui`)** only. For the **Jin Desktop (Tauri v2)** workbench, expandable Live Preview, and desktop-only extensions, see [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md) and [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
+
+![Jin Terminal TUI mockup showing monospace diffs and Inspector sidebar](assets/mockups/terminal-tui-mockup.jpg)
+
 `jin-tui` implements an Elm-architecture terminal UI built on `ratatui 0.29` and `crossterm 0.28`, featuring a dedicated input thread, `tokio::sync::mpsc` event channels, **dirty-flag rendering** (low CPU/battery usage on Termux/mobile), and an RAII `TerminalGuard` that restores raw mode, alternate screen, mouse capture, and bracketed paste cleanly on exit.
 
 ## Module Architecture

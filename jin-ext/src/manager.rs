@@ -45,6 +45,87 @@ pub struct ExtensionProviderSpec {
     pub api_key_env: String,
 }
 
+/// Runtime UI target for an extension manifest.
+///
+/// Functional-only extensions (`[[tools]]`, `[[providers]]`) default to `Both`
+/// when `target` is omitted. Extensions that declare terminal UI surfaces
+/// (`[ui]`, `[[widgets]]`, `[[touch_buttons]]`, `[[panels]]`, `[[commands]]`,
+/// `[[keybindings]]`, `[[themes]]`) default to `Tui` so they never leak into
+/// Jin Desktop (Tauri v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtensionTarget {
+    /// Terminal UI extension (`jin-tui`, `~/.jin/agent/extensions/`).
+    Tui,
+    /// Desktop UI extension (`jin-desktop`, `~/.jin/agent/desktop-extensions/`).
+    Desktop,
+    /// Host-agnostic functional extension (`[[tools]]`, `[[providers]]`).
+    Both,
+}
+
+impl ExtensionTarget {
+    /// Returns true if an extension targeting `self` should load on `host`.
+    pub fn matches_host(self, host: ExtensionTarget) -> bool {
+        match (self, host) {
+            (ExtensionTarget::Both, _) | (_, ExtensionTarget::Both) => true,
+            (a, b) => a == b,
+        }
+    }
+}
+
+/// Declarative desktop-only UI extension surface (`[desktop]` in `extension.toml`).
+/// Kept intentionally separate from terminal `[ui]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DesktopUiExtensionSpec {
+    /// Optional accent color override (`#RRGGBB`) for Jin Desktop.
+    #[serde(default)]
+    pub accent_color: Option<String>,
+    /// Optional CSS custom property overrides (`--jin-*` variables only).
+    #[serde(default)]
+    pub css_vars: HashMap<String, String>,
+    /// Optional custom dockable panel entries exposed in the desktop sidebar/workbench.
+    #[serde(default)]
+    pub dock_panels: Vec<DesktopDockPanelSpec>,
+    /// Optional toolbar action buttons added to the desktop workspace bar.
+    #[serde(default)]
+    pub toolbar_actions: Vec<DesktopToolbarActionSpec>,
+    /// Optional preferred desktop preview layout: `"split"`, `"expanded"`, or `"hidden"`.
+    #[serde(default)]
+    pub preview_layout: Option<String>,
+}
+
+/// Dockable panel descriptor for desktop-only extensions (`[[desktop.dock_panels]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopDockPanelSpec {
+    /// Unique panel identifier.
+    pub id: String,
+    /// Human-readable title displayed in the desktop UI.
+    pub title: String,
+    /// Target zone: `"inspector"`, `"drawer"`, or `"preview_tab"`.
+    #[serde(default = "default_desktop_zone")]
+    pub zone: String,
+    /// Relative entry HTML/path inside the extension directory (confined on load).
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// Short description shown in Desktop Extensions manager.
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_desktop_zone() -> String { "inspector".into() }
+
+/// Desktop toolbar button descriptor (`[[desktop.toolbar_actions]]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopToolbarActionSpec {
+    /// Short button label.
+    pub label: String,
+    /// Action command or panel ID triggered when clicked.
+    pub action: String,
+    /// Optional tooltip description.
+    #[serde(default)]
+    pub tooltip: String,
+}
+
 /// Parsed `extension.toml` manifest file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionManifest {
@@ -55,6 +136,11 @@ pub struct ExtensionManifest {
     /// Short description.
     #[serde(default)]
     pub description: String,
+    /// Optional explicit runtime target (`"tui"`, `"desktop"`, or `"both"`).
+    /// Defaults to `"tui"` when any terminal UI section is declared, `"desktop"`
+    /// when `[desktop]` is declared, or `"both"` for functional-only manifests.
+    #[serde(default)]
+    pub target: Option<ExtensionTarget>,
     /// Declared capability identifiers (e.g. `fs:read`, `net:http`).
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -64,30 +150,65 @@ pub struct ExtensionManifest {
     /// Optional LLM providers contributed by this extension.
     #[serde(default)]
     pub providers: Vec<ExtensionProviderSpec>,
-    /// Optional UI theme name or relative TOML theme file provided by this extension.
+    /// Optional UI theme name or relative TOML theme file provided by this extension (TUI).
     #[serde(default)]
     pub theme: Option<String>,
-    /// Optional custom UI theme palettes contributed by this extension.
+    /// Optional custom UI theme palettes contributed by this extension (TUI).
     #[serde(default)]
     pub themes: Vec<ExtensionThemeSpec>,
-    /// Optional interactive UI panels/modals contributed by this extension.
+    /// Optional interactive UI panels/modals contributed by this extension (TUI).
     #[serde(default)]
     pub panels: Vec<ExtensionPanelSpec>,
-    /// Optional custom slash commands contributed by this extension (`[[commands]]`).
+    /// Optional custom slash commands contributed by this extension (`[[commands]]`, TUI).
     #[serde(default)]
     pub commands: Vec<ExtensionCommandSpec>,
-    /// Optional custom UI widgets injected into header, sidebar, welcome, footer, or status_bar (`[[widgets]]`).
+    /// Optional custom UI widgets injected into header, sidebar, welcome, footer, or status_bar (`[[widgets]]`, TUI).
     #[serde(default)]
     pub widgets: Vec<ExtensionWidgetSpec>,
-    /// Optional quick-action touch bar buttons (`[[touch_buttons]]`).
+    /// Optional quick-action touch bar buttons (`[[touch_buttons]]`, TUI).
     #[serde(default)]
     pub touch_buttons: Vec<ExtensionTouchButtonSpec>,
-    /// Optional global TUI keybindings bound to slash commands (`[[keybindings]]`).
+    /// Optional global TUI keybindings bound to slash commands (`[[keybindings]]`, TUI).
     #[serde(default)]
     pub keybindings: Vec<ExtensionKeybindingSpec>,
-    /// Optional TUI chrome, layout, and modal overrides (`[ui]`).
+    /// Optional TUI chrome, layout, and modal overrides (`[ui]`, TUI only).
     #[serde(default)]
     pub ui: Option<ExtensionUiConfigSpec>,
+    /// Optional Desktop UI extension settings (`[desktop]`, Jin Desktop / Tauri v2 only).
+    #[serde(default)]
+    pub desktop: Option<DesktopUiExtensionSpec>,
+}
+
+impl ExtensionManifest {
+    /// Returns true if the manifest declares any terminal UI (`jin-tui`) surface.
+    pub fn has_tui_surface(&self) -> bool {
+        self.ui.is_some()
+            || self.theme.is_some()
+            || !self.themes.is_empty()
+            || !self.panels.is_empty()
+            || !self.commands.is_empty()
+            || !self.widgets.is_empty()
+            || !self.touch_buttons.is_empty()
+            || !self.keybindings.is_empty()
+    }
+
+    /// Returns true if the manifest declares any desktop UI (`jin-desktop`) surface.
+    pub fn has_desktop_surface(&self) -> bool {
+        self.desktop.is_some()
+    }
+
+    /// Resolves the effective runtime target without mixing TUI and Desktop UI extensions.
+    pub fn effective_target(&self) -> ExtensionTarget {
+        if let Some(explicit) = self.target {
+            return explicit;
+        }
+        match (self.has_tui_surface(), self.has_desktop_surface()) {
+            (true, false) => ExtensionTarget::Tui,
+            (false, true) => ExtensionTarget::Desktop,
+            (true, true) => ExtensionTarget::Both,
+            (false, false) => ExtensionTarget::Both,
+        }
+    }
 }
 
 /// Custom UI theme palette declared in `extension.toml` (`[[themes]]`).
@@ -330,6 +451,39 @@ impl ExtensionManager {
         Ok(discovered)
     }
 
+    /// Discovers only extensions whose `effective_target()` matches `host_target`
+    /// (keeping terminal UI extensions out of desktop and desktop UI extensions out of TUI).
+    pub fn discover_dir_for_target(
+        &mut self,
+        dir: &Path,
+        host_target: ExtensionTarget,
+    ) -> Result<Vec<String>, ExtError> {
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut discovered = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let manifest_path = path.join("extension.toml");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&manifest_path)?;
+            let manifest: ExtensionManifest = toml::from_str(&raw)?;
+            if !manifest.effective_target().matches_host(host_target) {
+                continue;
+            }
+            let name = self.register_manifest_file(&manifest_path)?;
+            discovered.push(name);
+        }
+        discovered.sort();
+        Ok(discovered)
+    }
+
     /// Reads, validates, and registers a single `extension.toml` in the `Pending` state.
     pub fn register_manifest_file(&mut self, manifest_path: &Path) -> Result<String, ExtError> {
         let raw = std::fs::read_to_string(manifest_path)?;
@@ -557,6 +711,31 @@ impl ExtensionManager {
             }
         }
         out
+    }
+
+    /// Returns all trusted extensions compatible with `host_target` (never mixing
+    /// TUI-only and Desktop-only UI extensions).
+    pub fn trusted_for_target(&self, host_target: ExtensionTarget) -> Vec<(&LoadedExtension, ExtensionTrustState)> {
+        self.list()
+            .into_iter()
+            .filter(|(ext, state)| {
+                *state == ExtensionTrustState::Trusted
+                    && ext.manifest.effective_target().matches_host(host_target)
+            })
+            .collect()
+    }
+
+    /// Returns all trusted Desktop UI specs (`[desktop]`) from extensions targeting `Desktop` or `Both`.
+    pub fn trusted_desktop_specs(&self) -> Vec<(String, DesktopUiExtensionSpec)> {
+        self.trusted_for_target(ExtensionTarget::Desktop)
+            .into_iter()
+            .filter_map(|(ext, _)| {
+                ext.manifest
+                    .desktop
+                    .as_ref()
+                    .map(|spec| (ext.manifest.name.clone(), spec.clone()))
+            })
+            .collect()
     }
 
     /// Returns the immutable trust lifecycle audit log.

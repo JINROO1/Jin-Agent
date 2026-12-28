@@ -22,12 +22,27 @@
 
 ---
 
-## ✨ Animated Interface Previews
+## ✨ Animated Interface Previews (Terminal TUI vs. Desktop)
 
-> **Note:** All graphics and badges in this repository are **100% local SVGs** (zero external badge/CDN requests, so they never break on mobile, VPNs, or offline). The previews below are animated vector mockups built from the real `neo-terminal` palette (`jin-tui/src/themes.rs`) and layout (`jin-tui/src/ui.rs`). See [`docs/assets/README.md`](docs/assets/README.md) to record live terminal GIFs with VHS.
+> **Note:** Jin Agent ships two **distinct, purpose-built interfaces** sharing the same pure-Rust engine (`jin-core`, `jin-security`, `jin-subagent`, `jin-ext`). Visual mockups and UI extensions are kept **strictly separated** between the Terminal TUI and Jin Desktop (Tauri v2). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+### Jin Terminal (Neo-Terminal TUI — `jin-tui`)
 
 <p align="center">
   <img src="docs/assets/demo-main.svg" alt="Animated Neo-Terminal workspace preview with live SSE streaming, self_docs, subagents, diffs, and Inspector sidebar" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/mockups/terminal-tui-mockup.jpg" alt="Standalone Jin Terminal TUI visual mockup showing monospace diffs and Inspector column" width="88%" />
+</p>
+
+### Jin Desktop (Tauri v2 — `jin-desktop`)
+
+Cross-platform installable desktop workbench (Windows `.msi`/`.exe`, macOS `.dmg`, Linux `.AppImage`/`.deb`) featuring a **docked mini Live Preview** that expands to a full responsive canvas (`1440 / 768 / 390`). Read [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md).
+
+<p align="center">
+  <img src="docs/assets/mockups/desktop-workbench.jpg" alt="Jin Desktop split workbench mockup with agent conversation, unified diff, and docked mini Live Preview" width="49%" />
+  <img src="docs/assets/mockups/desktop-preview-expanded.jpg" alt="Jin Desktop expanded Live Preview mockup with viewport switcher and compact prompt rail" width="49%" />
 </p>
 
 ---
@@ -210,8 +225,10 @@ jin --provider bansos --model kilo-auto/free
 
 ## 📚 Documentation (Also Embedded in Binary)
 
-- [`docs/EXTENSION_GUIDE.md`](docs/EXTENSION_GUIDE.md) — Complete guide for authoring extensions, full TUI customization (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`), sandboxed WASM plugins, custom themes, UI panels, providers, MCP servers, `SKILL.md`, and `codemode`.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Dual-host architecture separating the shared Rust engine from Terminal (`jin-tui`) and Desktop (`jin-desktop`, Tauri v2) UI layers and extension directories.
+- [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md) — Jin Desktop visual system, expandable Live Preview contract, separated desktop mockups, and `[desktop]` extensions.
+- [`docs/EXTENSION_GUIDE.md`](docs/EXTENSION_GUIDE.md) — Complete guide for authoring `tui`, `desktop`, and `both` extensions, sandboxed WASM plugins, custom themes, UI panels, providers, MCP servers, `SKILL.md`, and `codemode`.
 - [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Detailed CLI, `config.toml`, `/provider`, `/agent`, `/lang`, `/ext`, hooks, MCP, RPC, and Termux reference.
 - [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md) — `jin-tui` architecture, themes, extension UI slots, 23 modals, keybindings, and slash commands.
-- [`docs/assets/README.md`](docs/assets/README.md) — Local SVG assets and VHS live GIF capture instructions.
-- [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) — Multi-platform CI, automated releases, SBOM SPDX, and PR review workflow.
+- [`docs/assets/README.md`](docs/assets/README.md) — Local SVG assets, mockups, and VHS live GIF capture instructions.
+- [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) — Multi-platform CI, automated releases, desktop installers (`desktop-release.yml`), SBOM SPDX, and PR review workflow.

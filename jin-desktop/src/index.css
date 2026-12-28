@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root,
+html[data-theme="obsidian"] {
+  color-scheme: dark;
+  --jin-bg: #0b0f14;
+  --jin-surface: #10151d;
+  --jin-surface-elevated: #151c26;
+  --jin-border: #1e2733;
+  --jin-border-strong: #2b3748;
+  --jin-fg: #e7edf4;
+  --jin-muted: #8b98a8;
+  --jin-subtle: #5f6d7f;
+  --jin-accent: #2dd4bf;
+  --jin-accent-fg: #06211e;
+  --jin-accent-soft: rgba(45, 212, 191, 0.12);
+  --jin-ok: #34d399;
+  --jin-warn: #f59e0b;
+  --jin-err: #f87171;
+  --jin-diff-add-bg: rgba(52, 211, 153, 0.11);
+  --jin-diff-del-bg: rgba(248, 113, 113, 0.12);
+}
+
+html[data-theme="paper"] {
+  color-scheme: light;
+  --jin-bg: #f6f7f9;
+  --jin-surface: #ffffff;
+  --jin-surface-elevated: #eef1f5;
+  --jin-border: #e1e6ed;
+  --jin-border-strong: #cbd3df;
+  --jin-fg: #0f172a;
+  --jin-muted: #526074;
+  --jin-subtle: #78859a;
+  --jin-accent: #0d9488;
+  --jin-accent-fg: #f0fdfa;
+  --jin-accent-soft: rgba(13, 148, 136, 0.1);
+  --jin-ok: #15803d;
+  --jin-warn: #b45309;
+  --jin-err: #dc2626;
+  --jin-diff-add-bg: rgba(22, 163, 74, 0.1);
+  --jin-diff-del-bg: rgba(220, 38, 38, 0.09);
+}
+
+html[data-theme="graphite"] {
+  color-scheme: dark;
+  --jin-bg: #111113;
+  --jin-surface: #18181b;
+  --jin-surface-elevated: #202024;
+  --jin-border: #27272a;
+  --jin-border-strong: #3a3a40;
+  --jin-fg: #f4f4f5;
+  --jin-muted: #9898a2;
+  --jin-subtle: #6b6b76;
+  --jin-accent: #38bdf8;
+  --jin-accent-fg: #06202e;
+  --jin-accent-soft: rgba(56, 189, 248, 0.12);
+  --jin-ok: #4ade80;
+  --jin-warn: #fbbf24;
+  --jin-err: #fb7185;
+  --jin-diff-add-bg: rgba(74, 222, 128, 0.1);
+  --jin-diff-del-bg: rgba(251, 113, 133, 0.11);
+}
+
+html[data-theme="amoled"] {
+  color-scheme: dark;
+  --jin-bg: #000000;
+  --jin-surface: #090b0e;
+  --jin-surface-elevated: #11151b;
+  --jin-border: #1b222c;
+  --jin-border-strong: #293342;
+  --jin-fg: #f1f5f9;
+  --jin-muted: #8a97a8;
+  --jin-subtle: #5c6878;
+  --jin-accent: #34d399;
+  --jin-accent-fg: #022116;
+  --jin-accent-soft: rgba(52, 211, 153, 0.12);
+  --jin-ok: #4ade80;
+  --jin-warn: #facc15;
+  --jin-err: #f87171;
+  --jin-diff-add-bg: rgba(74, 222, 128, 0.11);
+  --jin-diff-del-bg: rgba(248, 113, 113, 0.12);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background-color: var(--jin-bg);
+    color: var(--jin-fg);
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: 0.005em;
+  }
+
+  html.dark body {
+    letter-spacing: 0.01em;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.jin-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.jin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.jin-scroll::-webkit-scrollbar-thumb {
+  background: var(--jin-border-strong);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

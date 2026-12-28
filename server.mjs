@@ -1,15 +1,43 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const REAL_ROOT = fs.realpathSync(ROOT);
+const DIST_DIR = path.join(ROOT, 'jin-desktop', 'dist');
+const ASSETS_DIR = path.join(ROOT, 'docs', 'assets');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 
-const ALLOWED_EXTS = new Set(['.rs', '.toml', '.md', '.txt', '.sh', '.ps1', '.json']);
-const SKIP_DIRS = new Set(['target', 'node_modules', '.git', '.github', 'dist']);
+const ALLOWED_TEXT_EXTS = new Set([
+  '.rs', '.toml', '.md', '.txt', '.sh', '.ps1', '.json', '.ts', '.tsx', '.js', '.css', '.html', '.yml', '.yaml',
+]);
+const SKIP_DIRS = new Set(['target', 'node_modules', '.git', 'dist']);
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+};
+
+const DOC_REGISTRY = [
+  { path: 'docs/ARCHITECTURE.md', alias: 'architecture', title: 'Dual-Host Architecture (Desktop & Terminal)' },
+  { path: 'docs/DESKTOP_DESIGN.md', alias: 'desktop', title: 'Jin Desktop Design (Tauri v2 & Live Preview)' },
+  { path: 'docs/EXTENSION_GUIDE.md', alias: 'extension', title: 'Extension, WASM, Theme, Panel, Skill & MCP Guide' },
+  { path: 'docs/TUI_DESIGN.md', alias: 'tui', title: 'Neo-Terminal TUI Design (Themes, 23 Modals, i18n)' },
+  { path: 'docs/USER_GUIDE.md', alias: 'user', title: 'User Guide (CLI, TUI, Providers, Agents, Termux)' },
+  { path: 'README.md', alias: 'readme', title: 'Jin Agent Overview' },
+];
 
 function listWorkspaceFiles(dir = ROOT, out = []) {
   let entries;
@@ -30,8 +58,8 @@ function listWorkspaceFiles(dir = ROOT, out = []) {
       listWorkspaceFiles(full, out);
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();
-      if (!ALLOWED_EXTS.has(ext) && entry.name !== 'Cargo.toml') continue;
-      if (entry.name === 'server.mjs' || entry.name === 'package.json') continue;
+      if (!ALLOWED_TEXT_EXTS.has(ext) && entry.name !== 'Cargo.toml') continue;
+      if (entry.name === 'server.mjs' || entry.name === 'package-lock.json') continue;
       const stat = fs.statSync(full);
       const rel = path.relative(ROOT, full).replace(/\\/g, '/');
       out.push({ path: rel, bytes: stat.size });
@@ -44,7 +72,7 @@ function readWorkspaceSummary() {
   const files = listWorkspaceFiles();
   const cargoPath = path.join(ROOT, 'Cargo.toml');
   let version = '1.0.2';
-  const crates = [];
+  const crateNames = [];
   if (fs.existsSync(cargoPath)) {
     const raw = fs.readFileSync(cargoPath, 'utf8');
     const verMatch = raw.match(/^\s*version\s*=\s*"([^"]+)"/m);
@@ -52,26 +80,33 @@ function readWorkspaceSummary() {
     const membersMatch = raw.match(/members\s*=\s*\[([\s\S]*?)\]/);
     if (membersMatch) {
       for (const m of membersMatch[1].matchAll(/"([^"]+)"/g)) {
-        const name = m[1];
-        const crateFiles = files.filter((f) => f.path.startsWith(`${name}/`));
-        const rsCount = crateFiles.filter((f) => f.path.endsWith('.rs')).length;
-        const totalBytes = crateFiles.reduce((acc, f) => acc + f.bytes, 0);
-        crates.push({ name, files: crateFiles.length, rsFiles: rsCount, bytes: totalBytes });
+        crateNames.push(m[1]);
       }
     }
   }
-  const rsFiles = files.filter((f) => f.path.endsWith('.rs'));
+  if (fs.existsSync(path.join(ROOT, 'jin-desktop'))) {
+    crateNames.push('jin-desktop');
+  }
+  const crates = crateNames.map((name) => {
+    const crateFiles = files.filter((f) => f.path.startsWith(`${name}/`));
+    return {
+      name,
+      files: crateFiles.length,
+      rsFiles: crateFiles.filter((f) => f.path.endsWith('.rs')).length,
+      bytes: crateFiles.reduce((acc, f) => acc + f.bytes, 0),
+    };
+  });
   return {
     name: 'Jin Agent',
     version,
     crates,
     totalFiles: files.length,
-    rustFiles: rsFiles.length,
+    rustFiles: files.filter((f) => f.path.endsWith('.rs')).length,
     files,
   };
 }
 
-function safeReadFile(relPath) {
+function safeReadTextFile(baseDir, realBaseDir, relPath) {
   if (!relPath || typeof relPath !== 'string' || relPath.includes('\0')) {
     return { status: 400, error: 'Invalid path' };
   }
@@ -81,12 +116,11 @@ function safeReadFile(relPath) {
     return { status: 403, error: 'Path not allowed' };
   }
   const ext = path.extname(normalized).toLowerCase();
-  if (!ALLOWED_EXTS.has(ext)) {
+  if (!ALLOWED_TEXT_EXTS.has(ext)) {
     return { status: 403, error: 'File type not allowed' };
   }
-  const resolved = path.resolve(ROOT, normalized);
-  const relCheck = path.relative(ROOT, resolved);
-  if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+  const resolved = path.resolve(baseDir, normalized);
+  if (!resolved.startsWith(realBaseDir + path.sep)) {
     return { status: 403, error: 'Path outside workspace' };
   }
   let stat;
@@ -104,165 +138,122 @@ function safeReadFile(relPath) {
   } catch {
     return { status: 404, error: 'File not found' };
   }
-  const realRel = path.relative(REAL_ROOT, real);
-  if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+  if (!real.startsWith(realBaseDir + path.sep)) {
     return { status: 403, error: 'Path outside workspace' };
   }
   if (stat.size > 512 * 1024) {
     return { status: 413, error: 'File too large to preview' };
   }
-  const content = fs.readFileSync(real, 'utf8');
-  return { status: 200, path: normalized, bytes: stat.size, content };
+  return { status: 200, path: normalized, bytes: stat.size, content: fs.readFileSync(real, 'utf8') };
 }
 
-const HTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Jin Agent — Rust Workspace</title>
-  <style>
-    :root { color-scheme: dark; --bg: #0c0f14; --panel: #131820; --line: #232b36; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
-    header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
-    header span { font-size: 12px; color: var(--muted); }
-    .meta { display: flex; gap: 16px; padding: 10px 20px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-    .meta strong { color: var(--text); }
-    main { flex: 1; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
-    aside { border-right: 1px solid var(--line); overflow-y: auto; background: var(--panel); padding: 12px; }
-    aside h2 { margin: 12px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-    aside h2:first-child { margin-top: 0; }
-    .crates { display: grid; gap: 4px; margin-bottom: 12px; }
-    .crate { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; display: flex; justify-content: space-between; font-size: 12px; cursor: pointer; background: var(--bg); color: var(--text); text-align: left; }
-    .crate:hover, .crate.active { border-color: var(--accent); color: var(--accent); }
-    .filter { width: 100%; padding: 6px 8px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
-    .files { display: grid; gap: 2px; }
-    .file { background: transparent; border: none; color: var(--muted); font: inherit; font-size: 12px; text-align: left; padding: 4px 6px; border-radius: 4px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .file:hover { background: #1c2430; color: var(--text); }
-    .file.active { background: #1c2430; color: var(--accent); }
-    section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-    .viewer-bar { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
-    pre { margin: 0; padding: 16px; overflow: auto; flex: 1; font-size: 12px; line-height: 1.55; white-space: pre; tab-size: 4; }
-    .hint { color: var(--ok); }
-    @media (max-width: 760px) { main { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; } aside { border-right: none; border-bottom: 1px solid var(--line); } }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>Jin Agent <span id="ver"></span></h1>
-    <span>Pure Rust Workspace (web simulation removed)</span>
-  </header>
-  <div class="meta">
-    <span>Crates: <strong id="crate-count">-</strong></span>
-    <span>Rust files: <strong id="rs-count">-</strong></span>
-    <span>Run locally: <strong class="hint">cargo build --release &amp;&amp; cargo test --workspace</strong></span>
-  </div>
-  <main>
-    <aside>
-      <h2>Crates</h2>
-      <div class="crates" id="crates"></div>
-      <h2>Files</h2>
-      <input class="filter" id="filter" placeholder="Filter files..." />
-      <div class="files" id="files"></div>
-    </aside>
-    <section>
-      <div class="viewer-bar"><span id="active-path">Select a file</span><span id="active-bytes"></span></div>
-      <pre id="code">Loading workspace...</pre>
-    </section>
-  </main>
-  <script>
-    const state = { files: [], crateFilter: '', activePath: '' };
-    const cratesEl = document.getElementById('crates');
-    const filesEl = document.getElementById('files');
-    const filterEl = document.getElementById('filter');
-    const codeEl = document.getElementById('code');
-    const pathEl = document.getElementById('active-path');
-    const bytesEl = document.getElementById('active-bytes');
+function serveStaticConfined(res, method, baseDir, reqRelPath) {
+  let realBase;
+  try {
+    realBase = fs.realpathSync(baseDir);
+  } catch {
+    return false;
+  }
+  const cleanRel = decodeURIComponent(reqRelPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  if (cleanRel.includes('\0')) return false;
+  const parts = cleanRel.split('/').filter(Boolean);
+  if (parts.some((p) => p === '.' || p === '..' || p.startsWith('.'))) return false;
+  const resolved = path.resolve(realBase, parts.join('/'));
+  if (resolved !== realBase && !resolved.startsWith(realBase + path.sep)) return false;
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  const realFile = fs.realpathSync(resolved);
+  if (!realFile.startsWith(realBase + path.sep)) return false;
+  const ext = path.extname(realFile).toLowerCase();
+  const mime = MIME_TYPES[ext];
+  if (!mime) return false;
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
+  });
+  if (method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  fs.createReadStream(realFile).pipe(res);
+  return true;
+}
 
-    function renderFiles() {
-      const q = filterEl.value.trim().toLowerCase();
-      const filtered = state.files.filter((f) => {
-        if (state.crateFilter && !f.path.startsWith(state.crateFilter + '/')) return false;
-        if (q && !f.path.toLowerCase().includes(q)) return false;
-        return true;
+function scanExtensionsDir(dir, hostTarget) {
+  const results = [];
+  if (!fs.existsSync(dir)) return results;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return results;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const manifestPath = path.join(dir, entry.name, 'extension.toml');
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const raw = fs.readFileSync(manifestPath, 'utf8');
+      const name = raw.match(/^\s*name\s*=\s*"([^"]+)"/m)?.[1] || entry.name;
+      const version = raw.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1] || '0.0.0';
+      const description = raw.match(/^\s*description\s*=\s*"([^"]*)"/m)?.[1] || '';
+      const explicitTarget = raw.match(/^\s*target\s*=\s*"(tui|desktop|both)"/m)?.[1];
+      const hasDesktopUi = /^\s*\[desktop\]/m.test(raw);
+      const hasTuiUi = /^\s*(\[ui\]|\[\[(widgets|touch_buttons|panels|commands|keybindings|themes)\]\])/m.test(raw);
+      const toolsCount = (raw.match(/^\s*\[\[tools\]\]/gm) || []).length;
+      const providersCount = (raw.match(/^\s*\[\[providers\]\]/gm) || []).length;
+      const effective =
+        explicitTarget ||
+        (hasTuiUi && !hasDesktopUi ? 'tui' : hasDesktopUi && !hasTuiUi ? 'desktop' : 'both');
+      if (effective !== 'both' && effective !== hostTarget) continue;
+      results.push({
+        name,
+        version,
+        description,
+        target: effective,
+        trustState: 'pending',
+        capabilities: [],
+        toolsCount,
+        providersCount,
+        hasDesktopUi,
+        hasTuiUi,
+        sourceDir: dir,
       });
-      filesEl.replaceChildren();
-      for (const f of filtered) {
-        const btn = document.createElement('button');
-        btn.className = 'file' + (f.path === state.activePath ? ' active' : '');
-        btn.textContent = f.path;
-        btn.title = f.path;
-        btn.onclick = () => openFile(f.path);
-        filesEl.appendChild(btn);
-      }
+    } catch {
+      // ignore malformed manifests
     }
+  }
+  return results;
+}
 
-    async function openFile(filePath) {
-      state.activePath = filePath;
-      renderFiles();
-      pathEl.textContent = filePath;
-      bytesEl.textContent = '';
-      codeEl.textContent = 'Loading...';
-      const res = await fetch('/api/file?path=' + encodeURIComponent(filePath));
-      const data = await res.json();
-      if (!res.ok) {
-        codeEl.textContent = data.error || 'Failed to read file';
-        return;
-      }
-      bytesEl.textContent = data.bytes.toLocaleString() + ' bytes';
-      codeEl.textContent = data.content;
+function readSeparatedExtensions() {
+  const jinHome = path.join(os.homedir(), '.jin', 'agent');
+  const desktopDir = path.join(jinHome, 'desktop-extensions');
+  const terminalDir = path.join(jinHome, 'extensions');
+  const deskFound = scanExtensionsDir(desktopDir, 'desktop');
+  const tuiFound = scanExtensionsDir(terminalDir, 'tui');
+
+  const desktopExtensions = deskFound.filter((e) => e.target === 'desktop' || e.hasDesktopUi);
+  const terminalExtensions = tuiFound.filter((e) => e.target === 'tui' || e.hasTuiUi);
+  const sharedMap = new Map();
+  for (const e of [...deskFound, ...tuiFound]) {
+    if (e.target === 'both' && !e.hasDesktopUi && !e.hasTuiUi) {
+      sharedMap.set(e.name, e);
     }
-
-    async function init() {
-      const res = await fetch('/api/workspace');
-      const data = await res.json();
-      document.getElementById('ver').textContent = 'v' + data.version;
-      document.getElementById('crate-count').textContent = String(data.crates.length);
-      document.getElementById('rs-count').textContent = String(data.rustFiles);
-      state.files = data.files;
-
-      const allBtn = document.createElement('button');
-      allBtn.className = 'crate active';
-      allBtn.textContent = 'All crates (' + data.totalFiles + ')';
-      allBtn.onclick = () => {
-        state.crateFilter = '';
-        for (const el of cratesEl.children) el.classList.remove('active');
-        allBtn.classList.add('active');
-        renderFiles();
-      };
-      cratesEl.appendChild(allBtn);
-
-      for (const c of data.crates) {
-        const btn = document.createElement('button');
-        btn.className = 'crate';
-        const left = document.createElement('span');
-        left.textContent = c.name;
-        const right = document.createElement('span');
-        right.textContent = c.rsFiles + ' .rs';
-        right.style.color = '#8b949e';
-        btn.append(left, right);
-        btn.onclick = () => {
-          state.crateFilter = c.name;
-          for (const el of cratesEl.children) el.classList.remove('active');
-          btn.classList.add('active');
-          renderFiles();
-        };
-        cratesEl.appendChild(btn);
-      }
-
-      renderFiles();
-      const first = data.files.find((f) => f.path === 'Cargo.toml') || data.files[0];
-      if (first) openFile(first.path);
-    }
-
-    filterEl.addEventListener('input', renderFiles);
-    init().catch((err) => { codeEl.textContent = String(err); });
-  </script>
-</body>
-</html>
-`;
+  }
+  return {
+    desktopDir,
+    terminalDir,
+    desktopExtensions,
+    terminalExtensions,
+    sharedFunctional: Array.from(sharedMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
@@ -285,23 +276,54 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, readWorkspaceSummary());
   }
   if (url.pathname === '/api/file') {
-    const result = safeReadFile(url.searchParams.get('path') || '');
-    if (result.status !== 200) {
-      return sendJson(res, result.status, { error: result.error });
-    }
+    const result = safeReadTextFile(ROOT, REAL_ROOT, url.searchParams.get('path') || '');
+    if (result.status !== 200) return sendJson(res, result.status, { error: result.error });
     return sendJson(res, 200, result);
   }
-  if (url.pathname === '/' || url.pathname === '/index.html') {
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
-    });
-    res.end(req.method === 'HEAD' ? undefined : HTML);
-    return;
+  if (url.pathname === '/api/docs') {
+    const list = DOC_REGISTRY.filter((d) => fs.existsSync(path.join(ROOT, d.path))).map((d) => ({
+      ...d,
+      bytes: fs.statSync(path.join(ROOT, d.path)).size,
+    }));
+    return sendJson(res, 200, list);
   }
-  return sendJson(res, 404, { error: 'Not found' });
+  if (url.pathname === '/api/doc') {
+    const key = (url.searchParams.get('key') || '').trim().toLowerCase();
+    const doc = DOC_REGISTRY.find((d) => d.alias === key || d.path.toLowerCase() === key);
+    if (!doc) return sendJson(res, 404, { error: `Unknown doc '${key}'` });
+    const full = path.join(ROOT, doc.path);
+    if (!fs.existsSync(full)) return sendJson(res, 404, { error: 'Doc file missing' });
+    return sendJson(res, 200, {
+      path: doc.path,
+      alias: doc.alias,
+      title: doc.title,
+      content: fs.readFileSync(full, 'utf8'),
+    });
+  }
+  if (url.pathname === '/api/extensions') {
+    return sendJson(res, 200, readSeparatedExtensions());
+  }
+
+  // Local documentation mockup assets (strictly confined under docs/assets/).
+  if (url.pathname.startsWith('/docs/assets/')) {
+    const rel = url.pathname.slice('/docs/assets/'.length);
+    if (serveStaticConfined(res, req.method, ASSETS_DIR, rel)) return;
+    return sendJson(res, 404, { error: 'Asset not found' });
+  }
+
+  // Built Jin Desktop static bundle.
+  if (url.pathname !== '/' && url.pathname !== '/index.html') {
+    const rel = url.pathname.slice(1);
+    if (serveStaticConfined(res, req.method, DIST_DIR, rel)) return;
+  }
+
+  if (serveStaticConfined(res, req.method, DIST_DIR, 'index.html')) return;
+
+  return sendJson(res, 503, {
+    error: 'Jin Desktop frontend not built yet. Run npm run build.',
+  });
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Jin Agent workspace server listening on http://${HOST}:${PORT}`);
+  console.log(`Jin Desktop workspace server listening on http://${HOST}:${PORT}`);
 });

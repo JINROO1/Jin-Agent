@@ -5589,7 +5589,10 @@ fn run_external_editor_for_prompt<B: ratatui::backend::Backend + io::Write>(
 
 fn load_trusted_ext_manager() -> Arc<std::sync::RwLock<jin_ext::ExtensionManager>> {
     let mut mgr = jin_ext::ExtensionManager::new();
-    let _ = mgr.discover_dir(&JinConfig::default_extensions_dir());
+    let _ = mgr.discover_dir_for_target(
+        &JinConfig::default_extensions_dir(),
+        jin_ext::ExtensionTarget::Tui,
+    );
     let trust_path = JinConfig::default_home_dir().join("extensions_trust.toml");
     if let Ok(store) = jin_ext::ExtensionTrustStore::load_from(&trust_path) {
         store.apply_to(&mut mgr);

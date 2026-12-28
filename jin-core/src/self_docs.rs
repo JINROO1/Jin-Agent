@@ -48,6 +48,18 @@ pub const EMBEDDED_DOCS: &[EmbeddedDoc] = &[
         title: "Neo-Terminal TUI Design (Themes, 23 Modals, i18n)",
         content: include_str!("../../docs/TUI_DESIGN.md"),
     },
+    EmbeddedDoc {
+        path: "docs/ARCHITECTURE.md",
+        alias: "architecture",
+        title: "Dual-Host Architecture (Shared Core, Terminal & Desktop)",
+        content: include_str!("../../docs/ARCHITECTURE.md"),
+    },
+    EmbeddedDoc {
+        path: "docs/DESKTOP_DESIGN.md",
+        alias: "desktop",
+        title: "Jin Desktop Design (Tauri v2, Live Preview, Desktop Extensions)",
+        content: include_str!("../../docs/DESKTOP_DESIGN.md"),
+    },
 ];
 
 /// Returns all embedded documentation entries.
@@ -70,6 +82,8 @@ pub fn get_embedded_doc(key: &str) -> Option<&'static EmbeddedDoc> {
             || (q == "extensions" && d.alias == "extension")
             || (q == "guide" && d.alias == "user")
             || (q == "wasm" && d.alias == "extension")
+            || (q == "arch" && d.alias == "architecture")
+            || (q == "tauri" && d.alias == "desktop")
     })
 }
 
@@ -103,7 +117,7 @@ impl Tool for SelfDocsTool {
     }
 
     fn description(&self) -> &str {
-        "Read or search Jin Agent's own embedded documentation (README, EXTENSION_GUIDE with WASM/themes/panels/MCP/skills schemas, USER_GUIDE, TUI_DESIGN). Always consult this before creating an extension, plugin, theme, panel, or skill for Jin."
+        "Read or search Jin Agent's own embedded documentation (README, ARCHITECTURE, DESKTOP_DESIGN, EXTENSION_GUIDE with WASM/themes/panels/MCP/skills schemas, USER_GUIDE, TUI_DESIGN). Always consult this before creating an extension, plugin, theme, panel, or skill for Jin."
     }
 
     fn schema(&self) -> Value {
@@ -117,7 +131,7 @@ impl Tool for SelfDocsTool {
                 },
                 "doc": {
                     "type": "string",
-                    "description": "Doc alias or path for action='read' (readme, extension, user, tui, or docs/EXTENSION_GUIDE.md)."
+                    "description": "Doc alias or path for action='read' (readme, architecture, desktop, extension, user, tui, or docs/EXTENSION_GUIDE.md)."
                 },
                 "query": {
                     "type": "string",
@@ -171,7 +185,7 @@ impl Tool for SelfDocsTool {
                     return Err(CoreError::Tool {
                         tool: "self_docs".into(),
                         message: format!(
-                            "unknown embedded doc '{target}'. Available: readme, extension, user, tui"
+                            "unknown embedded doc '{target}'. Available: readme, architecture, desktop, extension, user, tui"
                         ),
                     });
                 };
@@ -228,7 +242,11 @@ pub fn build_create_extension_prompt(
         2. `self_docs` with `{{\"action\": \"read\", \"doc\": \"tui\"}}` (`docs/TUI_DESIGN.md`: TUI layout slots, 23 modal keys, live i18n, rendering architecture) — essential whenever customizing any TUI element.\n\
         3. `self_docs` with `{{\"action\": \"read\", \"doc\": \"user\"}}` (`docs/USER_GUIDE.md`: `/ext`, `/ext refresh`, `/ext panel`, `/theme`, CLI commands) or `{{\"action\": \"search\", \"query\": \"...\"}}` if you need specific reference checks.\n\n\
         TARGET LOCATION & STRICT MINIMAL-SCOPE PLACEMENT RULES:\n\
-        - Install the extension under `{ext_dir}/<extension-slug>/extension.toml` (lowercase kebab-case `<extension-slug>`). Never scatter files elsewhere or modify Jin's source code.\n\
+        - **Never mix Terminal UI and Desktop UI extensions:**\n\
+          * Terminal UI extensions (`target = \"tui\"`: `[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`) belong in `{ext_dir}/<extension-slug>/extension.toml`.\n\
+          * Desktop UI extensions (`target = \"desktop\"`: `[desktop]`, `css_vars`, `[[desktop.dock_panels]]`, `[[desktop.toolbar_actions]]`) belong in `~/.jin/agent/desktop-extensions/<extension-slug>/extension.toml` (consult `self_docs` `doc=\"desktop\"` and `doc=\"architecture\"` first!).\n\
+          * Functional-only extensions (`[[tools]]`, `[[providers]]`) default to `target = \"both\"` and work on both hosts.\n\
+        - Never scatter files elsewhere or modify Jin's source code.\n\
         - Optionally inspect `{ext_dir}` first to avoid name collisions with existing extensions.\n\
         - **Minimal scope — emit ONLY the manifest section(s) the user actually asked for.** Do NOT add unrequested `[ui]` overrides, `[[widgets]]`, `[[commands]]`, `[[panels]]`, `[[tools]]`, `[[touch_buttons]]`, or `[[keybindings]]`.\n\
         - Placement map by request type:\n\
@@ -261,7 +279,20 @@ mod tests {
         assert!(list.output.contains("docs/EXTENSION_GUIDE.md"));
         assert!(list.output.contains("docs/USER_GUIDE.md"));
         assert!(list.output.contains("docs/TUI_DESIGN.md"));
+        assert!(list.output.contains("docs/ARCHITECTURE.md"));
+        assert!(list.output.contains("docs/DESKTOP_DESIGN.md"));
         assert!(list.output.contains("README.md"));
+
+        let arch = tool
+            .execute(r#"{"action":"read","doc":"architecture"}"#, &ctx)
+            .await
+            .expect("read arch");
+        assert!(arch.output.contains("desktop-extensions"));
+        let desk = tool
+            .execute(r#"{"action":"read","doc":"desktop"}"#, &ctx)
+            .await
+            .expect("read desktop");
+        assert!(desk.output.contains("Live Preview"));
 
         let ext = tool
             .execute(r#"{"action":"read","doc":"extension"}"#, &ctx)

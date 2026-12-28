@@ -4,36 +4,43 @@ This document is **embedded directly inside the Jin Agent binary** via `self_doc
 
 ## Overview
 
-Jin Agent (`jin-ext`) supports seven complementary extension mechanisms:
+Jin Agent (`jin-ext`) supports seven complementary extension mechanisms, with **strict separation between Terminal (`tui`) and Desktop (`desktop`) UI extensions**:
 
-1. **Manifest Extensions (`extension.toml`)** — Declare tools (shell or sandboxed WASM), LLM providers, UI themes, interactive TUI panels, custom slash commands, widgets, touch-bar buttons, keybindings, and global UI layout overrides.
+1. **Manifest Extensions (`extension.toml`)** — Declare tools (shell or sandboxed WASM), LLM providers, and target-specific UI extensions (`target = "tui"` for terminal UI, `target = "desktop"` for Tauri v2 desktop UI, or `target = "both"` for functional-only tools/providers).
 2. **Sandboxed WebAssembly Plugins (`.wasm`)** — Executed by Jin's built-in pure-Rust WASM MVP runtime (`jin-ext/src/wasm_runtime.rs`) with bounded memory (4 MiB max), fuel quotas, and import rejection. Zero native dependencies; works on Linux, macOS, Windows, and Termux.
-3. **Full TUI Customization (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`)** — Customize every surface of `jin-tui`: branding, prompt placeholder, ready status, header/sidebar/input placement, header/sidebar/welcome/footer/status-bar widgets with live template variables, custom `/` commands, touch-bar buttons, global shortcuts, hex palettes (`/theme`), scrollable modals (`/ext panel`), and titles/footer banners on all **23 native modals**.
-4. **Custom LLM Providers (`[[providers]]`)** — Register OpenAI/Anthropic-compatible endpoints directly from `extension.toml`.
-5. **Skills (`SKILL.md`)** — Reusable prompt instruction packages loaded on demand or globally (`tags: [global]`).
-6. **MCP Client & Server** — JSON-RPC 2.0 over `stdio` or HTTP streamable with 5 exposure modes (`Direct`, `ModelOnly`, `Codemode`, `Deferred`, `Hidden`), plus `jin mcp serve`.
+3. **Terminal UI Customization (`target = "tui"`, `[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`)** — Loaded exclusively by `jin-tui`. Customize branding, layout slots, live template variables, custom `/` commands, touch-bar buttons, global shortcuts, hex palettes (`/theme`), scrollable modals (`/ext panel`), and all **23 native modals**.
+4. **Desktop UI Customization (`target = "desktop"`, `[desktop]`)** — Loaded exclusively by `jin-desktop` (Tauri v2). Customize accent colors, `--jin-*` CSS variables, dockable inspector/preview panels (`[[desktop.dock_panels]]`), toolbar actions (`[[desktop.toolbar_actions]]`), and preferred preview layout (`split|expanded|hidden`). See [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md).
+5. **Custom LLM Providers (`[[providers]]`)** — Register OpenAI/Anthropic/Gemini-compatible endpoints directly from `extension.toml` (shared across both hosts).
+6. **Skills (`SKILL.md`) & MCP** — Reusable prompt instruction packages loaded on demand or globally (`tags: [global]`), plus JSON-RPC 2.0 MCP client/server (`jin mcp serve`).
 7. **Live Trust & Hot-Reload (`/ext refresh`)** — Persist trust state with optional SHA-256 directory pins, enforce a live kill-switch, and reload UI extensions instantaneously without restarting Jin.
 
 ---
 
-## Directory Layout
+## Directory Layout (Separated UI Targets)
 
-Installed extensions live in `~/.jin/agent/extensions/<name>/`:
+Terminal and Desktop UI extensions live in **separate directories** so neither interface inherits incompatible UI manifests:
 
 ```text
-~/.jin/agent/extensions/my-ext/
-├── extension.toml       # Required manifest
+# Terminal UI (jin-tui) + shared functional extensions:
+~/.jin/agent/extensions/my-tui-ext/
+├── extension.toml       # target = "tui" (auto-inferred if [ui]/[[widgets]]/etc. present)
 ├── plugin.wasm          # Optional sandboxed WebAssembly module
 ├── ocean.toml           # Optional standalone theme file (if using theme = "ocean.toml")
 └── SKILL.md             # Optional companion skill
+
+# Desktop UI (jin-desktop, Tauri v2):
+~/.jin/agent/desktop-extensions/my-desktop-ext/
+└── extension.toml       # target = "desktop" (auto-inferred when [desktop] is present)
 ```
+
+Functional-only manifests (declaring only `[[tools]]` and/or `[[providers]]`) default to `target = "both"` and work identically on Terminal and Desktop.
 
 Trust decisions and optional SHA-256 directory pins are persisted atomically in `~/.jin/agent/extensions_trust.toml` (`0600` on Unix).
 
 Lifecycle states: `pending` → `acknowledged` → `trusted` → `killed`.
 
-- Untrusted or killed extensions **never** execute tools or panels and **never** modify TUI layout, chrome, widgets, commands, touch buttons, keybindings, themes, or providers.
-- A live **kill-switch** (`jin extensions kill <name>` or pressing `k` inside `/ext`) immediately blocks subsequent tool/panel execution and removes all UI customizations from `jin-tui`.
+- Untrusted or killed extensions **never** execute tools or panels and **never** modify TUI or Desktop layouts, chrome, widgets, commands, touch buttons, keybindings, themes, or providers.
+- A live **kill-switch** (`jin extensions kill <name>` or pressing `k` inside `/ext`) immediately blocks subsequent tool/panel execution and removes all UI customizations.
 
 ---
 
@@ -383,11 +390,42 @@ jin mcp serve
 
 ---
 
+## Desktop-Only Extensions (`target = "desktop"`)
+
+Desktop UI extensions live in **`~/.jin/agent/desktop-extensions/<slug>/extension.toml`** and are never loaded by `jin-tui`:
+
+```toml
+name = "design-tokens"
+version = "0.1.0"
+target = "desktop"
+description = "Inspect active CSS variables beside the Live Preview"
+
+[desktop]
+accent_color = "#2dd4bf"
+preview_layout = "split" # split | expanded | hidden
+
+[desktop.css_vars]
+--jin-accent = "#2dd4bf"
+
+[[desktop.dock_panels]]
+id = "tokens"
+title = "Design Tokens"
+zone = "inspector" # inspector | drawer | preview_tab
+description = "Inspect active palette variables"
+
+[[desktop.toolbar_actions]]
+label = "Audit"
+action = "tokens"
+tooltip = "Open Design Tokens panel"
+```
+
+---
+
 ## Self-Documentation Tool (`self_docs`)
 
 Jin compiles its core docs right into the binary. Use the built-in tool:
-- `self_docs` with `{"action": "list"}` — List embedded documents.
-- `self_docs` with `{"action": "read", "doc": "EXTENSION_GUIDE.md"}` — Read a full doc.
+- `self_docs` with `{"action": "list"}` — List embedded documents (`readme`, `architecture`, `desktop`, `extension`, `user`, `tui`).
+- `self_docs` with `{"action": "read", "doc": "EXTENSION_GUIDE.md"}` — Read a full doc (or alias `architecture` / `desktop`).
 - `self_docs` with `{"action": "search", "query": "wasm_module"}` — Search across all embedded docs.
 
-Or from the shell: `jin docs --list` / `jin docs extension`.
+Or from the shell: `jin docs --list` / `jin docs architecture` / `jin docs desktop`.
