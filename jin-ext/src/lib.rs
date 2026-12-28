@@ -76,7 +76,7 @@ mod tests {
         let ext_dir = tmp.path().join("echo-ext");
         std::fs::create_dir_all(&ext_dir).expect("mkdir");
         let echo_cmd = if cfg!(windows) {
-            r#"powershell -NoProfile -Command "[Console]::In.ReadToEnd()""#
+            r#"powershell -NoProfile -NonInteractive -Command "$input""#
         } else {
             "cat"
         };
