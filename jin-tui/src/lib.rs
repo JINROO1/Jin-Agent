@@ -1238,4 +1238,93 @@ mod tests {
         let buf: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(buf.contains("/create extension"));
     }
+
+    #[test]
+    fn extension_themes_appear_in_theme_picker_with_preview_and_restore() {
+        use crate::state::{ExtThemeItem, ThemeEntry};
+
+        let mut state = sample_state();
+        state.term_caps.truecolor = true;
+        assert_eq!(state.filtered_themes().len(), 29);
+        assert_eq!(state.filtered_theme_entries().len(), 29);
+
+        let custom_pal = crate::themes::ThemePalette::from_hex_colors(
+            "#140e1a",
+            "#1d1526",
+            "#3d2a4d",
+            "#ff7a59",
+            "#ff7a59",
+            "#ffd166",
+            "#f7edf8",
+            "#9b87a8",
+            "#6ee7b7",
+            "#fb7185",
+            "#c084fc",
+            "#261a33",
+            false,
+            true,
+        );
+        state.ext_theme_names = vec!["sunset-glow".into()];
+        state.ext_themes = vec![ExtThemeItem {
+            ext_name: "sunset-theme".into(),
+            name: "sunset-glow".into(),
+            description: "Warm sunset palette".into(),
+            palette: custom_pal,
+            is_light: crate::themes::is_hex_light("#140e1a"),
+        }];
+        assert!(!state.ext_themes[0].is_light);
+        assert!(crate::themes::is_hex_light("#fafafa"));
+
+        state.open_theme_picker();
+        assert_eq!(state.modal, ActiveModal::ThemePicker);
+        // Built-ins stay 29, unified /theme picker becomes 29 + 1 = 30.
+        assert_eq!(state.filtered_themes().len(), 29);
+        let all = state.filtered_theme_entries();
+        assert_eq!(all.len(), 30);
+        assert!(matches!(&all[29], ThemeEntry::Extension(e) if e.name == "sunset-glow"));
+
+        // Live preview switches active palette to the extension theme.
+        state.modal_selected = 29;
+        state.preview_theme_entry(&all[29]);
+        assert_eq!(state.custom_theme_name.as_deref(), Some("sunset-glow"));
+        assert_eq!(state.active_palette().accent, custom_pal.accent);
+
+        // Rendering /theme shows total (30) and the extension theme with [ext].
+        state.modal_query = "sunset".into();
+        let filtered = state.filtered_theme_entries();
+        assert!(!filtered.is_empty());
+        assert_eq!(filtered[0].name(), "sunset-glow");
+        state.modal_selected = 0;
+        let mut term = Terminal::new(TestBackend::new(100, 24)).expect("term");
+        term.draw(|f| draw(f, &state)).expect("draw filtered ext theme");
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("sunset-glow"));
+        assert!(text.contains("[ext]"));
+        assert!(text.contains("Warm sunset palette"));
+
+        // Full list shows count 30.
+        state.modal_query.clear();
+        term.draw(|f| draw(f, &state)).expect("draw full 30 themes");
+        let full_text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(full_text.contains("(30)"));
+
+        // Pressing Esc restores the previous built-in theme cleanly.
+        state.restore_theme_before_preview();
+        assert_eq!(state.custom_theme_name, None);
+        assert!(state.custom_theme_palette.is_none());
+        assert_eq!(state.theme, ThemeKind::NeoTerminal);
+
+        // Re-opening /theme while an extension theme is active pre-selects it and restores it on Esc.
+        state.preview_theme_entry(&all[29]);
+        state.open_theme_picker();
+        assert_eq!(state.modal_selected, 29);
+        assert_eq!(
+            state.custom_theme_before_preview.as_ref().map(|(n, _)| n.as_str()),
+            Some("sunset-glow")
+        );
+        state.preview_theme_entry(&all[0]);
+        assert_eq!(state.custom_theme_name, None);
+        state.restore_theme_before_preview();
+        assert_eq!(state.custom_theme_name.as_deref(), Some("sunset-glow"));
+    }
 }

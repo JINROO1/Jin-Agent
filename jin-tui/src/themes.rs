@@ -1115,3 +1115,13 @@ pub fn parse_hex_rgb(raw: &str) -> Option<Color> {
     let b = u8::from_str_radix(&s[4..6], 16).ok()?;
     Some(Color::Rgb(r, g, b))
 }
+
+/// Returns `true` when a `#RRGGBB` background color has high perceived luminance (light theme).
+pub fn is_hex_light(raw: &str) -> bool {
+    match parse_hex_rgb(raw) {
+        Some(Color::Rgb(r, g, b)) => {
+            0.2126 * (r as f32) + 0.7152 * (g as f32) + 0.0722 * (b as f32) > 140.0
+        }
+        _ => false,
+    }
+}

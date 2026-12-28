@@ -227,12 +227,22 @@ pub fn build_create_extension_prompt(
         1. `self_docs` with `{{\"action\": \"read\", \"doc\": \"extension\"}}` (`docs/EXTENSION_GUIDE.md`: full `extension.toml` schema, `[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`, `[[tools]]`, `[[providers]]`, sandboxed WASM ABI, `SKILL.md`, trust lifecycle).\n\
         2. `self_docs` with `{{\"action\": \"read\", \"doc\": \"tui\"}}` (`docs/TUI_DESIGN.md`: TUI layout slots, 23 modal keys, live i18n, rendering architecture) — essential whenever customizing any TUI element.\n\
         3. `self_docs` with `{{\"action\": \"read\", \"doc\": \"user\"}}` (`docs/USER_GUIDE.md`: `/ext`, `/ext refresh`, `/ext panel`, `/theme`, CLI commands) or `{{\"action\": \"search\", \"query\": \"...\"}}` if you need specific reference checks.\n\n\
-        TARGET LOCATION & IMPLEMENTATION CHECKLIST:\n\
-        - Install the extension under `{ext_dir}/<extension-slug>/extension.toml` (using lowercase kebab-case `<extension-slug>`).\n\
+        TARGET LOCATION & STRICT MINIMAL-SCOPE PLACEMENT RULES:\n\
+        - Install the extension under `{ext_dir}/<extension-slug>/extension.toml` (lowercase kebab-case `<extension-slug>`). Never scatter files elsewhere or modify Jin's source code.\n\
         - Optionally inspect `{ext_dir}` first to avoid name collisions with existing extensions.\n\
-        - Match every TOML section, field name, widget slot (`header|sidebar|welcome|footer|status_bar`), template variable (`{{provider}}`, `{{model}}`, `{{branch}}`, `{{tokens}}`, `{{workdir}}`, `{{theme}}`, `{{lang}}`), command `output_mode` (`note|toast|panel|prompt`), layout position, and 23 modal keys (`[ui.modal_title_overrides]`) strictly to `EXTENSION_GUIDE.md`.\n\
-        - If WebAssembly is needed, strictly follow the WASM MVP ABI documented in `docs/EXTENSION_GUIDE.md` (bounded memory, no host imports).\n\
-        - Validate generated TOML/files before finishing, then report the created file paths and tell the user how to activate it (`/ext` to trust or `jin extensions ack <name> && jin extensions trust <name>`, plus `/ext refresh` in the TUI).\n\n\
+        - **Minimal scope — emit ONLY the manifest section(s) the user actually asked for.** Do NOT add unrequested `[ui]` overrides, `[[widgets]]`, `[[commands]]`, `[[panels]]`, `[[tools]]`, `[[touch_buttons]]`, or `[[keybindings]]`.\n\
+        - Placement map by request type:\n\
+          * **Theme / color palette** -> ONLY `[[themes]]` (`name`, optional `description`, hex colors). Trusted themes automatically appear **inside `/theme` right alongside the 29 built-in themes** (`29 + N` total) with color swatches, `[ext]` badge, live preview, `Enter` to apply/persist, and `Esc` to revert. Do NOT create extra slash commands, widgets, panels, or `[ui]` overrides for a theme request.\n\
+          * **Tool / capability** -> `[[tools]]` (plus optional `plugin.wasm` using the pure-Rust WASM MVP ABI documented in `docs/EXTENSION_GUIDE.md`).\n\
+          * **Slash command** -> `[[commands]]` (`output_mode`: `note|toast|panel|prompt`).\n\
+          * **UI widget / status item** -> `[[widgets]]` (`slot`: `header|sidebar|welcome|footer|status_bar`; template vars: `{{provider}}`, `{{model}}`, `{{branch}}`, `{{tokens}}`, `{{workdir}}`, `{{theme}}`, `{{lang}}`).\n\
+          * **Interactive modal panel** -> `[[panels]]` (opened via `/ext panel <id>`).\n\
+          * **Custom LLM provider** -> `[[providers]]` (shown in `/provider` and `jin providers`).\n\
+          * **Global shortcut / keybinding** -> `[[keybindings]]` (registered in `/help`).\n\
+          * **Touch-bar button** -> `[[touch_buttons]]`.\n\
+          * **Chrome / layout / modal title overrides** -> `[ui]` (with the 23 canonical keys under `[ui.modal_title_overrides]`) ONLY when explicitly requested.\n\
+          * **Prompt-only workflow instructions** -> `SKILL.md` under `~/.jin/agent/skills/<skill-name>/SKILL.md` (not `extension.toml`).\n\
+        - Validate generated TOML/files before finishing, then report the exact file path(s), where the new item appears (e.g., `/theme` as `+1` theme next to the 29 defaults), and how to activate it (`/ext` to trust or `jin extensions ack <name> && jin extensions trust <name>`, plus `/ext refresh` in the TUI).\n\n\
         USER REQUEST:\n\
         {req}"
     )
@@ -267,6 +277,8 @@ mod tests {
         assert!(ext.output.contains("[[keybindings]]"));
         assert!(ext.output.contains("modal_title_overrides"));
         assert!(ext.output.contains("header_position"));
+        assert!(ext.output.contains("Minimal-Scope Rules"));
+        assert!(ext.output.contains("29 + N"));
 
         let hits = tool
             .execute(r#"{"action":"search","query":"wasm_fuel"}"#, &ctx)
@@ -286,5 +298,8 @@ mod tests {
         assert!(prompt.contains("/tmp/jin-home/extensions"));
         assert!(prompt.contains("Add a git status sidebar widget and /gitdash command"));
         assert!(prompt.contains("/ext refresh"));
+        assert!(prompt.contains("Minimal scope"));
+        assert!(prompt.contains("ONLY `[[themes]]`"));
+        assert!(prompt.contains("29 + N"));
     }
 }

@@ -93,8 +93,11 @@ pub struct ExtensionManifest {
 /// Custom UI theme palette declared in `extension.toml` (`[[themes]]`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionThemeSpec {
-    /// Theme identifier (selectable via `/theme <name>`).
+    /// Theme identifier (selectable via `/theme` and `/theme <name>`).
     pub name: String,
+    /// Optional human-readable description shown inside `/theme`.
+    #[serde(default)]
+    pub description: String,
     /// Main background hex color (e.g. `#0b0f14`).
     #[serde(default = "default_hex_bg")]
     pub bg: String,

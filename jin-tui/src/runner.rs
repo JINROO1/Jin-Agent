@@ -177,7 +177,11 @@ impl RuntimeCtx {
     }
 
     fn persist_ui_prefs(&mut self, state: &AppState) {
-        self.cfg.theme = state.theme.as_str().to_string();
+        self.cfg.theme = state
+            .custom_theme_name
+            .as_deref()
+            .unwrap_or(state.theme.as_str())
+            .to_string();
         self.cfg.thinking_level = state.thinking_level;
         self.cfg.language = state.language.as_str().to_string();
         self.cfg.bell_enabled = state.bell_enabled;
@@ -540,6 +544,18 @@ pub async fn run_tui_with_options(
     };
     ctx.refresh_catalogs(&mut state);
     reload_extension_ui_state(&mut state).await;
+    if ThemeKind::from_name(&ctx.cfg.theme).is_none() {
+        let saved_name = ctx.cfg.theme.trim().to_ascii_lowercase();
+        if let Some(ext) = state
+            .ext_themes
+            .iter()
+            .find(|t| t.name.to_ascii_lowercase() == saved_name)
+            .cloned()
+        {
+            state.custom_theme_name = Some(ext.name);
+            state.custom_theme_palette = Some(ext.palette);
+        }
+    }
     ctx.refresh_tool_rows(&mut state).await;
     ctx.refresh_git(&mut state, false);
     refresh_session_tree_cache(&mut state, &ctx);
@@ -883,8 +899,8 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
             | ActiveModal::Pins => {
                 state.modal_selected = state.modal_selected.saturating_sub(1);
                 if state.modal == ActiveModal::ThemePicker {
-                    if let Some(t) = state.filtered_themes().get(state.modal_selected).copied() {
-                        state.theme = t;
+                    if let Some(entry) = state.filtered_theme_entries().get(state.modal_selected).cloned() {
+                        state.preview_theme_entry(&entry);
                     }
                 }
                 state.dirty = true;
@@ -943,12 +959,12 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                 state.dirty = true;
             }
             ActiveModal::ThemePicker => {
-                let list = state.filtered_themes();
+                let list = state.filtered_theme_entries();
                 if state.modal_selected + 1 < list.len() {
                     state.modal_selected += 1;
                 }
-                if let Some(t) = list.get(state.modal_selected).copied() {
-                    state.theme = t;
+                if let Some(entry) = list.get(state.modal_selected) {
+                    state.preview_theme_entry(entry);
                 }
                 state.dirty = true;
             }
@@ -1011,8 +1027,8 @@ async fn handle_mouse(state: &mut AppState, m: MouseEvent, ctx: &mut RuntimeCtx)
                         if idx < state.ui_cache.modal_list_len {
                             state.modal_selected = idx;
                             if state.modal == ActiveModal::ThemePicker {
-                                if let Some(t) = state.filtered_themes().get(idx).copied() {
-                                    state.theme = t;
+                                if let Some(entry) = state.filtered_theme_entries().get(idx).cloned() {
+                                    state.preview_theme_entry(&entry);
                                 }
                             }
                             state.dirty = true;
@@ -2352,30 +2368,27 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
         }
         ActiveModal::ThemePicker => {
             let preview_selected = |s: &mut AppState| {
-                let list = s.filtered_themes();
+                let list = s.filtered_theme_entries();
                 if !list.is_empty() {
                     let idx = s.modal_selected.min(list.len() - 1);
                     s.modal_selected = idx;
-                    s.custom_theme_palette = None;
-                    s.custom_theme_name = None;
-                    s.theme = list[idx];
+                    let entry = list[idx].clone();
+                    s.preview_theme_entry(&entry);
+                } else {
+                    s.dirty = true;
                 }
-                s.dirty = true;
             };
             match key.code {
                 KeyCode::Esc => {
-                    if let Some(prev) = state.theme_before_preview.take() {
-                        state.theme = prev;
-                    }
+                    state.restore_theme_before_preview();
                     state.modal = ActiveModal::None;
-                    state.dirty = true;
                 }
                 KeyCode::Up => {
                     state.modal_selected = state.modal_selected.saturating_sub(1);
                     preview_selected(state);
                 }
                 KeyCode::Down => {
-                    let len = state.filtered_themes().len();
+                    let len = state.filtered_theme_entries().len();
                     if state.modal_selected + 1 < len {
                         state.modal_selected += 1;
                     }
@@ -2386,7 +2399,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     preview_selected(state);
                 }
                 KeyCode::PageDown => {
-                    let len = state.filtered_themes().len();
+                    let len = state.filtered_theme_entries().len();
                     if len > 0 {
                         state.modal_selected = (state.modal_selected + 8).min(len - 1);
                     }
@@ -2397,7 +2410,7 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     preview_selected(state);
                 }
                 KeyCode::End => {
-                    let len = state.filtered_themes().len();
+                    let len = state.filtered_theme_entries().len();
                     if len > 0 {
                         state.modal_selected = len - 1;
                     }
@@ -2409,14 +2422,21 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     preview_selected(state);
                 }
                 KeyCode::Enter => {
-                    let list = state.filtered_themes();
-                    if let Some(kind) = list.get(state.modal_selected).copied() {
-                        state.theme = kind;
-                    }
+                    let list = state.filtered_theme_entries();
+                    let label = if let Some(entry) = list.get(state.modal_selected).cloned() {
+                        state.preview_theme_entry(&entry);
+                        entry.name().to_string()
+                    } else {
+                        state
+                            .custom_theme_name
+                            .clone()
+                            .unwrap_or_else(|| state.theme.as_str().to_string())
+                    };
                     state.theme_before_preview = None;
+                    state.custom_theme_before_preview = None;
                     state.modal = ActiveModal::None;
                     ctx.persist_ui_prefs(state);
-                    state.push_toast(format!("Theme: {}", state.theme.as_str()), false);
+                    state.push_toast(format!("Theme: {label}"), false);
                 }
                 KeyCode::Char(c) => {
                     state.modal_query.push(c);
@@ -4323,20 +4343,34 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
         }
         "/theme" => {
             if arg.is_empty() {
-                state.custom_theme_palette = None;
-                state.custom_theme_name = None;
                 state.open_theme_picker();
             } else if let Some(kind) = ThemeKind::from_name(arg) {
                 state.theme = kind;
                 state.custom_theme_palette = None;
                 state.custom_theme_name = None;
                 state.theme_before_preview = None;
+                state.custom_theme_before_preview = None;
                 ctx.persist_ui_prefs(state);
                 state.push_toast(format!("Theme: {}", kind.as_str()), false);
+            } else if let Some(ext) = state
+                .ext_themes
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(arg))
+                .cloned()
+            {
+                state.custom_theme_palette = Some(ext.palette);
+                state.custom_theme_name = Some(ext.name.clone());
+                state.theme_before_preview = None;
+                state.custom_theme_before_preview = None;
+                ctx.persist_ui_prefs(state);
+                state.push_toast(format!("Extension theme: {}", ext.name), false);
+                state.dirty = true;
             } else if let Some(ext_theme) = load_trusted_ext_theme(arg, state.transparent_bg, state.term_caps.truecolor) {
                 state.custom_theme_palette = Some(ext_theme);
                 state.custom_theme_name = Some(arg.to_string());
                 state.theme_before_preview = None;
+                state.custom_theme_before_preview = None;
+                ctx.persist_ui_prefs(state);
                 state.push_toast(format!("Extension theme: {arg}"), false);
                 state.dirty = true;
             } else {
@@ -5643,9 +5677,45 @@ async fn reload_extension_ui_state(state: &mut AppState) {
         })
         .collect();
 
-    state.ext_theme_names = themes.into_iter().map(|(_, t)| t.name).collect();
-    if let Some(ref active_custom) = state.custom_theme_name {
-        if !state.ext_theme_names.iter().any(|n| n.eq_ignore_ascii_case(active_custom)) {
+    let built_ext_themes: Vec<crate::state::ExtThemeItem> = themes
+        .into_iter()
+        .map(|(ext_name, spec)| {
+            let palette = crate::themes::ThemePalette::from_hex_colors(
+                &spec.bg,
+                &spec.panel_bg,
+                &spec.border,
+                &spec.border_focused,
+                &spec.accent,
+                &spec.accent_alt,
+                &spec.fg,
+                &spec.muted,
+                &spec.tool_ok,
+                &spec.tool_err,
+                &spec.thinking,
+                &spec.user_bg,
+                state.transparent_bg,
+                state.term_caps.truecolor,
+            );
+            let is_light = crate::themes::is_hex_light(&spec.bg);
+            crate::state::ExtThemeItem {
+                ext_name,
+                name: spec.name,
+                description: spec.description,
+                palette,
+                is_light,
+            }
+        })
+        .collect();
+    state.ext_theme_names = built_ext_themes.iter().map(|t| t.name.clone()).collect();
+    state.ext_themes = built_ext_themes;
+    if let Some(ref active_custom) = state.custom_theme_name.clone() {
+        if let Some(found) = state
+            .ext_themes
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(active_custom))
+        {
+            state.custom_theme_palette = Some(found.palette);
+        } else {
             state.custom_theme_palette = None;
             state.custom_theme_name = None;
         }

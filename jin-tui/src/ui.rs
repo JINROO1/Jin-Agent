@@ -308,7 +308,7 @@ fn compute_modal_list_cache(area: Rect, state: &AppState) -> (Option<Rect>, usiz
                 popup.width.saturating_sub(2),
                 popup.height.saturating_sub(3),
             );
-            let list = state.filtered_themes();
+            let list = state.filtered_theme_entries();
             let total = list.len();
             let visible_rows = inner.height as usize;
             let start = if total <= visible_rows || state.modal_selected < visible_rows / 2 {
@@ -2697,7 +2697,7 @@ fn render_model_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
 fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &ThemePalette, bt: BorderType) {
     let popup = centered_rect(82, 74, area);
     frame.render_widget(Clear, popup);
-    let themes = state.filtered_themes();
+    let themes = state.filtered_theme_entries();
     let visible_rows = popup.height.saturating_sub(3).max(1) as usize;
     let total = themes.len();
     let sel = state.modal_selected.min(total.saturating_sub(1));
@@ -2708,17 +2708,58 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
         Style::default().fg(p.accent_alt),
     ))];
     let narrow = popup.width < 56;
-    for (offset, kind) in themes[start..end].iter().enumerate() {
+    let saved_custom_name = state
+        .custom_theme_before_preview
+        .as_ref()
+        .map(|(n, _)| n.as_str())
+        .or_else(|| {
+            if state.theme_before_preview.is_none() {
+                state.custom_theme_name.as_deref()
+            } else {
+                None
+            }
+        });
+    for (offset, entry) in themes[start..end].iter().enumerate() {
         let is_selected = start + offset == sel;
-        let is_saved = state.theme_before_preview.unwrap_or(state.theme) == *kind;
+        let is_saved = match entry {
+            crate::state::ThemeEntry::Builtin(kind) => {
+                saved_custom_name.is_none()
+                    && state.theme_before_preview.unwrap_or(state.theme) == *kind
+            }
+            crate::state::ThemeEntry::Extension(ext) => saved_custom_name
+                .map(|n| n.eq_ignore_ascii_case(&ext.name))
+                .unwrap_or(false),
+        };
         let star = if is_saved {
             if state.ascii_mode { "*" } else { "★" }
         } else {
             " "
         };
-        let pal = kind.resolved_palette(false, state.term_caps.truecolor);
+        let (pal, name, mode_tag, desc_text) = match entry {
+            crate::state::ThemeEntry::Builtin(kind) => {
+                let pal = kind.resolved_palette(false, state.term_caps.truecolor);
+                let mode = if kind.is_light() {
+                    tr(l, "mode_light")
+                } else {
+                    tr(l, "mode_dark")
+                };
+                (pal, kind.as_str().to_string(), format!("[{mode}]"), kind.description().to_string())
+            }
+            crate::state::ThemeEntry::Extension(ext) => {
+                let mode = if ext.is_light {
+                    tr(l, "mode_light")
+                } else {
+                    tr(l, "mode_dark")
+                };
+                let desc = if ext.description.trim().is_empty() {
+                    format!("Extension: {}", ext.ext_name)
+                } else {
+                    ext.description.clone()
+                };
+                (ext.palette, ext.name.clone(), format!("[{mode}] [ext]"), desc)
+            }
+        };
         let swatch_ch = if state.ascii_mode { "#" } else { "■" };
-        let mode_tag = if kind.is_light() { tr(l, "mode_light") } else { tr(l, "mode_dark") };
         let row_style = if is_selected {
             Style::default().fg(p.bg).bg(p.accent).add_modifier(Modifier::BOLD)
         } else {
@@ -2730,11 +2771,11 @@ fn render_theme_modal(frame: &mut Frame, area: Rect, state: &AppState, p: &Theme
             Span::styled(swatch_ch, Style::default().fg(pal.accent)),
             Span::styled(swatch_ch, Style::default().fg(pal.accent_alt)),
             Span::styled(swatch_ch, Style::default().fg(pal.thinking)),
-            Span::styled(format!(" {:<16}", kind.as_str()), row_style),
+            Span::styled(format!(" {:<16}", name), row_style),
         ];
         if !narrow {
             spans.push(Span::styled(
-                format!(" [{mode_tag}]  {}", kind.description()),
+                format!(" {mode_tag}  {desc_text}"),
                 if is_selected {
                     row_style
                 } else {

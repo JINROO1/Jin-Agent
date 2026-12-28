@@ -33,7 +33,7 @@ Trusted extensions (`ExtensionTrustState::Trusted` via `jin-ext`) can customize 
 4. `ReverseSearch` — Reverse prompt history search (`Ctrl+R`)
 5. `ProviderPicker` — Searchable presets + custom + trusted extension providers (`/provider`)
 6. `ModelPicker` — Searchable model picker with live remote `/models` discovery (`/model`)
-7. `ThemePicker` — Live-preview theme picker for 29 built-in, AMOLED, and extension themes (`/theme`)
+7. `ThemePicker` — Unified live-preview theme picker for the 29 built-in themes + trusted extension `[[themes]]` (`29 + N` total, swatches, `[ext]` badge, `Enter` apply & persist, `Esc` revert) (`/theme`)
 8. `Login` — Masked API key entry (`/login`)
 9. `AddProvider` — Custom provider wizard (`Ctrl+N` / `/provider add`)
 10. `Diff` — Unified Git diff viewer (`/diff`)

@@ -466,6 +466,40 @@ pub struct ExtCommandItem {
     pub output_mode: String,
 }
 
+/// Custom UI theme registered by a trusted extension (`[[themes]]`).
+#[derive(Debug, Clone)]
+pub struct ExtThemeItem {
+    /// Owning extension name.
+    pub ext_name: String,
+    /// Theme identifier (selectable via `/theme` and `/theme <name>`).
+    pub name: String,
+    /// Optional human-readable description shown inside `/theme`.
+    pub description: String,
+    /// Resolved color palette for swatches and live preview.
+    pub palette: crate::themes::ThemePalette,
+    /// True when the background luminance indicates a light palette.
+    pub is_light: bool,
+}
+
+/// Entry shown inside the unified `/theme` picker (29 built-in + trusted extension themes).
+#[derive(Debug, Clone)]
+pub enum ThemeEntry {
+    /// Built-in palette compiled into `jin-tui`.
+    Builtin(ThemeKind),
+    /// Custom palette contributed by a trusted extension (`[[themes]]`).
+    Extension(ExtThemeItem),
+}
+
+impl ThemeEntry {
+    /// Display name / identifier used in `/theme` and persistence.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Builtin(k) => k.as_str(),
+            Self::Extension(e) => e.name.as_str(),
+        }
+    }
+}
+
 /// Custom tactile button appended to the touch bar by a trusted extension (`[[touch_buttons]]`).
 #[derive(Debug, Clone)]
 pub struct ExtTouchButtonItem {
@@ -781,8 +815,10 @@ pub struct AppState {
     pub tools_ext_tab: usize,
     /// Scroll offset inside `/diff` modal.
     pub diff_scroll: u16,
-    /// Previous theme stashed while live-previewing inside `ThemePicker`.
+    /// Previous built-in theme stashed while live-previewing inside `ThemePicker`.
     pub theme_before_preview: Option<ThemeKind>,
+    /// Previous custom extension theme `(name, palette)` stashed while live-previewing inside `ThemePicker`.
+    pub custom_theme_before_preview: Option<(String, crate::themes::ThemePalette)>,
     /// Masked API key entry buffer for `/login`.
     pub login_buffer: String,
     /// Provider targeted by `/login`.
@@ -831,6 +867,8 @@ pub struct AppState {
     pub ext_keybindings: Vec<ExtKeybindingItem>,
     /// Trusted extension custom theme names (`[[themes]]`).
     pub ext_theme_names: Vec<String>,
+    /// Trusted extension custom themes with resolved palettes for `/theme` (`[[themes]]`).
+    pub ext_themes: Vec<ExtThemeItem>,
     /// Configured MCP server summaries.
     pub mcp_rows: Vec<String>,
     /// Reusable prompt templates.
@@ -1008,6 +1046,7 @@ impl AppState {
             tools_ext_tab: 0,
             diff_scroll: 0,
             theme_before_preview: None,
+            custom_theme_before_preview: None,
             login_buffer: String::new(),
             login_provider: String::new(),
             provider_key_env_hint: String::new(),
@@ -1032,6 +1071,7 @@ impl AppState {
             ext_touch_buttons: Vec::new(),
             ext_keybindings: Vec::new(),
             ext_theme_names: Vec::new(),
+            ext_themes: Vec::new(),
             mcp_rows: Vec::new(),
             templates: Vec::new(),
             copy_entries: Vec::new(),
@@ -1556,14 +1596,122 @@ impl AppState {
         out
     }
 
-    /// Opens the live-preview theme picker, pre-selecting the current active theme.
+    /// Returns all themes visible inside `/theme`: the 29 built-in themes plus
+    /// trusted extension `[[themes]]` entries (filtered and ranked by `modal_query`).
+    pub fn filtered_theme_entries(&self) -> Vec<ThemeEntry> {
+        let q = self.modal_query.trim().to_ascii_lowercase();
+        let mut ranked: Vec<(u8, ThemeEntry)> = Vec::new();
+        for t in ThemeKind::ALL.iter().copied() {
+            let desc_lc = t.description().to_ascii_lowercase();
+            let matches = q.is_empty()
+                || t.as_str().contains(&q)
+                || desc_lc.contains(&q)
+                || fuzzy_match(t.as_str(), &q)
+                || fuzzy_match(t.description(), &q)
+                || (q == "light" && t.is_light())
+                || (q == "dark" && !t.is_light());
+            if matches {
+                let rank = if q.is_empty() {
+                    0
+                } else if t.as_str().contains(&q) {
+                    0
+                } else if desc_lc.contains(&q) {
+                    1
+                } else {
+                    2
+                };
+                ranked.push((rank, ThemeEntry::Builtin(t)));
+            }
+        }
+        for ext in &self.ext_themes {
+            let name_lc = ext.name.to_ascii_lowercase();
+            let desc_lc = ext.description.to_ascii_lowercase();
+            let owner_lc = ext.ext_name.to_ascii_lowercase();
+            let matches = q.is_empty()
+                || name_lc.contains(&q)
+                || desc_lc.contains(&q)
+                || owner_lc.contains(&q)
+                || fuzzy_match(&ext.name, &q)
+                || fuzzy_match(&ext.description, &q)
+                || matches!(q.as_str(), "ext" | "extension" | "custom")
+                || (q == "light" && ext.is_light)
+                || (q == "dark" && !ext.is_light);
+            if matches {
+                let rank = if q.is_empty() {
+                    0
+                } else if name_lc.contains(&q) {
+                    0
+                } else if desc_lc.contains(&q) || owner_lc.contains(&q) {
+                    1
+                } else {
+                    2
+                };
+                ranked.push((rank, ThemeEntry::Extension(ext.clone())));
+            }
+        }
+        if !q.is_empty() {
+            ranked.sort_by_key(|(rank, _)| *rank);
+        }
+        ranked.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// Applies a theme entry immediately for live preview inside `/theme`.
+    pub fn preview_theme_entry(&mut self, entry: &ThemeEntry) {
+        match entry {
+            ThemeEntry::Builtin(kind) => {
+                self.custom_theme_palette = None;
+                self.custom_theme_name = None;
+                self.theme = *kind;
+            }
+            ThemeEntry::Extension(ext) => {
+                self.custom_theme_name = Some(ext.name.clone());
+                self.custom_theme_palette = Some(ext.palette);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Restores the theme that was active before opening `/theme` (built-in or extension).
+    pub fn restore_theme_before_preview(&mut self) {
+        if let Some(prev) = self.theme_before_preview.take() {
+            self.theme = prev;
+        }
+        match self.custom_theme_before_preview.take() {
+            Some((name, palette)) => {
+                self.custom_theme_name = Some(name);
+                self.custom_theme_palette = Some(palette);
+            }
+            None => {
+                self.custom_theme_name = None;
+                self.custom_theme_palette = None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Opens the live-preview theme picker, pre-selecting the current active theme (built-in or extension).
     pub fn open_theme_picker(&mut self) {
         self.theme_before_preview = Some(self.theme);
+        self.custom_theme_before_preview = self
+            .custom_theme_name
+            .clone()
+            .zip(self.custom_theme_palette);
         self.modal_query.clear();
-        self.modal_selected = ThemeKind::ALL
-            .iter()
-            .position(|&t| t == self.theme)
-            .unwrap_or(0);
+        let entries = self.filtered_theme_entries();
+        self.modal_selected = if let Some(ref active_ext) = self.custom_theme_name {
+            entries
+                .iter()
+                .position(|e| match e {
+                    ThemeEntry::Extension(ext) => ext.name.eq_ignore_ascii_case(active_ext),
+                    ThemeEntry::Builtin(_) => false,
+                })
+                .unwrap_or(0)
+        } else {
+            entries
+                .iter()
+                .position(|e| matches!(e, ThemeEntry::Builtin(t) if *t == self.theme))
+                .unwrap_or(0)
+        };
         self.modal = ActiveModal::ThemePicker;
         self.dirty = true;
     }

@@ -37,6 +37,53 @@ Lifecycle states: `pending` → `acknowledged` → `trusted` → `killed`.
 
 ---
 
+## Where to Put Each Extension Type (Minimal-Scope Rules)
+
+When creating an extension (manually or via `/create extension <prompt>`), **emit only the manifest section(s) requested by the user** and install under `~/.jin/agent/extensions/<slug>/extension.toml` (lowercase kebab-case). Do **not** bundle unrequested commands, widgets, panels, tools, keybindings, touch buttons, or `[ui]` overrides.
+
+| What the user asked for | Exact file / TOML section | Where it appears in Jin |
+| --- | --- | --- |
+| **Theme / color palette** | **Only** `[[themes]]` in `extension.toml` (no extra commands/widgets/panels/`[ui]`) | Automatically listed **inside `/theme`** right alongside the 29 built-in themes (`29 + N` total), with color swatches, `[Dark]`/`[Light]` + `[ext]` tags, **live preview** on navigation/click, `Enter` to apply & persist, and `Esc` to revert. Also usable directly via `/theme <name>`. |
+| **Tool / capability** | `[[tools]]` (+ optional `plugin.wasm`) | Registered in the agent tool list and `/tools manage`. |
+| **Slash command** | `[[commands]]` (`output_mode`: `note\|toast\|panel\|prompt`) | Indexed in `/` autocomplete, Command Palette (`Ctrl+K`), and `/help`. |
+| **UI widget / status badge** | `[[widgets]]` (`slot`: `header\|sidebar\|welcome\|footer\|status_bar`) | Rendered inside the chosen TUI layout slot. |
+| **Interactive modal panel** | `[[panels]]` | Opened via `/ext panel <id>`. |
+| **Custom LLM provider** | `[[providers]]` | Shown in `/provider` and `jin providers`. |
+| **Global shortcut** | `[[keybindings]]` | Active globally in the TUI and listed in `/help`. |
+| **Touch-bar button** | `[[touch_buttons]]` | Appended to the bottom touch/quick-action bar. |
+| **UI chrome, layout, or modal titles** | `[ui]` and `[ui.modal_title_overrides]` | Applied across the TUI chrome and 23 native modals (only when explicitly requested). |
+| **Prompt-only instructions / skill** | `~/.jin/agent/skills/<skill-name>/SKILL.md` | Loaded by the skill system (no `extension.toml` needed). |
+
+### Example: Minimal Theme-Only Extension
+
+If the user asks *"create a synthwave sunset theme"*, write **only** `~/.jin/agent/extensions/sunset-theme/extension.toml`:
+
+```toml
+name = "sunset-theme"
+version = "1.0.0"
+description = "Warm sunset palette for /theme"
+
+[[themes]]
+name = "sunset-glow"
+description = "Deep plum with coral and amber accents"
+bg = "#140e1a"
+panel_bg = "#1d1526"
+border = "#3d2a4d"
+border_focused = "#ff7a59"
+accent = "#ff7a59"
+accent_alt = "#ffd166"
+fg = "#f7edf8"
+muted = "#9b87a8"
+tool_ok = "#6ee7b7"
+tool_err = "#fb7185"
+thinking = "#c084fc"
+user_bg = "#261a33"
+```
+
+Once trusted (`jin extensions ack sunset-theme && jin extensions trust sunset-theme` or `Enter` in `/ext`) and refreshed (`/ext refresh`), `/theme` immediately shows **30 themes** (29 built-in + `sunset-glow`) with live preview.
+
+---
+
 ## Complete `extension.toml` Schema
 
 ```toml
@@ -75,9 +122,10 @@ base_url = "https://api.example.com/v1"
 default_model = "my-model-v1"
 api_key_env = "MY_EXT_API_KEY"
 
-# 4. Custom UI theme palette (selectable via `/theme ext-ocean`)
+# 4. Custom UI theme palette (auto-listed in `/theme` alongside the 29 built-ins with live preview, and via `/theme ext-ocean`)
 [[themes]]
 name = "ext-ocean"
+description = "Deep ocean blue with cyan and emerald accents"
 bg = "#07111a"
 panel_bg = "#0c1926"
 border = "#1e3a52"
@@ -272,7 +320,8 @@ Inside the TUI:
 - `/ext` — Manage discovered extensions, trust/kill state (`Enter` to trust, `k` to kill—immediately hot-reloads UI state), tools, and MCP servers.
 - `/ext refresh` (or `/ext reload`) — Hot-reload all trusted extension UI overrides (`[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`).
 - `/ext panel <id>` — Execute and display a trusted extension panel modal (`Up`/`Down`/`PgUp`/`PgDn` or mouse wheel to scroll, `r` to refresh, `Esc` to close).
-- `/theme <name>` — Apply a built-in or trusted extension `[[themes]]` palette immediately.
+- `/theme` — Open the unified live-preview theme picker listing all **29 built-in themes + trusted extension `[[themes]]` (`29 + N`)** with color swatches, `[ext]` tag, `Enter` to apply & persist, and `Esc` to revert.
+- `/theme <name>` — Apply and persist a built-in or trusted extension `[[themes]]` palette immediately.
 
 ---
 
