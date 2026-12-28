@@ -33,6 +33,16 @@ jin self-update --check
 jin self-update
 ```
 
+### Jin Desktop (Tauri v2 Installers)
+
+Native installers for **Jin Desktop** (`jin-desktop`) share `~/.jin/agent/` with the terminal binary (`config.toml`, `sessions/`, `secrets.json`, `extensions_trust.toml`, `skills/`, and functional `[[tools]]`/`[[providers]]`):
+
+- **Linux**: `.rpm` (`rpm -i jin-desktop-*.rpm`), `.deb` (`dpkg -i`), or `.AppImage` (built with `cd jin-desktop && npx @tauri-apps/cli build --bundles deb,rpm`)
+- **macOS**: Universal `.dmg` / `.app`
+- **Windows**: `.msi` / NSIS `.exe`
+
+See [`docs/DESKTOP_DESIGN.md`](DESKTOP_DESIGN.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
+
 ---
 
 ## 2. Quick Start & Built-in Self-Docs
@@ -60,7 +70,7 @@ jin --provider bansos --model kilo-auto/free
 
 ### Asking Jin to Extend Itself
 
-Jin embeds `README.md`, `docs/USER_GUIDE.md`, `docs/EXTENSION_GUIDE.md`, and `docs/TUI_DESIGN.md` inside its binary and exposes them through the **`self_docs`** tool (`list`, `read`, `search`). Run **`/create extension <prompt>`** in the TUI (or ask directly) and Jin automatically reads its own exact manifest schema, UI layout slots, modal keys, and WASM ABI offline before generating extension files under `~/.jin/agent/extensions/<slug>/`.
+Jin embeds `README.md`, `docs/ARCHITECTURE.md`, `docs/DESKTOP_DESIGN.md`, `docs/USER_GUIDE.md`, `docs/EXTENSION_GUIDE.md`, and `docs/TUI_DESIGN.md` inside its binary and exposes them through the **`self_docs`** tool (`list`, `read`, `search`). Run **`/create extension <prompt>`** in the TUI (or ask directly) and Jin automatically reads its own exact manifest schema, target isolation rules (`tui` vs `desktop`), UI layout slots, modal keys, and WASM ABI offline before generating extension files under `~/.jin/agent/extensions/<slug>/` (TUI) or `~/.jin/agent/desktop-extensions/<slug>/` (Desktop).
 
 ### Built-in Engineering Workflow (`senior-workflow` v2)
 

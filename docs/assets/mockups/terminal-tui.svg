@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-label="Animated Jin Terminal TUI standalone mockup showing ratatui 0.29 dirty-flag rendering, target=tui extension isolation, colored diffs, Inspector sidebar, and Termux touch bar">
+  <defs>
+    <clipPath id="tuiClip">
+      <rect x="0" y="0" width="1200" height="680" rx="14"/>
+    </clipPath>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .cursor { animation: blink 1s steps(1, end) infinite; }
+      .dirty { animation: dirtyFlash 4.5s ease-in-out infinite; }
+      .barFill { animation: ctxGrow 8s ease-in-out infinite; }
+      @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
+      @keyframes dirtyFlash { 0%,100% { fill: #2dd4bf; } 50% { fill: #38bdf8; } }
+      @keyframes ctxGrow { 0%,15% { width: 64px; } 65%,90% { width: 156px; } 100% { width: 64px; } }
+    </style>
+  </defs>
+
+  <g clip-path="url(#tuiClip)">
+    <rect x="0" y="0" width="1200" height="680" rx="14" fill="#070a0f"/>
+    <rect x="1" y="1" width="1198" height="678" rx="14" fill="none" stroke="#243447" stroke-width="1.5"/>
+
+    <!-- Top Terminal Title Bar -->
+    <rect x="0" y="0" width="1200" height="38" fill="#0f151d"/>
+    <line x1="0" y1="38" x2="1200" y2="38" stroke="#243447"/>
+    <circle cx="22" cy="19" r="5.5" fill="#f06666"/>
+    <circle cx="40" cy="19" r="5.5" fill="#f0c24b"/>
+    <circle cx="58" cy="19" r="5.5" fill="#5cd68a"/>
+    <text x="600" y="23" text-anchor="middle" class="mono" font-size="12" fill="#94a3b8">jin — Neo-Terminal TUI (ratatui 0.29 + crossterm 0.28 · Termux musl compatible)</text>
+    <rect x="1046" y="7" width="136" height="24" rx="5" fill="#102522" stroke="#2dd4bf" stroke-opacity="0.5"/>
+    <text x="1114" y="23" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">dirty-flag ✓</text>
+
+    <!-- Status Header Row -->
+    <rect x="14" y="50" width="1172" height="34" rx="6" fill="#0e141c" stroke="#243447"/>
+    <text x="28" y="71" class="mono" font-size="12.5" font-weight="700" fill="#2dd4bf">◆ Jin</text>
+    <circle class="dirty" cx="84" cy="67" r="4" fill="#2dd4bf"/>
+    <text x="96" y="71" class="mono" font-size="11.5" fill="#e2e8f0">READY</text>
+    <text x="148" y="71" class="mono" font-size="11.5" fill="#475569">│</text>
+    <text x="164" y="71" class="mono" font-size="11.5" fill="#38bdf8">ollama/qwen2.5-coder</text>
+    <text x="330" y="71" class="mono" font-size="11.5" fill="#475569">│</text>
+    <text x="346" y="71" class="mono" font-size="11.5" fill="#fbbf24">target="tui" only</text>
+    <text x="1170" y="71" text-anchor="end" class="mono" font-size="11" fill="#4ade80">AMOLED / 29 themes · EN/ES</text>
+
+    <!-- Main Transcript Box -->
+    <rect x="14" y="96" width="842" height="456" rx="8" fill="#0a0e14" stroke="#243447"/>
+    <text x="30" y="118" class="mono" font-size="10.5" fill="#64748b">TERMINAL TRANSCRIPT · GIT SNAPSHOT CHECKPOINT #9</text>
+    <line x1="28" y1="126" x2="842" y2="126" stroke="#18222e"/>
+
+    <rect x="28" y="138" width="814" height="50" rx="6" fill="#101924" stroke="#243447"/>
+    <text x="42" y="158" class="mono" font-size="10.5" font-weight="700" fill="#38bdf8">YOU</text>
+    <text x="42" y="177" class="mono" font-size="12.5" fill="#e2e8f0">git_diff the TUI status bar and verify target="tui" extensions stay isolated</text>
+
+    <rect x="28" y="200" width="814" height="42" rx="6" fill="#0e161d" stroke="#1e293b"/>
+    <text x="42" y="225" class="mono" font-size="12" fill="#4ade80">✓ git_diff</text>
+    <text x="132" y="225" class="mono" font-size="11.5" fill="#94a3b8">jin-tui/src/ui.rs · jin-ext/src/discovery.rs</text>
+    <text x="826" y="225" text-anchor="end" class="mono" font-size="11" fill="#4ade80">4 ms</text>
+
+    <rect x="28" y="254" width="814" height="148" rx="6" fill="#0d131a" stroke="#243447"/>
+    <rect x="28" y="254" width="814" height="24" rx="6" fill="#131c26"/>
+    <text x="42" y="270" class="mono" font-size="11" font-weight="700" fill="#38bdf8">Unified Diff · jin-ext/src/discovery.rs</text>
+    <text x="826" y="270" text-anchor="end" class="mono" font-size="11" fill="#4ade80">+3 −1</text>
+
+    <rect x="30" y="284" width="810" height="20" fill="#2a1218"/>
+    <text x="42" y="298" class="mono" font-size="11.5" fill="#fca5a5">- let exts = manager.discover_all()?; // mixed targets</text>
+    <rect x="30" y="306" width="810" height="20" fill="#0f291e"/>
+    <text x="42" y="320" class="mono" font-size="11.5" fill="#86efac">+ let exts = manager.discover_dir_for_target(ExtensionTarget::Tui)?; // isolated</text>
+    <rect x="30" y="328" width="810" height="20" fill="#0f291e"/>
+    <text x="42" y="342" class="mono" font-size="11.5" fill="#86efac">+ reload_extension_ui_state(&amp;exts); // [ui], [[widgets]], [[themes]], [[panels]]</text>
+    <rect x="30" y="350" width="810" height="20" fill="#0f291e"/>
+    <text x="42" y="364" class="mono" font-size="11.5" fill="#86efac">+ assert!(!exts.iter().any(|e| e.target == ExtensionTarget::Desktop));</text>
+
+    <rect x="28" y="414" width="814" height="122" rx="6" fill="#0d1715" stroke="#22453b"/>
+    <text x="44" y="436" class="mono" font-size="11" font-weight="700" fill="#2dd4bf">◆ JIN (Markdown Renderer · highlight.rs)</text>
+    <text x="44" y="460" class="mono" font-size="12" fill="#e2e8f0">Verified! Terminal UI extensions load exclusively from <tspan fill="#38bdf8">~/.jin/agent/extensions/</tspan>.</text>
+    <text x="44" y="484" class="mono" font-size="12" fill="#e2e8f0">Desktop UI manifests in <tspan fill="#a78bfa">desktop-extensions/</tspan> never leak into ratatui.</text>
+    <text x="44" y="508" class="mono" font-size="12" fill="#94a3b8">Use /ext refresh to hot-reload widgets, touch buttons &amp; 23 modal overrides.</text>
+
+    <!-- Inspector Sidebar -->
+    <rect x="868" y="96" width="318" height="456" rx="8" fill="#0f151d" stroke="#243447"/>
+    <text x="886" y="120" class="mono" font-size="11" font-weight="700" fill="#2dd4bf">INSPECTOR (Ctrl+I)</text>
+    <line x1="884" y1="128" x2="1170" y2="128" stroke="#1e293b"/>
+
+    <text x="886" y="152" class="mono" font-size="11" fill="#94a3b8">Context Window</text>
+    <text x="1168" y="152" text-anchor="end" class="mono" font-size="11" fill="#e2e8f0">14.2k / 64k</text>
+    <rect x="886" y="162" width="282" height="8" rx="4" fill="#18222e"/>
+    <rect class="barFill" x="886" y="162" width="156" height="8" rx="4" fill="#2dd4bf"/>
+
+    <text x="886" y="198" class="mono" font-size="11" font-weight="700" fill="#38bdf8">Estimated Cost</text>
+    <text x="1168" y="198" text-anchor="end" class="mono" font-size="11" fill="#4ade80">$0.00 (local)</text>
+
+    <text x="886" y="234" class="mono" font-size="11" font-weight="700" fill="#f0c24b">Git Branch</text>
+    <text x="1168" y="234" text-anchor="end" class="mono" font-size="11" fill="#e2e8f0">main · clean</text>
+
+    <text x="886" y="272" class="mono" font-size="11" font-weight="700" fill="#a78bfa">Active Modals / Extensions</text>
+    <rect x="886" y="284" width="282" height="28" rx="5" fill="#0b1016" stroke="#1e293b"/>
+    <text x="898" y="302" class="mono" font-size="11" fill="#e2e8f0">23 native modals (EN/ES)</text>
+    <rect x="886" y="320" width="282" height="28" rx="5" fill="#0b1016" stroke="#1e293b"/>
+    <text x="898" y="338" class="mono" font-size="11" fill="#2dd4bf">wasm_runtime: 4 MiB sandbox</text>
+    <rect x="886" y="356" width="282" height="28" rx="5" fill="#0b1016" stroke="#1e293b"/>
+    <text x="898" y="374" class="mono" font-size="11" fill="#38bdf8">58+ slash commands</text>
+
+    <text x="886" y="420" class="mono" font-size="11" font-weight="700" fill="#94a3b8">Termux / Compact Ready</text>
+    <text x="886" y="442" class="mono" font-size="10.5" fill="#64748b">• &lt;60 col responsive layout</text>
+    <text x="886" y="462" class="mono" font-size="10.5" fill="#64748b">• 7 pure #000000 AMOLED modes</text>
+    <text x="886" y="482" class="mono" font-size="10.5" fill="#64748b">• Bracketed paste + mouse scroll</text>
+    <text x="886" y="502" class="mono" font-size="10.5" fill="#64748b">• aarch64-unknown-linux-musl</text>
+
+    <!-- Termux / Touch Action Bar -->
+    <rect x="14" y="562" width="1172" height="34" rx="6" fill="#0e141c" stroke="#243447"/>
+    <rect x="24" y="568" width="96" height="22" rx="4" fill="#261419" stroke="#f87171" stroke-opacity="0.5"/>
+    <text x="72" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#fca5a5">[Stop Esc]</text>
+    <rect x="128" y="568" width="96" height="22" rx="4" fill="#122130" stroke="#38bdf8" stroke-opacity="0.5"/>
+    <text x="176" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#38bdf8">[Tools /ext]</text>
+    <rect x="232" y="568" width="96" height="22" rx="4" fill="#112620" stroke="#2dd4bf" stroke-opacity="0.5"/>
+    <text x="280" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">[Copy ^Y]</text>
+    <rect x="336" y="568" width="108" height="22" rx="4" fill="#1c1528" stroke="#a78bfa" stroke-opacity="0.5"/>
+    <text x="390" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#c4b5fd">[Theme 29+]</text>
+    <rect x="452" y="568" width="96" height="22" rx="4" fill="#241e12" stroke="#fbbf24" stroke-opacity="0.5"/>
+    <text x="500" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#fde68a">[Lang ES]</text>
+    <text x="1170" y="583" text-anchor="end" class="mono" font-size="10.5" fill="#64748b">[[touch_buttons]] customizable</text>
+
+    <!-- Bottom Input Bar -->
+    <rect x="14" y="606" width="1172" height="40" rx="8" fill="#0f151d" stroke="#2dd4bf" stroke-width="1.3"/>
+    <text x="32" y="631" class="mono" font-size="14" font-weight="700" fill="#2dd4bf">❯</text>
+    <text x="52" y="631" class="mono" font-size="12.5" fill="#e2e8f0">/theme amoled-emerald</text>
+    <rect class="cursor" x="230" y="618" width="8" height="17" rx="1.5" fill="#2dd4bf"/>
+    <text x="1168" y="631" text-anchor="end" class="mono" font-size="10.8" fill="#64748b">Ctrl+K Palette · Ctrl+R History · /agent · /provider · /lang</text>
+
+    <text x="600" y="665" text-anchor="middle" class="mono" font-size="10" fill="#475569">Separated Terminal UI Mockup · jin-tui (never mixes with jin-desktop UI)</text>
+  </g>
+</svg>

@@ -90,7 +90,8 @@ Jin Desktop's docked/expandable **Live Preview** enforces three safeguards:
 2. **Sandboxed Rendering**: template and custom HTML previews execute in `<iframe sandbox="allow-scripts allow-forms">` (no `allow-same-origin` access to the host workbench).
 3. **Confined File Reader**: `resolve_confined_file` rejects traversal (`..`), symlinks, hidden/generated directories (`.git`, `target`, `node_modules`, `dist`), and files larger than 512 KiB.
 
-## 6. Cross-Platform Packaging
+## 6. Cross-Platform Packaging, Icons & Bridge
 
 - **CLI / TUI**: `.github/workflows/release.yml` produces Linux (glibc + static musl for Termux), macOS, and Windows binaries.
-- **Desktop (Tauri v2)**: `.github/workflows/desktop-release.yml` produces Windows (`.msi`/NSIS `.exe`), macOS Universal (`.dmg`/`.app`), and Linux (`.AppImage`/`.deb`/`.rpm`) installers.
+- **Desktop (Tauri v2)**: `.github/workflows/desktop-release.yml` produces Windows (`.msi`/NSIS `.exe`), macOS Universal (`.dmg`/`.app`), and Linux (`.rpm`/`.deb`/`.AppImage`) installers using the full icon suite in `jin-desktop/src-tauri/icons/`.
+- **Web Preview Bridge (`server.mjs`)**: Serves `jin-desktop/dist/` on port `3000` and proxies `/api/*` + SSE events to `jin-desktop-bridge` (`jin-desktop-host`) over loopback.

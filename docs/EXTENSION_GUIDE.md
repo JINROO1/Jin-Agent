@@ -392,7 +392,14 @@ jin mcp serve
 
 ## Desktop-Only Extensions (`target = "desktop"`)
 
-Desktop UI extensions live in **`~/.jin/agent/desktop-extensions/<slug>/extension.toml`** and are never loaded by `jin-tui`:
+Desktop UI extensions live in **`~/.jin/agent/desktop-extensions/<slug>/extension.toml`** and are loaded exclusively by `jin-desktop-host` (`jin-desktop`, Tauri v2)—never by `jin-tui`.
+
+Once trusted in **Desktop Extensions** (persisted with SHA-256 pinning in `~/.jin/agent/extensions_trust.toml`), Jin Desktop applies:
+
+- **`accent_color`**: validated hex token applied to the active theme accent.
+- **`[desktop.css_vars]`**: allowlisted `--jin-*` CSS custom properties (`url(...)`, `{`, `}`, `;`, `@import` are stripped for safety).
+- **`[[desktop.dock_panels]]`**: confined HTML panels (`entry = "panel.html"` inside the extension folder) rendered in an isolated sandboxed iframe modal.
+- **`[[desktop.toolbar_actions]]`**: top-bar action buttons supporting `"panel:<id>"`, `"preview:expand"`, and `"preview:split"`.
 
 ```toml
 name = "design-tokens"
@@ -410,12 +417,13 @@ preview_layout = "split" # split | expanded | hidden
 [[desktop.dock_panels]]
 id = "tokens"
 title = "Design Tokens"
-zone = "inspector" # inspector | drawer | preview_tab
+zone = "inspector"       # inspector | drawer | preview_tab
+entry = "panel.html"     # Confined HTML file resolved inside extension root
 description = "Inspect active palette variables"
 
 [[desktop.toolbar_actions]]
-label = "Audit"
-action = "tokens"
+label = "Tokens"
+action = "panel:tokens"  # panel:<id> | preview:expand | preview:split
 tooltip = "Open Design Tokens panel"
 ```
 

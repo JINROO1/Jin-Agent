@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="Animated theme gallery of Jin Agent including pure #000000 AMOLED palettes and custom extension themes">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-label="Animated dual-host theme gallery: 4 Jin Desktop themes and 29 Jin TUI palettes including AMOLED and custom extensions">
   <defs>
     <style>
       .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-      .sans { font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+      .sans { font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif; }
       .t1 { animation: spot 8s ease-in-out infinite 0s; }
       .t2 { animation: spot 8s ease-in-out infinite 1s; }
       .t3 { animation: spot 8s ease-in-out infinite 2s; }
@@ -11,120 +11,166 @@
       .t6 { animation: spot 8s ease-in-out infinite 5s; }
       .t7 { animation: spot 8s ease-in-out infinite 6s; }
       .t8 { animation: spot 8s ease-in-out infinite 7s; }
-      .badgePulse { animation: bPulse 2.6s ease-in-out infinite; }
+      .desk1 { animation: spot 6s ease-in-out infinite 0s; }
+      .desk2 { animation: spot 6s ease-in-out infinite 1.5s; }
+      .desk3 { animation: spot 6s ease-in-out infinite 3s; }
+      .desk4 { animation: spot 6s ease-in-out infinite 4.5s; }
       @keyframes spot {
         0%,100% { stroke-opacity: 0.45; stroke-width: 1.2; }
-        10% { stroke-opacity: 1; stroke-width: 2.6; }
-        22% { stroke-opacity: 0.45; stroke-width: 1.2; }
+        12% { stroke-opacity: 1; stroke-width: 2.5; }
+        25% { stroke-opacity: 0.45; stroke-width: 1.2; }
       }
-      @keyframes bPulse { 0%,100% { opacity: 0.85; } 50% { opacity: 1; } }
     </style>
   </defs>
 
-  <rect x="0" y="0" width="1200" height="360" rx="16" fill="#070a0f"/>
-  <rect x="1" y="1" width="1198" height="358" rx="16" fill="none" stroke="#223040" stroke-width="1.2"/>
+  <rect x="0" y="0" width="1200" height="500" rx="16" fill="#070a0f"/>
+  <rect x="1" y="1" width="1198" height="498" rx="16" fill="none" stroke="#1e293b" stroke-width="1.2"/>
 
-  <text x="28" y="38" class="sans" font-size="18" font-weight="700" fill="#dce6f0">29 built-in themes · 7 AMOLED #000000 · custom extension [[themes]]</text>
-  <rect class="badgePulse" x="1030" y="18" width="144" height="28" rx="14" fill="#112620" stroke="#38d39f" stroke-opacity="0.65"/>
-  <text x="1102" y="36" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#38d39f">/theme live</text>
+  <!-- Section 1: Jin Desktop Themes -->
+  <text x="26" y="36" class="sans" font-size="16" font-weight="700" fill="#e2e8f0">Jin Desktop (Tauri v2) — 4 Appearance Tokens + [desktop.css_vars]</text>
+  <rect x="974" y="16" width="200" height="26" rx="6" fill="#102522" stroke="#2dd4bf" stroke-opacity="0.55"/>
+  <text x="1074" y="33" text-anchor="middle" class="mono" font-size="10.8" font-weight="700" fill="#2dd4bf">target = "desktop" isolated</text>
 
-  <g transform="translate(26, 62)">
-    <rect class="t1" x="0" y="0" width="272" height="126" rx="10" fill="#0b0f14" stroke="#38d39f"/>
+  <g transform="translate(26, 54)">
+    <rect class="desk1" x="0" y="0" width="272" height="92" rx="10" fill="#0b0f14" stroke="#2dd4bf"/>
+    <circle cx="20" cy="24" r="5" fill="#2dd4bf"/>
+    <text x="34" y="28" class="sans" font-size="13" font-weight="700" fill="#e2e8f0">Obsidian</text>
+    <text x="256" y="28" text-anchor="end" class="mono" font-size="10" fill="#64748b">default</text>
+    <text x="18" y="54" class="mono" font-size="10.5" fill="#94a3b8">canvas #0B0F14</text>
+    <text x="18" y="74" class="mono" font-size="10.5" fill="#2dd4bf">accent #2DD4BF</text>
+  </g>
+
+  <g transform="translate(318, 54)">
+    <rect class="desk2" x="0" y="0" width="272" height="92" rx="10" fill="#f6f7f9" stroke="#0d9488"/>
+    <circle cx="20" cy="24" r="5" fill="#0d9488"/>
+    <text x="34" y="28" class="sans" font-size="13" font-weight="700" fill="#0f172a">Paper</text>
+    <text x="256" y="28" text-anchor="end" class="mono" font-size="10" fill="#475569">light</text>
+    <text x="18" y="54" class="mono" font-size="10.5" fill="#475569">canvas #F6F7F9</text>
+    <text x="18" y="74" class="mono" font-size="10.5" fill="#0d9488">accent #0D9488</text>
+  </g>
+
+  <g transform="translate(610, 54)">
+    <rect class="desk3" x="0" y="0" width="272" height="92" rx="10" fill="#111113" stroke="#38bdf8"/>
+    <circle cx="20" cy="24" r="5" fill="#38bdf8"/>
+    <text x="34" y="28" class="sans" font-size="13" font-weight="700" fill="#f4f4f5">Graphite</text>
+    <text x="256" y="28" text-anchor="end" class="mono" font-size="10" fill="#71717a">slate</text>
+    <text x="18" y="54" class="mono" font-size="10.5" fill="#a1a1aa">canvas #111113</text>
+    <text x="18" y="74" class="mono" font-size="10.5" fill="#38bdf8">accent #38BDF8</text>
+  </g>
+
+  <g transform="translate(902, 54)">
+    <rect class="desk4" x="0" y="0" width="272" height="92" rx="10" fill="#000000" stroke="#34d399"/>
+    <circle cx="20" cy="24" r="5" fill="#34d399"/>
+    <text x="34" y="28" class="sans" font-size="13" font-weight="700" fill="#f8fafc">AMOLED</text>
+    <text x="256" y="28" text-anchor="end" class="mono" font-size="10" fill="#34d399">OLED</text>
+    <text x="18" y="54" class="mono" font-size="10.5" fill="#94a3b8">canvas #000000</text>
+    <text x="18" y="74" class="mono" font-size="10.5" fill="#34d399">accent #34D399</text>
+  </g>
+
+  <line x1="26" y1="166" x2="1174" y2="166" stroke="#1e293b"/>
+
+  <!-- Section 2: Jin Terminal TUI Themes -->
+  <text x="26" y="198" class="sans" font-size="16" font-weight="700" fill="#e2e8f0">Jin Terminal (jin-tui) — 29 built-in themes · 7 AMOLED #000000 · custom [[themes]]</text>
+  <rect x="1030" y="178" width="144" height="26" rx="6" fill="#112620" stroke="#38d39f" stroke-opacity="0.65"/>
+  <text x="1102" y="195" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#38d39f">/theme live</text>
+
+  <g transform="translate(26, 218)">
+    <rect class="t1" x="0" y="0" width="272" height="122" rx="10" fill="#0b0f14" stroke="#38d39f"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#10161e"/>
     <circle cx="22" cy="21" r="3.5" fill="#38d39f"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#38d39f">neo-terminal</text>
     <text x="252" y="25" text-anchor="end" class="mono" font-size="9.5" fill="#6e8094">default</text>
     <rect x="12" y="42" width="180" height="7" rx="3.5" fill="#38d39f"/>
-    <rect x="12" y="57" width="224" height="7" rx="3.5" fill="#56b6f5" opacity="0.8"/>
-    <rect x="12" y="72" width="150" height="7" rx="3.5" fill="#af91eb" opacity="0.8"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#111a26" stroke="#2a3848"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#dce6f0">❯ /provider · /agent</text>
+    <rect x="12" y="56" width="224" height="7" rx="3.5" fill="#56b6f5" opacity="0.8"/>
+    <rect x="12" y="70" width="150" height="7" rx="3.5" fill="#af91eb" opacity="0.8"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#111a26" stroke="#2a3848"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#dce6f0">❯ /provider · /agent</text>
   </g>
 
-  <g transform="translate(318, 62)">
-    <rect class="t2" x="0" y="0" width="272" height="126" rx="10" fill="#1a1b26" stroke="#7aa2f7"/>
+  <g transform="translate(318, 218)">
+    <rect class="t2" x="0" y="0" width="272" height="122" rx="10" fill="#1a1b26" stroke="#7aa2f7"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#24283b"/>
     <circle cx="22" cy="21" r="3.5" fill="#7aa2f7"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#7aa2f7">tokyo-night</text>
     <rect x="12" y="42" width="168" height="7" rx="3.5" fill="#7aa2f7"/>
-    <rect x="12" y="57" width="212" height="7" rx="3.5" fill="#9ece6a" opacity="0.9"/>
-    <rect x="12" y="72" width="144" height="7" rx="3.5" fill="#bb9af7" opacity="0.9"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#24283b" stroke="#414868"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#c0caf5">❯ /model · /lang es</text>
+    <rect x="12" y="56" width="212" height="7" rx="3.5" fill="#9ece6a" opacity="0.9"/>
+    <rect x="12" y="70" width="144" height="7" rx="3.5" fill="#bb9af7" opacity="0.9"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#24283b" stroke="#414868"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#c0caf5">❯ /model · /lang es</text>
   </g>
 
-  <g transform="translate(610, 62)">
-    <rect class="t3" x="0" y="0" width="272" height="126" rx="10" fill="#1e1e2e" stroke="#cba6f7"/>
+  <g transform="translate(610, 218)">
+    <rect class="t3" x="0" y="0" width="272" height="122" rx="10" fill="#1e1e2e" stroke="#cba6f7"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#313244"/>
     <circle cx="22" cy="21" r="3.5" fill="#cba6f7"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#cba6f7">catppuccin</text>
     <rect x="12" y="42" width="194" height="7" rx="3.5" fill="#cba6f7"/>
-    <rect x="12" y="57" width="176" height="7" rx="3.5" fill="#a6e3a1" opacity="0.9"/>
-    <rect x="12" y="72" width="220" height="7" rx="3.5" fill="#89b4fa" opacity="0.9"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#313244" stroke="#585b70"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#cdd6f4">❯ /tree · /diff</text>
+    <rect x="12" y="56" width="176" height="7" rx="3.5" fill="#a6e3a1" opacity="0.9"/>
+    <rect x="12" y="70" width="220" height="7" rx="3.5" fill="#89b4fa" opacity="0.9"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#313244" stroke="#585b70"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#cdd6f4">❯ /tree · /diff</text>
   </g>
 
-  <g transform="translate(902, 62)">
-    <rect class="t4" x="0" y="0" width="272" height="126" rx="10" fill="#282828" stroke="#fabd2f"/>
+  <g transform="translate(902, 218)">
+    <rect class="t4" x="0" y="0" width="272" height="122" rx="10" fill="#282828" stroke="#fabd2f"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#3c3836"/>
     <circle cx="22" cy="21" r="3.5" fill="#fabd2f"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#fabd2f">gruvbox</text>
     <rect x="12" y="42" width="156" height="7" rx="3.5" fill="#fabd2f"/>
-    <rect x="12" y="57" width="208" height="7" rx="3.5" fill="#b8bb26" opacity="0.9"/>
-    <rect x="12" y="72" width="172" height="7" rx="3.5" fill="#fe8019" opacity="0.9"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#3c3836" stroke="#665c54"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#ebdbb2">❯ /doctor · /pins</text>
+    <rect x="12" y="56" width="208" height="7" rx="3.5" fill="#b8bb26" opacity="0.9"/>
+    <rect x="12" y="70" width="172" height="7" rx="3.5" fill="#fe8019" opacity="0.9"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#3c3836" stroke="#665c54"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#ebdbb2">❯ /doctor · /pins</text>
   </g>
 
-  <g transform="translate(26, 206)">
-    <rect class="t5" x="0" y="0" width="272" height="126" rx="10" fill="#282a36" stroke="#ff79c6"/>
+  <g transform="translate(26, 356)">
+    <rect class="t5" x="0" y="0" width="272" height="122" rx="10" fill="#282a36" stroke="#ff79c6"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#343746"/>
     <circle cx="22" cy="21" r="3.5" fill="#ff79c6"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#ff79c6">dracula</text>
     <rect x="12" y="42" width="188" height="7" rx="3.5" fill="#bd93f9"/>
-    <rect x="12" y="57" width="166" height="7" rx="3.5" fill="#50fa7b" opacity="0.9"/>
-    <rect x="12" y="72" width="210" height="7" rx="3.5" fill="#8be9fd" opacity="0.9"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#343746" stroke="#6272a4"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#f8f8f2">❯ /bansos · /mcp</text>
+    <rect x="12" y="56" width="166" height="7" rx="3.5" fill="#50fa7b" opacity="0.9"/>
+    <rect x="12" y="70" width="210" height="7" rx="3.5" fill="#8be9fd" opacity="0.9"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#343746" stroke="#6272a4"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#f8f8f2">❯ /bansos · /mcp</text>
   </g>
 
-  <g transform="translate(318, 206)">
-    <rect class="t6" x="0" y="0" width="272" height="126" rx="10" fill="#000000" stroke="#00e5ff"/>
+  <g transform="translate(318, 356)">
+    <rect class="t6" x="0" y="0" width="272" height="122" rx="10" fill="#000000" stroke="#00e5ff"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#070d12"/>
     <circle cx="22" cy="21" r="3.5" fill="#00e5ff"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#00e5ff">amoled-cyan</text>
     <text x="252" y="25" text-anchor="end" class="mono" font-size="9.5" fill="#7ce8f5">#000000</text>
     <rect x="12" y="42" width="206" height="7" rx="3.5" fill="#00e5ff"/>
-    <rect x="12" y="57" width="164" height="7" rx="3.5" fill="#39ff9f" opacity="0.9"/>
-    <rect x="12" y="72" width="190" height="7" rx="3.5" fill="#4cc2ff" opacity="0.8"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#060b0f" stroke="#18323d"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#e6faff">❯ OLED Termux ready</text>
+    <rect x="12" y="56" width="164" height="7" rx="3.5" fill="#39ff9f" opacity="0.9"/>
+    <rect x="12" y="70" width="190" height="7" rx="3.5" fill="#4cc2ff" opacity="0.8"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#060b0f" stroke="#18323d"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#e6faff">❯ OLED Termux ready</text>
   </g>
 
-  <g transform="translate(610, 206)">
-    <rect class="t7" x="0" y="0" width="272" height="126" rx="10" fill="#000000" stroke="#00e676"/>
+  <g transform="translate(610, 356)">
+    <rect class="t7" x="0" y="0" width="272" height="122" rx="10" fill="#000000" stroke="#00e676"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#060e09"/>
     <circle cx="22" cy="21" r="3.5" fill="#00e676"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#00e676">amoled-emerald</text>
     <text x="252" y="25" text-anchor="end" class="mono" font-size="9.5" fill="#6bf0a8">#000000</text>
     <rect x="12" y="42" width="174" height="7" rx="3.5" fill="#00e676"/>
-    <rect x="12" y="57" width="218" height="7" rx="3.5" fill="#69f0ae" opacity="0.85"/>
-    <rect x="12" y="72" width="152" height="7" rx="3.5" fill="#00bfa5" opacity="0.85"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#050b07" stroke="#143322"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#e8fff2">❯ low battery mode</text>
+    <rect x="12" y="56" width="218" height="7" rx="3.5" fill="#69f0ae" opacity="0.85"/>
+    <rect x="12" y="70" width="152" height="7" rx="3.5" fill="#00bfa5" opacity="0.85"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#050b07" stroke="#143322"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#e8fff2">❯ low battery mode</text>
   </g>
 
-  <g transform="translate(902, 206)">
-    <rect class="t8" x="0" y="0" width="272" height="126" rx="10" fill="#000000" stroke="#b388ff"/>
+  <g transform="translate(902, 356)">
+    <rect class="t8" x="0" y="0" width="272" height="122" rx="10" fill="#000000" stroke="#b388ff"/>
     <rect x="10" y="10" width="252" height="22" rx="5" fill="#0a0612"/>
     <circle cx="22" cy="21" r="3.5" fill="#b388ff"/>
     <text x="33" y="25" class="mono" font-size="11" font-weight="700" fill="#b388ff">amoled-violet</text>
     <text x="252" y="25" text-anchor="end" class="mono" font-size="9.5" fill="#d0b3ff">#000000</text>
     <rect x="12" y="42" width="198" height="7" rx="3.5" fill="#b388ff"/>
-    <rect x="12" y="57" width="160" height="7" rx="3.5" fill="#ea80fc" opacity="0.85"/>
-    <rect x="12" y="72" width="222" height="7" rx="3.5" fill="#8c9eff" opacity="0.85"/>
-    <rect x="12" y="92" width="248" height="22" rx="5" fill="#08050d" stroke="#2c1d45"/>
-    <text x="22" y="107" class="mono" font-size="10.5" fill="#f3ebff">❯ ext [[themes]]</text>
+    <rect x="12" y="56" width="160" height="7" rx="3.5" fill="#ea80fc" opacity="0.85"/>
+    <rect x="12" y="70" width="222" height="7" rx="3.5" fill="#8c9eff" opacity="0.85"/>
+    <rect x="12" y="88" width="248" height="22" rx="5" fill="#08050d" stroke="#2c1d45"/>
+    <text x="22" y="103" class="mono" font-size="10.5" fill="#f3ebff">❯ ext [[themes]]</text>
   </g>
 </svg>

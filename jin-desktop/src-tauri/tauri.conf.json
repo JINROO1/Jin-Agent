@@ -32,6 +32,13 @@
     "category": "DeveloperTool",
     "shortDescription": "Autonomous coding workbench powered by Jin Agent",
     "longDescription": "Cross-platform desktop workbench built on Jin Agent's pure Rust engine with an expandable live project preview and strictly separated desktop extensions.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "windows": {
       "nsis": {
         "installMode": "currentUser"
@@ -46,6 +53,11 @@
       },
       "deb": {
         "depends": []
+      },
+      "rpm": {
+        "depends": [],
+        "epoch": 0,
+        "release": "1"
       }
     }
   }

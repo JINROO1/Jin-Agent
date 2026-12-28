@@ -7,12 +7,16 @@ This document is **embedded inside the Jin Agent binary** via `self_docs` (`alia
 ## 1. Visual Mockups (Desktop Only)
 
 ### Split Workbench (Docked Mini Preview)
-![Jin Desktop split workbench with agent conversation and docked mini Live Preview](assets/mockups/desktop-workbench.jpg)
+![Animated Jin Desktop split workbench mockup with streaming agent, capability gate, and docked mini Live Preview](assets/mockups/desktop-workbench.svg)
+
+![Jin Desktop split workbench runtime capture](assets/mockups/desktop-workbench.jpg)
 
 ### Expanded Live Preview Mode
-![Jin Desktop expanded full-canvas Live Preview with responsive viewport controls](assets/mockups/desktop-preview-expanded.jpg)
+![Animated Jin Desktop expanded Live Preview mockup with viewport switcher and compact prompt rail](assets/mockups/desktop-preview-expanded.svg)
 
-*(The Terminal TUI mockup lives separately in [`docs/TUI_DESIGN.md`](./TUI_DESIGN.md) and [`README.md`](../README.md).)*
+![Jin Desktop expanded full-canvas Live Preview runtime capture](assets/mockups/desktop-preview-expanded.jpg)
+
+*(Terminal TUI mockups live separately in [`docs/TUI_DESIGN.md`](./TUI_DESIGN.md) and [`README.md`](../README.md).)*
 
 ## 2. Design Principles
 
@@ -55,7 +59,9 @@ Desktop extensions use `target = "desktop"` and the `[desktop]` section in `exte
 
 Terminal UI extensions (`[ui]`, `[[widgets]]`, `[[touch_buttons]]`, `[[commands]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`) are never loaded into Jin Desktop. Shared functional extensions (`[[tools]]`, `[[providers]]`) work on both hosts.
 
-## 6. Local Development & Verification
+## 6. Cross-Platform Icons, Packaging & Verification
+
+App icons live in `jin-desktop/src-tauri/icons/` (`app-icon.svg`, `32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.icns`, `icon.ico`, Microsoft Store logos, `ios/`, and `android/`), wired in `jin-desktop/src-tauri/tauri.conf.json` for `.rpm`, `.deb`, `.AppImage`, `.dmg`, and `.msi`/NSIS installers.
 
 ```bash
 # Run pure-Rust desktop host unit tests (real Agent loop, approvals, sessions, extensions, preview)
@@ -71,7 +77,7 @@ npm run test:desktop
 npm run lint
 npm run build
 
-# Run native Tauri v2 desktop dev/build (requires GTK + WebKit2GTK on Linux)
+# Run native Tauri v2 desktop dev/build (requires GTK3, WebKit2GTK 4.1, and rpm/dpkg on Linux)
 cd jin-desktop && npx @tauri-apps/cli dev
-cd jin-desktop && npx @tauri-apps/cli build
+cd jin-desktop && npx @tauri-apps/cli build --bundles deb,rpm
 ```
