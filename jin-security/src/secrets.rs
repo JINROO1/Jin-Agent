@@ -179,7 +179,7 @@ impl PermissionRules {
             if let Some(ref root) = self.workspace_root {
                 let norm_root = resolve_target_for_boundary(root, root);
                 let norm_target = resolve_target_for_boundary(path, &norm_root);
-                if !norm_target.starts_with(&norm_root) {
+                if !path_starts_with(&norm_target, &norm_root) {
                     return PermissionDecision::Deny;
                 }
             }
@@ -222,6 +222,33 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
         PathBuf::from(rest)
     } else {
         path.to_path_buf()
+    }
+}
+
+/// Compares path prefixes component-by-component (case-insensitively on Windows).
+fn path_starts_with(target: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+        let mut t_iter = target.components();
+        let mut p_iter = prefix.components();
+        loop {
+            match (t_iter.next(), p_iter.next()) {
+                (Some(t), Some(p)) => {
+                    let t_str = t.as_os_str().to_string_lossy();
+                    let p_str = p.as_os_str().to_string_lossy();
+                    if !t_str.eq_ignore_ascii_case(&p_str) {
+                        return false;
+                    }
+                }
+                (None, Some(_)) => return false,
+                (_, None) => return true,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        target.starts_with(prefix)
     }
 }
 
