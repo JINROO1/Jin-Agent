@@ -62,6 +62,15 @@ jin --provider bansos --model kilo-auto/free
 
 Jin embeds `README.md`, `docs/USER_GUIDE.md`, `docs/EXTENSION_GUIDE.md`, and `docs/TUI_DESIGN.md` inside its binary and exposes them through the **`self_docs`** tool (`list`, `read`, `search`). Run **`/create extension <prompt>`** in the TUI (or ask directly) and Jin automatically reads its own exact manifest schema, UI layout slots, modal keys, and WASM ABI offline before generating extension files under `~/.jin/agent/extensions/<slug>/`.
 
+### Built-in Engineering Workflow (`senior-workflow` v2)
+
+Jin ships with structured engineering guardrails directly in its core loop:
+- **Workspace grounding:** Injects a lightweight single-level workspace snapshot once per session (ecosystem, detected check/lint/test commands, instruction files, top-level layout).
+- **Progressive skill discovery:** Keeps only a compact one-line index of inactive `SKILL.md` packages in the prompt so Jin loads domain guides on demand via `manage_skill`.
+- **Parallel read-only execution:** Runs contiguous read-only tool calls (`read`, `grep`, `ast_grep`, `find`, `ls`, `symbol_outline`, `git_status`, `git_diff`, `self_docs`, `recall`) concurrently even inside mixed batches.
+- **Bounded verification loop:** When `auto_verify = true`, runs project checks (and `npm run lint` when configured) up to 3 retry cycles after edits, preserving both head and tail diagnostic lines.
+- **Engineering-state compaction:** Preserves user goals, modified file paths, verification status, and unresolved errors across long-session compaction.
+
 ---
 
 ## 3. Providers, API Keys & Live `/models`

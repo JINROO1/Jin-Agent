@@ -134,13 +134,50 @@ mod tests {
         assert_eq!(active, vec![BUILTIN_SENIOR_SKILL_NAME.to_string()]);
         let prompt = loader.active_prompt_section();
         assert!(prompt.contains("Senior Engineering Workflow"));
-        assert!(prompt.contains("Mandatory Build -> Verify -> Critique -> Fix Loop"));
+        assert!(prompt.contains("Deferred Build -> Lint -> Test -> Critique -> Fix Loop"));
+
+        // Managed v1 skill auto-upgrades to v2.
+        std::fs::write(
+            &skill_path,
+            "---\nname: senior-workflow\ntags: [global]\nbuiltin-managed: true\nbuiltin-version: 1\n---\n\nOld rules.\n",
+        )
+        .expect("old managed write");
+        let upgraded = ensure_builtin_global_skills(tmp.path()).expect("upgrade");
+        assert_eq!(upgraded.len(), 1);
+        assert!(std::fs::read_to_string(&skill_path).expect("read").contains("builtin-version: 2"));
 
         // User-customized SKILL.md (without `builtin-managed: true`) must never be overwritten.
         std::fs::write(&skill_path, "---\nname: senior-workflow\ntags: [global]\n---\n\nCustom rules.\n").expect("custom write");
         let second = ensure_builtin_global_skills(tmp.path()).expect("second check");
         assert!(second.is_empty());
         assert!(std::fs::read_to_string(&skill_path).expect("read").contains("Custom rules."));
+
+        // Progressive on-demand skill index lists only inactive skills and ranks matches.
+        let rust_dir = tmp.path().join("rust-audit");
+        std::fs::create_dir_all(&rust_dir).expect("mkdir rust-audit");
+        std::fs::write(
+            rust_dir.join("SKILL.md"),
+            "---\nname: rust-audit\ndescription: Security and panic review for Rust crates\ntags: [rust, security]\n---\n\nAudit body.\n",
+        )
+        .expect("write rust skill");
+        let css_dir = tmp.path().join("css-grid");
+        std::fs::create_dir_all(&css_dir).expect("mkdir css-grid");
+        std::fs::write(
+            css_dir.join("SKILL.md"),
+            "---\nname: css-grid\ndescription: Responsive layout helper\ntags: [css, layout]\n---\n\nGrid body.\n",
+        )
+        .expect("write css skill");
+        let mut idx_loader = SkillLoader::new();
+        idx_loader.load_dir(tmp.path()).expect("load all");
+        let _ = activate_global_skills(&mut idx_loader);
+        let index = idx_loader.skill_index_section();
+        assert!(index.contains("Available On-Demand Skills"));
+        assert!(index.contains("rust-audit"));
+        assert!(index.contains("css-grid"));
+        assert!(!index.contains("senior-workflow"));
+        let hits = idx_loader.match_relevant_skills("Please run a security audit on our rust crate", 2);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "rust-audit");
     }
 
     #[tokio::test]

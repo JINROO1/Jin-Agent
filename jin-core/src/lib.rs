@@ -19,11 +19,13 @@ pub mod tools_ext;
 
 pub use agent::{
     compute_compact_diff, sensitive_action_for, Agent, AgentConfig, AgentEvent, ApprovalDecision,
-    ApprovalHandler, ApprovalRequest,
+    ApprovalHandler, ApprovalRequest, MAX_AUTO_VERIFY_RETRIES,
 };
 pub use ast_match::{search_dir as ast_search_dir, search_source_pattern as ast_search_source, AstMatch};
 pub use checkpoint::{atomic_write_file, CheckpointManager, FileTransaction, TurnCheckpoint};
-pub use compaction::{CompactionReport, ContextCompactor};
+pub use compaction::{
+    extract_engineering_state, CompactionReport, ContextCompactor, EngineeringStateSummary,
+};
 pub use config::{
     builtin_provider_presets, format_compact_tokens, infer_known_model_context,
     is_free_provider_or_model, load_rules_for_workdir, rule_pattern_for_sensitive,
@@ -34,11 +36,12 @@ pub use config::{
 pub use error::CoreError;
 pub use memory::{MemoryBank, MemoryEntry, MemoryKind, CASS_API_KEY_ENV};
 pub use project::{
-    build_repo_map, create_worktree, detect_merge_conflicts, detect_project_verifier,
-    format_instructions_prompt, git_diff_staged, git_diff_working, inspect_sqlite_header,
-    load_hierarchical_instructions, read_csv_preview, read_gzip_text, read_pdf_text_fallback,
-    remove_worktree, review_diff_findings, suggest_conventional_commit, walk_workspace_files,
-    ConflictHunk, InstructionFile, ProjectVerifier, ReviewFinding,
+    build_repo_map, build_workspace_snapshot, create_worktree, detect_merge_conflicts,
+    detect_project_verifier, format_instructions_prompt, format_verification_summary,
+    git_diff_staged, git_diff_working, inspect_sqlite_header, load_hierarchical_instructions,
+    read_csv_preview, read_gzip_text, read_pdf_text_fallback, remove_worktree,
+    review_diff_findings, suggest_conventional_commit, walk_workspace_files, ConflictHunk,
+    InstructionFile, ProjectVerifier, ReviewFinding,
 };
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
 pub use resilience::{
@@ -912,5 +915,74 @@ fn run() {
             loaded.discovered_models_cache.get("my-custom"),
             Some(&vec!["custom-a".to_string(), "custom-z".to_string()])
         );
+    }
+
+    #[test]
+    fn engineering_workflow_primitives_preserve_state_detect_lint_and_snapshot() {
+        // 1. self_docs is safe for parallel read-only execution batches.
+        assert!(is_read_only_tool("self_docs"));
+        assert_eq!(MAX_AUTO_VERIFY_RETRIES, 3);
+
+        // 2. Node verifier detects npm run lint when present and workspace snapshot skips generated dirs.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("package.json"),
+            r#"{"name":"demo","scripts":{"build":"vite build","lint":"eslint .","test":"vitest"}}"#,
+        )
+        .expect("write pkg");
+        std::fs::write(tmp.path().join("JIN.md"), "# Rules\n").expect("write JIN.md");
+        std::fs::create_dir_all(tmp.path().join("node_modules/pkg")).expect("mkdir nm");
+        std::fs::create_dir_all(tmp.path().join("target/debug")).expect("mkdir target");
+        std::fs::create_dir_all(tmp.path().join(".git")).expect("mkdir git");
+        std::fs::create_dir_all(tmp.path().join("src")).expect("mkdir src");
+
+        let verifier = detect_project_verifier(tmp.path()).expect("verifier");
+        assert_eq!(verifier.ecosystem, "node");
+        assert_eq!(verifier.lint_cmd, Some(vec!["npm".into(), "run".into(), "lint".into()]));
+
+        let snap = build_workspace_snapshot(tmp.path(), 16);
+        assert!(snap.contains("Ecosystem: node"));
+        assert!(snap.contains("Lint: `npm run lint`"));
+        assert!(snap.contains("Instruction files: JIN.md"));
+        assert!(snap.contains("src/"));
+        assert!(!snap.contains("node_modules"));
+        assert!(!snap.contains("target/"));
+        assert!(!snap.contains(".git/"));
+
+        // 3. Verification output formatter keeps head and tail error lines intact.
+        let long_out = format!("START-INFO\n{}\nROOT-CAUSE-ERROR-AT-END", "x".repeat(600));
+        let formatted = format_verification_summary(&long_out, 240);
+        assert!(formatted.contains("START-INFO"));
+        assert!(formatted.contains("ROOT-CAUSE-ERROR-AT-END"));
+        assert!(formatted.contains("omitted"));
+
+        // 4. Deterministic compaction preserves goals, modified files, verification status, and errors.
+        let mut session = Session::ephemeral("eng-state", tmp.path());
+        session.add_user_message("Refactor parser and fix clippy warning");
+        session.add_assistant_message(
+            "Editing parser.",
+            None,
+            vec![ToolCallRecord {
+                id: "c1".into(),
+                name: "multi_edit".into(),
+                arguments: r#"{"edits":[{"path":"src/parser.rs"},{"path":"src/lib.rs"}]}"#.into(),
+            }],
+        );
+        session.add_tool_result("c1", "multi_edit", &"ok ".repeat(120), true);
+        session.add_tool_result("c2", "run_tests", "test result: ok. 12 passed", true);
+        session.add_tool_result("c3", "bash", "error[E0308]: mismatched types", false);
+        for i in 0..8 {
+            session.add_user_message(&format!("Follow-up {i} {}", "padding ".repeat(60)));
+        }
+
+        let compactor = ContextCompactor::new(150, 2);
+        let report = compactor.compact(&mut session);
+        assert!(report.folded_messages > 0);
+        let summary = &session.messages()[0].content;
+        assert!(summary.contains("Goals:"));
+        assert!(summary.contains("Refactor parser and fix clippy warning"));
+        assert!(summary.contains("Modified files: src/parser.rs, src/lib.rs"));
+        assert!(summary.contains("Verification: run_tests(ok)"));
+        assert!(summary.contains("Unresolved errors: bash: error[E0308]: mismatched types"));
     }
 }

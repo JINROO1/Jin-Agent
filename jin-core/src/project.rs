@@ -86,6 +86,9 @@ pub struct ProjectVerifier {
     pub ecosystem: String,
     /// Fast type/syntax check command.
     pub check_cmd: Vec<String>,
+    /// Optional lint command (e.g. `npm run lint` when declared in `package.json`).
+    #[serde(default)]
+    pub lint_cmd: Option<Vec<String>>,
     /// Test suite command.
     pub test_cmd: Vec<String>,
 }
@@ -96,13 +99,26 @@ pub fn detect_project_verifier(root: &Path) -> Option<ProjectVerifier> {
         return Some(ProjectVerifier {
             ecosystem: "rust".into(),
             check_cmd: vec!["cargo".into(), "check".into()],
+            lint_cmd: None,
             test_cmd: vec!["cargo".into(), "test".into()],
         });
     }
-    if root.join("package.json").is_file() {
+    let pkg_json = root.join("package.json");
+    if pkg_json.is_file() {
+        let lint_cmd = std::fs::read_to_string(&pkg_json)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("scripts")
+                    .and_then(|s| s.get("lint"))
+                    .and_then(|l| l.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|_| vec!["npm".into(), "run".into(), "lint".into()])
+            });
         return Some(ProjectVerifier {
             ecosystem: "node".into(),
             check_cmd: vec!["npm".into(), "run".into(), "build".into()],
+            lint_cmd,
             test_cmd: vec!["npm".into(), "test".into()],
         });
     }
@@ -110,6 +126,7 @@ pub fn detect_project_verifier(root: &Path) -> Option<ProjectVerifier> {
         return Some(ProjectVerifier {
             ecosystem: "python".into(),
             check_cmd: vec!["python3".into(), "-m".into(), "compileall".into(), ".".into()],
+            lint_cmd: None,
             test_cmd: vec!["pytest".into()],
         });
     }
@@ -117,10 +134,98 @@ pub fn detect_project_verifier(root: &Path) -> Option<ProjectVerifier> {
         return Some(ProjectVerifier {
             ecosystem: "go".into(),
             check_cmd: vec!["go".into(), "vet".into(), "./...".into()],
+            lint_cmd: None,
             test_cmd: vec!["go".into(), "test".into(), "./...".into()],
         });
     }
     None
+}
+
+/// Builds a lightweight single-level workspace snapshot for automatic session grounding.
+/// Skips generated/VCS directories (`.git`, `target`, `node_modules`) for fast startup.
+pub fn build_workspace_snapshot(root: &Path, max_entries: usize) -> String {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return String::new();
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut instruction_files = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(name.as_str(), ".git" | "target" | "node_modules") {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            dirs.push(format!("{name}/"));
+        } else {
+            if matches!(name.as_str(), "JIN.md" | "AGENTS.md" | "CLAUDE.md") {
+                instruction_files.push(name.clone());
+            }
+            files.push(name);
+        }
+    }
+    if dirs.is_empty() && files.is_empty() {
+        return String::new();
+    }
+    dirs.sort();
+    files.sort();
+    instruction_files.sort();
+
+    let cap = max_entries.max(4);
+    let mut combined = Vec::with_capacity(dirs.len() + files.len());
+    combined.extend(dirs);
+    combined.extend(files);
+    let total = combined.len();
+    combined.truncate(cap);
+
+    let mut out = format!("## Workspace Context\nRoot: {}\n", root.display());
+    if let Some(v) = detect_project_verifier(root) {
+        let lint_part = v
+            .lint_cmd
+            .as_ref()
+            .map(|c| format!(" | Lint: `{}`", c.join(" ")))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "Ecosystem: {} | Check: `{}`{} | Test: `{}`\n",
+            v.ecosystem,
+            v.check_cmd.join(" "),
+            lint_part,
+            v.test_cmd.join(" ")
+        ));
+    }
+    if !instruction_files.is_empty() {
+        out.push_str(&format!("Instruction files: {}\n", instruction_files.join(", ")));
+    }
+    out.push_str("Top-level: ");
+    out.push_str(&combined.join(", "));
+    if total > cap {
+        out.push_str(&format!(" (+{} more)", total - cap));
+    }
+    out
+}
+
+/// Truncates verification output while keeping both the start and final error lines intact.
+pub fn format_verification_summary(output: &str, max_chars: usize) -> String {
+    let trimmed = output.trim();
+    let total = trimmed.chars().count();
+    let cap = max_chars.max(200);
+    if total <= cap {
+        return trimmed.to_string();
+    }
+    let head_len = cap / 3;
+    let tail_len = cap.saturating_sub(head_len + 32);
+    let head: String = trimmed.chars().take(head_len).collect();
+    let tail: String = trimmed
+        .chars()
+        .rev()
+        .take(tail_len)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let omitted = total.saturating_sub(head_len + tail_len);
+    format!("{head}\n... ({omitted} chars omitted) ...\n{tail}")
 }
 
 /// Builds a compact repository map listing top directories, file counts by

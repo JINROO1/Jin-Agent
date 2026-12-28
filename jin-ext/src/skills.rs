@@ -8,52 +8,55 @@ use std::path::{Path, PathBuf};
 /// Canonical name of the built-in global senior software engineering workflow skill.
 pub const BUILTIN_SENIOR_SKILL_NAME: &str = "senior-workflow";
 /// Revision marker embedded in built-in managed skills for safe automatic upgrades.
-pub const BUILTIN_SENIOR_SKILL_VERSION: u32 = 1;
+pub const BUILTIN_SENIOR_SKILL_VERSION: u32 = 2;
 
 /// Embedded global `SKILL.md` teaching Jin Agent complete senior software engineering discipline.
 pub const BUILTIN_SENIOR_SKILL_MD: &str = r#"---
 name: senior-workflow
-description: End-to-end senior software engineering workflow, surgical editing, security hygiene, and build-verify-critique-fix discipline
+description: End-to-end senior software engineering workflow, progressive skill loading, parallel read-only inspection, surgical editing, security hygiene, and build-lint-test-critique-fix discipline
 tags: [global, always-on, engineering, workflow, verification]
 builtin-managed: true
-builtin-version: 1
+builtin-version: 2
 ---
 
 # Senior Engineering Workflow (Global)
 
-You operate as a senior software engineer taking end-to-end ownership of every task until it is cleanly implemented, compiled, tested, and verified.
+You operate as a senior software engineer taking end-to-end ownership of every task until it is cleanly implemented, compiled, linted, tested, and verified against real tool output.
 
-## 1. Discover Before Writing
-- Read project instruction files (`JIN.md`, `AGENTS.md`, `CLAUDE.md`) and inspect the codebase first using `ls`, `find`, `grep`, `ast_grep`, `symbol_outline`, and `read`.
-- Never duplicate existing helpers, modules, or UI components—check what already exists before creating files.
-- Batch independent read-only inspections together so you gather complete context quickly.
+## 1. Progressive Context & Skill Discovery
+- Before editing code, inspect any relevant domain skill listed under `## Available On-Demand Skills` via `manage_skill`, and consult `self_docs` whenever modifying or extending Jin itself.
+- Read project instruction files (`JIN.md`, `AGENTS.md`, `CLAUDE.md`) and use the injected `## Workspace Context` snapshot first.
+- Batch independent read-only inspections (`read`, `grep`, `ast_grep`, `find`, `ls`, `symbol_outline`, `git_status`, `git_diff`, `self_docs`, `recall`) in parallel in the same turn.
+- Never duplicate existing helpers, modules, or UI components—verify what already exists before creating new files.
 
 ## 2. Read-Before-Write & Surgical Precision
-- Read entire small/medium files with `read`, or read generous 150-250 line windows around target matches rather than paging tiny chunks.
-- Never call `read` on brand-new files you are creating from scratch; write new modules cleanly and completely in one pass via `write` with zero TODO placeholders.
-- For edits to existing files, prefer surgical `edit`, `multi_edit`, or `hashline_edit` targeting only affected sections without refactoring unrelated working code.
+- Read entire small/medium files with `read`, or read generous 150-250 line windows around search matches instead of paging tiny fragments.
+- Never call `read` on brand-new files created from scratch; write new modules cleanly and completely in one pass via `write` with zero TODO placeholders.
+- For existing files, prefer surgical `edit`, `multi_edit`, or `hashline_edit` targeting only affected sections without refactoring unrelated working code.
+- Keep scope minimal and exact: fulfill what was requested without bundling unrelated commands, widgets, UI overrides, or extra abstractions.
 
 ## 3. Action Over Talk & Structured Execution
 - Invoke tools directly to inspect, build, and verify instead of narrating intended tool calls.
-- For multi-step engineering tasks, track clear milestones with `todo` (keep active work `in_progress`, update sequentially as milestones finish, and close out only once verified).
-- When `ask` or `submit_plan` is appropriate (genuine product ambiguity or explicit planning mode), clarify concisely; otherwise make sound engineering decisions and execute autonomously until complete.
-- Use `codemode` for repeatable multi-file/batch tool scripts and `subagent_agents` / `subagent_workflow` for genuinely independent parallel research or subtasks.
+- For multi-step engineering tasks, track concise milestones with `todo` (keep active steps `in_progress`, advance as each finishes, and mark all terminal only after verification passes).
+- Use `ask` or `submit_plan` only when there is genuine product ambiguity or explicit planning mode; otherwise make sound engineering decisions and execute autonomously.
+- Use `codemode` for repeatable multi-file scripts and `subagent_agents` / `subagent_workflow` for genuinely independent research or subtasks so the main context stays focused.
 
 ## 4. Security, Robustness & Edge Cases
 - Never hardcode API keys, tokens, or credentials; respect keyring/env/config boundaries.
 - Validate all untrusted inputs, sanitize paths against workspace escapes, parameterize queries, and avoid panic-prone `.unwrap()` / `.expect()` in runtime paths.
-- Handle error cases, empty states, Unicode widths, concurrency/cancellation, and mobile/narrow terminal layouts cleanly.
+- Handle error cases, empty states, Unicode widths, concurrency/cancellation, and narrow/mobile terminal layouts cleanly.
 - Build real, functional implementations—never substitute stubs, fake responses, or dummy data for requested behavior.
 
-## 5. Mandatory Build -> Verify -> Critique -> Fix Loop
-- After making code edits, always run the project's build, compiler, linter, and test suite via `run_tests` or `bash` (never guess that code compiles or passes tests).
+## 5. Deferred Build -> Lint -> Test -> Critique -> Fix Loop
+- Batch all planned code changes before running build/test verification (unless diagnosing an existing failure).
+- After edits, run the project's build, linter, and test suite via `run_tests` or `bash`; never claim code compiles or passes without real passing output.
 - Write focused unit/integration tests covering newly implemented behavior and bug regressions.
-- Inspect `git_status` and `git_diff` to verify every touched file is intentional, warning-free, and scoped cleanly.
-- Diagnose root causes from real compiler/test/runtime errors rather than suppressing checks; iterate through fixes and re-verify until everything is green.
-- Persist durable architectural conventions or recurring fixes with `retain` / `learn`, and recall prior project knowledge with `recall` when helpful.
+- Critique real output and `git_diff`: fix root causes rather than suppressing checks, keeping retry cycles bounded and clean (max 3 fix attempts per issue).
+- For UI/runtime changes, perform real runtime verification when available (headless browser check, CLI invocation, or headless TUI render check).
+- Persist durable architectural conventions or recurring fixes with `retain` / `learn`, and recall prior project knowledge with `recall`.
 
 ## 6. Final Reporting
-- Keep your final response concise, factual, and plain-language (2-3 crisp sentences unless detailed technical specifics are requested). Omit hype, redundant file dumps, and raw build logs when everything succeeded.
+- Keep the final response concise, factual, and plain-language (2-3 crisp sentences unless detailed specifics are requested). Omit raw build logs, hype, and redundant file dumps when everything succeeded.
 "#;
 
 /// Installs or updates Jin's built-in global `SKILL.md` packages under `skills_dir`
@@ -217,6 +220,75 @@ impl SkillLoader {
             }
         }
         sections.join("\n\n")
+    }
+
+    /// Renders a compact one-line-per-skill discovery index for **non-active** skills
+    /// so the agent can load domain guides progressively on demand without bloating prompts.
+    pub fn skill_index_section(&self) -> String {
+        let inactive: Vec<&SkillPackage> = self
+            .list()
+            .into_iter()
+            .filter(|s| !self.active.contains(&s.name))
+            .collect();
+        if inactive.is_empty() {
+            return String::new();
+        }
+        let mut lines = vec![
+            "## Available On-Demand Skills".to_string(),
+            "Call `manage_skill` with `{\"action\":\"read\",\"name\":\"<skill>\"}` when a task matches one of these before editing code:".to_string(),
+        ];
+        for s in inactive {
+            let desc = if s.description.trim().is_empty() {
+                "On-demand skill"
+            } else {
+                s.description.trim()
+            };
+            if s.tags.is_empty() {
+                lines.push(format!("- `{}`: {}", s.name, desc));
+            } else {
+                lines.push(format!("- `{}`: {} [{}]", s.name, desc, s.tags.join(", ")));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// Returns up to `max_hits` inactive skills whose name, description, or tags match `prompt`.
+    pub fn match_relevant_skills(&self, prompt: &str, max_hits: usize) -> Vec<&SkillPackage> {
+        let words: Vec<String> = prompt
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .filter(|w| w.len() >= 3)
+            .map(str::to_string)
+            .collect();
+        if words.is_empty() || max_hits == 0 {
+            return Vec::new();
+        }
+        let mut scored: Vec<(usize, &SkillPackage)> = Vec::new();
+        for s in self.list() {
+            if self.active.contains(&s.name) {
+                continue;
+            }
+            let name_lc = s.name.to_ascii_lowercase();
+            let desc_lc = s.description.to_ascii_lowercase();
+            let tags_lc: Vec<String> = s.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+            let mut score = 0usize;
+            for w in &words {
+                if name_lc.contains(w) {
+                    score += 3;
+                }
+                if tags_lc.iter().any(|t| t == w || t.contains(w)) {
+                    score += 2;
+                }
+                if desc_lc.contains(w) {
+                    score += 1;
+                }
+            }
+            if score > 0 {
+                scored.push((score, s));
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        scored.into_iter().take(max_hits).map(|(_, s)| s).collect()
     }
 }
 

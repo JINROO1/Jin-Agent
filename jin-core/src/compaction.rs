@@ -16,6 +16,128 @@ pub struct CompactionReport {
     pub folded_messages: usize,
 }
 
+/// Structured engineering state extracted before folding older messages.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineeringStateSummary {
+    /// Recent user goals/requests.
+    pub goals: Vec<String>,
+    /// Unique file paths modified by edit tools.
+    pub modified_files: Vec<String>,
+    /// Recent verification/test tool outcomes.
+    pub verifications: Vec<String>,
+    /// Recent unresolved tool errors.
+    pub unresolved_errors: Vec<String>,
+}
+
+impl EngineeringStateSummary {
+    /// Returns `true` when at least one state field was captured.
+    pub fn is_empty(&self) -> bool {
+        self.goals.is_empty()
+            && self.modified_files.is_empty()
+            && self.verifications.is_empty()
+            && self.unresolved_errors.is_empty()
+    }
+
+    /// Formats the summary as compact markdown lines for the compacted system message.
+    pub fn format_block(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.goals.is_empty() {
+            lines.push(format!("Goals: {}", self.goals.join(" | ")));
+        }
+        if !self.modified_files.is_empty() {
+            lines.push(format!("Modified files: {}", self.modified_files.join(", ")));
+        }
+        if !self.verifications.is_empty() {
+            lines.push(format!("Verification: {}", self.verifications.join(" | ")));
+        }
+        if !self.unresolved_errors.is_empty() {
+            lines.push(format!("Unresolved errors: {}", self.unresolved_errors.join(" | ")));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Extracts goals, modified file paths, verification status, and recent errors from `messages`.
+pub fn extract_engineering_state(messages: &[crate::session::Message]) -> EngineeringStateSummary {
+    let mut state = EngineeringStateSummary::default();
+    for msg in messages {
+        match msg.role {
+            Role::User => {
+                let snippet: String = msg.content.trim().chars().take(72).collect();
+                if !snippet.is_empty() && !state.goals.contains(&snippet) {
+                    state.goals.push(snippet);
+                }
+            }
+            Role::Assistant => {
+                for tc in &msg.tool_calls {
+                    if matches!(
+                        tc.name.as_str(),
+                        "write" | "edit" | "hashline_edit" | "delete_file" | "move_file" | "multi_edit"
+                    ) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&tc.arguments) {
+                            for key in ["path", "source", "dest"] {
+                                if let Some(p) = v.get(key).and_then(serde_json::Value::as_str) {
+                                    if !p.is_empty() && !state.modified_files.contains(&p.to_string()) {
+                                        state.modified_files.push(p.to_string());
+                                    }
+                                }
+                            }
+                            if let Some(arr) = v.get("edits").and_then(serde_json::Value::as_array) {
+                                for item in arr {
+                                    if let Some(p) = item.get("path").and_then(serde_json::Value::as_str) {
+                                        if !p.is_empty() && !state.modified_files.contains(&p.to_string()) {
+                                            state.modified_files.push(p.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Role::Tool => {
+                let name = msg.tool_name.as_deref().unwrap_or("tool");
+                let ok = msg.tool_success.unwrap_or(true);
+                let first_line: String = msg.content.lines().next().unwrap_or("").trim().chars().take(72).collect();
+                if matches!(name, "run_tests" | "auto_verify") {
+                    let status = if ok { "ok" } else { "error" };
+                    let entry = format!("{name}({status}): {first_line}");
+                    state.verifications.push(entry);
+                } else if !ok && !first_line.is_empty() {
+                    state.unresolved_errors.push(format!("{name}: {first_line}"));
+                }
+            }
+            Role::System => {
+                if msg.content.contains("[auto-verify failed") {
+                    let first_line: String = msg.content.lines().next().unwrap_or("").trim().chars().take(72).collect();
+                    state.verifications.push(first_line);
+                }
+            }
+        }
+    }
+    if state.goals.len() > 5 {
+        let first = state.goals[0].clone();
+        let tail_start = state.goals.len() - 4;
+        let mut kept = Vec::with_capacity(5);
+        kept.push(first);
+        kept.extend(state.goals.drain(tail_start..));
+        state.goals = kept;
+    }
+    if state.modified_files.len() > 20 {
+        let keep = state.modified_files.len() - 20;
+        state.modified_files.drain(..keep);
+    }
+    if state.verifications.len() > 4 {
+        let keep = state.verifications.len() - 4;
+        state.verifications.drain(..keep);
+    }
+    if state.unresolved_errors.len() > 3 {
+        let keep = state.unresolved_errors.len() - 3;
+        state.unresolved_errors.drain(..keep);
+    }
+    state
+}
+
 /// Performs deterministic `context-projection` compaction on a [`Session`].
 #[derive(Debug, Clone)]
 pub struct ContextCompactor {
@@ -71,23 +193,22 @@ impl ContextCompactor {
             }
             if cut > 0 {
                 let older: Vec<_> = session.messages.drain(..cut).collect();
+                let eng_state = extract_engineering_state(&older);
                 let mut pinned = Vec::new();
-                let mut topics = Vec::new();
                 for msg in older {
                     if msg.pinned {
                         pinned.push(msg);
                     } else {
                         folded_messages += 1;
-                        if msg.role == Role::User && topics.len() < 5 {
-                            topics.push(msg.content.chars().take(60).collect::<String>());
-                        }
                     }
                 }
                 if folded_messages > 0 {
-                    let summary = format!(
-                        "[context-projection summary: folded {folded_messages} earlier messages; key user prompts: {}]",
-                        if topics.is_empty() { "(none)".to_string() } else { topics.join(" | ") }
-                    );
+                    let body = eng_state.format_block();
+                    let summary = if body.is_empty() {
+                        format!("[context-projection summary: folded {folded_messages} earlier messages]")
+                    } else {
+                        format!("[context-projection summary: folded {folded_messages} earlier messages]\n{body}")
+                    };
                     let summary_msg = crate::session::Message {
                         id: uuid::Uuid::new_v4().to_string(),
                         role: Role::System,

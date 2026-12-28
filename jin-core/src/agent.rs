@@ -2,11 +2,11 @@
 //! schema injection, security mediation, automatic compaction, and cancellation.
 
 use crate::checkpoint::CheckpointManager;
-use crate::compaction::{CompactionReport, ContextCompactor};
+use crate::compaction::{extract_engineering_state, CompactionReport, ContextCompactor};
 use crate::config::{rule_pattern_for_sensitive, save_allow_rule_for_workdir, ModelCompatFlags, ThinkingLevel};
 use crate::error::CoreError;
 use crate::memory::MemoryBank;
-use crate::project::detect_project_verifier;
+use crate::project::{build_workspace_snapshot, detect_project_verifier, format_verification_summary};
 use crate::providers::{ChatRequest, ProviderRegistry, StreamChunk};
 use crate::resilience::{
     fuzzy_tool_name, is_read_only_tool, repair_tool_call_json, run_hooks, HookConfig, HookEvent,
@@ -299,6 +299,9 @@ pub fn compute_compact_diff(old: &str, new: &str, max_lines: usize) -> (usize, u
     (additions, deletions, diff_lines.join("\n"))
 }
 
+/// Maximum automatic check/lint retry cycles allowed before stopping a turn.
+pub const MAX_AUTO_VERIFY_RETRIES: usize = 3;
+
 /// Core stateful agent orchestrating sessions, providers, tools, security, and compaction.
 pub struct Agent {
     config: AgentConfig,
@@ -310,6 +313,8 @@ pub struct Agent {
     permission_rules: Arc<RwLock<PermissionRules>>,
     hooks: Vec<HookConfig>,
     auto_verify: bool,
+    auto_workspace_context: bool,
+    workspace_injected: bool,
     memory_bank: Option<Arc<MemoryBank>>,
     memory_injected: bool,
     compactor: ContextCompactor,
@@ -341,6 +346,8 @@ impl Agent {
             permission_rules: Arc::new(RwLock::new(PermissionRules::default())),
             hooks: Vec::new(),
             auto_verify: false,
+            auto_workspace_context: true,
+            workspace_injected: false,
             memory_bank: None,
             memory_injected: false,
             compactor,
@@ -362,8 +369,10 @@ impl Agent {
     pub fn with_permission_rules(mut self, rules: Arc<RwLock<PermissionRules>>) -> Self { self.permission_rules = rules; self }
     /// Configures lifecycle shell hooks (`PreEdit`, `PostEdit`, `PreCommand`, `PostTurn`).
     pub fn with_hooks(mut self, hooks: Vec<HookConfig>) -> Self { self.hooks = hooks; self }
-    /// Enables or disables automatic project verification (`cargo check`, `tsc`, etc.) after edits.
+    /// Enables or disables automatic project verification (`cargo check`, `tsc`, lint) after edits.
     pub fn with_auto_verify(mut self, enabled: bool) -> Self { self.auto_verify = enabled; self }
+    /// Enables or disables one-time workspace snapshot injection per session (default `true`).
+    pub fn with_auto_workspace_context(mut self, enabled: bool) -> Self { self.auto_workspace_context = enabled; self }
     /// Attaches a [`MemoryBank`] for automatic project memory recall on new sessions.
     pub fn with_memory_bank(mut self, memory: Arc<MemoryBank>) -> Self { self.memory_bank = Some(memory); self }
 
@@ -393,6 +402,14 @@ impl Agent {
         self.auto_save();
 
         let mut turn_system_prompt = self.config.system_prompt.clone();
+        if self.auto_workspace_context && !self.workspace_injected {
+            self.workspace_injected = true;
+            let snapshot = build_workspace_snapshot(self.session.workdir(), 24);
+            if !snapshot.is_empty() {
+                turn_system_prompt.push_str("\n\n");
+                turn_system_prompt.push_str(&snapshot);
+            }
+        }
         if !self.memory_injected {
             self.memory_injected = true;
             if let Some(ref bank) = self.memory_bank {
@@ -413,7 +430,8 @@ impl Agent {
 
         let mut iteration = 0usize;
         let mut edited_any_file = false;
-        let mut auto_verified_once = false;
+        let mut verified_after_last_edit = false;
+        let mut auto_verify_attempts = 0usize;
         let final_response: String;
 
         loop {
@@ -513,18 +531,33 @@ impl Agent {
             self.session.add_assistant_message(&assistant_text, if thinking_text.is_empty() { None } else { Some(thinking_text) }, tool_calls.clone());
             self.auto_save();
             if tool_calls.is_empty() {
-                if self.auto_verify && edited_any_file && !auto_verified_once {
-                    auto_verified_once = true;
+                if self.auto_verify
+                    && edited_any_file
+                    && !verified_after_last_edit
+                    && auto_verify_attempts < MAX_AUTO_VERIFY_RETRIES
+                {
                     if let Some(verifier) = detect_project_verifier(self.session.workdir()) {
-                        let check_cmd = verifier.check_cmd.clone();
-                        let check_label = check_cmd.join(" ");
-                        let wd = self.session.workdir().to_path_buf();
-                        let verify_out = if check_cmd.is_empty() {
-                            (true, String::new())
-                        } else {
-                            tokio::task::spawn_blocking(move || {
-                                let out = std::process::Command::new(&check_cmd[0])
-                                    .args(&check_cmd[1..])
+                        auto_verify_attempts += 1;
+                        let mut verify_cmds: Vec<Vec<String>> = Vec::new();
+                        if !verifier.check_cmd.is_empty() {
+                            verify_cmds.push(verifier.check_cmd.clone());
+                        }
+                        if let Some(lint) = verifier.lint_cmd.clone() {
+                            if !lint.is_empty() {
+                                verify_cmds.push(lint);
+                            }
+                        }
+                        let mut all_ok = true;
+                        let mut summary_parts = Vec::new();
+                        let mut last_failed_label = String::new();
+                        let mut last_failed_output = String::new();
+
+                        for cmd in verify_cmds {
+                            let label = cmd.join(" ");
+                            let wd = self.session.workdir().to_path_buf();
+                            let (ok, snippet) = tokio::task::spawn_blocking(move || {
+                                let out = std::process::Command::new(&cmd[0])
+                                    .args(&cmd[1..])
                                     .current_dir(&wd)
                                     .output();
                                 match out {
@@ -534,28 +567,35 @@ impl Agent {
                                             String::from_utf8_lossy(&o.stdout),
                                             String::from_utf8_lossy(&o.stderr)
                                         );
-                                        (o.status.success(), combined.trim().chars().take(1600).collect::<String>())
+                                        (o.status.success(), format_verification_summary(&combined, 2000))
                                     }
                                     Err(e) => (false, e.to_string()),
                                 }
                             })
                             .await
-                            .unwrap_or((false, "auto-verify join error".to_string()))
-                        };
-                        let (ok, output_snippet) = verify_out;
-                        let _ = tx.send(AgentEvent::ToolExecutionFinished {
-                            call_id: "auto-verify".into(),
-                            tool: "auto_verify".into(),
-                            result: if ok {
-                                format!("Passed `{check_label}`")
+                            .unwrap_or((false, "auto-verify join error".to_string()));
+                            if ok {
+                                summary_parts.push(format!("Passed `{label}`"));
                             } else {
-                                format!("Failed `{check_label}`:\n{output_snippet}")
+                                all_ok = false;
+                                last_failed_label = label;
+                                last_failed_output = snippet;
+                                break;
+                            }
+                        }
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished {
+                            call_id: format!("auto-verify-{auto_verify_attempts}"),
+                            tool: "auto_verify".into(),
+                            result: if all_ok {
+                                summary_parts.join(" | ")
+                            } else {
+                                format!("Failed `{last_failed_label}`:\n{last_failed_output}")
                             },
-                            success: ok,
+                            success: all_ok,
                         }).await;
-                        if !ok {
+                        if !all_ok {
                             self.session.add_system_message(&format!(
-                                "[auto-verify failed `{check_label}`]\n{output_snippet}\nPlease fix the errors above."
+                                "[auto-verify failed `{last_failed_label}` (attempt {auto_verify_attempts}/{MAX_AUTO_VERIFY_RETRIES})]\n{last_failed_output}\nPlease diagnose and fix the root cause above."
                             ));
                             continue;
                         }
@@ -592,41 +632,73 @@ impl Agent {
                 })
                 .collect();
 
-            let all_read_only = normalized_calls.len() > 1
-                && normalized_calls.iter().all(|tc| is_read_only_tool(&tc.name));
-
-            if all_read_only {
-                let mut futs = Vec::with_capacity(normalized_calls.len());
-                for tc in normalized_calls {
-                    let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
-                    if loop_detector.observe(&tc.name, &tc.arguments) {
-                        let msg = format!("Loop detector stopped repeated identical call to '{}'", tc.name);
-                        self.session.add_tool_result(&tc.id, &tc.name, &msg, false);
-                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name, result: msg, success: false }).await;
-                        loop_detector.reset();
-                        continue;
+            // Partition into contiguous runs so batches of >=2 read-only calls always execute
+            // concurrently even when mixed with mutating calls in the same model turn.
+            let mut idx = 0usize;
+            while idx < normalized_calls.len() {
+                if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    self.checkpoints.commit_turn();
+                    return Err(CoreError::Cancelled);
+                }
+                let run_start = idx;
+                let is_ro = is_read_only_tool(&normalized_calls[idx].name);
+                if is_ro {
+                    while idx < normalized_calls.len() && is_read_only_tool(&normalized_calls[idx].name) {
+                        idx += 1;
                     }
-                    let gate = Arc::clone(&self.capability_gate);
-                    let reg = Arc::clone(&self.tool_registry);
-                    let ctx_clone = tool_ctx.clone();
-                    let redactor = self.redactor.clone();
-                    futs.push(async move {
-                        if let Err(sec_err) = gate.check(&tc.name, &tc.arguments) {
-                            let msg = format!("Security policy blocked '{}': {sec_err}", tc.name);
-                            return (tc.id, tc.name, msg, false);
-                        }
-                        match reg.execute(&tc.name, &tc.arguments, &ctx_clone).await {
-                            Ok(res) => (tc.id, tc.name, redactor.redact(&res.output), true),
-                            Err(err) => (tc.id, tc.name, redactor.redact(&err.to_string()), false),
-                        }
-                    });
+                } else {
+                    idx += 1;
                 }
-                for (call_id, tool, result, success) in join_all(futs).await {
-                    self.session.add_tool_result(&call_id, &tool, &result, success);
-                    let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id, tool, result, success }).await;
+                let slice = &normalized_calls[run_start..idx];
+
+                if is_ro && slice.len() >= 2 {
+                    let mut futs = Vec::with_capacity(slice.len());
+                    for tc in slice.iter().cloned() {
+                        let _ = tx.send(AgentEvent::ToolExecutionStarted { call_id: tc.id.clone(), tool: tc.name.clone(), args: tc.arguments.clone() }).await;
+                        if loop_detector.observe(&tc.name, &tc.arguments) {
+                            let msg = format!("Loop detector stopped repeated identical call to '{}'", tc.name);
+                            loop_detector.reset();
+                            futs.push(futures_util::future::Either::Left(std::future::ready((tc.id, tc.name, msg, false))));
+                            continue;
+                        }
+                        let denied_by_rule = serde_json::from_str::<serde_json::Value>(&tc.arguments)
+                            .ok()
+                            .and_then(|v| v.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from))
+                            .is_some_and(|p| {
+                                let full = if p.is_absolute() { p } else { tool_ctx.workdir.join(p) };
+                                self.permission_rules
+                                    .read()
+                                    .ok()
+                                    .is_some_and(|rules| rules.check_path(&full, false) == PermissionDecision::Deny)
+                            });
+                        if denied_by_rule {
+                            let msg = format!("Permission rules denied '{}'", tc.name);
+                            futs.push(futures_util::future::Either::Left(std::future::ready((tc.id, tc.name, msg, false))));
+                            continue;
+                        }
+                        let gate = Arc::clone(&self.capability_gate);
+                        let reg = Arc::clone(&self.tool_registry);
+                        let ctx_clone = tool_ctx.clone();
+                        let redactor = self.redactor.clone();
+                        futs.push(futures_util::future::Either::Right(async move {
+                            if let Err(sec_err) = gate.check(&tc.name, &tc.arguments) {
+                                let msg = format!("Security policy blocked '{}': {sec_err}", tc.name);
+                                return (tc.id, tc.name, msg, false);
+                            }
+                            match reg.execute(&tc.name, &tc.arguments, &ctx_clone).await {
+                                Ok(res) => (tc.id, tc.name, redactor.redact(&res.output), true),
+                                Err(err) => (tc.id, tc.name, redactor.redact(&err.to_string()), false),
+                            }
+                        }));
+                    }
+                    for (call_id, tool, result, success) in join_all(futs).await {
+                        self.session.add_tool_result(&call_id, &tool, &result, success);
+                        let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id, tool, result, success }).await;
+                    }
+                    continue;
                 }
-            } else {
-                for tc in normalized_calls {
+
+                for tc in slice.iter().cloned() {
                     if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
                         self.checkpoints.commit_turn();
                         return Err(CoreError::Cancelled);
@@ -767,11 +839,14 @@ impl Agent {
                             let _ = tx.send(AgentEvent::ToolExecutionFinished { call_id: tc.id, tool: tc.name.clone(), result: safe, success: true }).await;
                             if is_edit_tool {
                                 edited_any_file = true;
+                                verified_after_last_edit = false;
                                 if !self.hooks.is_empty() {
                                     let hooks = self.hooks.clone();
                                     let wd = tool_ctx.workdir.clone();
                                     let _ = tokio::task::spawn_blocking(move || run_hooks(&hooks, HookEvent::PostEdit, &wd)).await;
                                 }
+                            } else if tc.name == "run_tests" {
+                                verified_after_last_edit = true;
                             }
                             for (display_path, full, old_text) in pre_snapshots {
                                 let new_text = std::fs::read_to_string(&full).unwrap_or_default();
@@ -845,6 +920,7 @@ impl Agent {
             self.auto_save();
             return r;
         }
+        let eng_state = extract_engineering_state(&msgs[..cut]);
         let mut transcript = String::new();
         for m in &msgs[..cut] {
             let role = match m.role {
@@ -863,7 +939,8 @@ impl Agent {
             let mut sum_session = Session::ephemeral("compact", self.session.workdir());
             sum_session.add_user_message(&format!(
                 "Summarize the conversation above into concise bullet points preserving: \
-                 (1) user goals, (2) edited file paths, (3) key decisions, (4) unresolved errors.\n\n{transcript}"
+                 (1) active user goals, (2) modified file paths, (3) verification/test status, \
+                 (4) key decisions, (5) unresolved errors, (6) exact next step.\n\n{transcript}"
             ));
             let req = ChatRequest {
                 model: self.config.model.clone(),
@@ -899,10 +976,18 @@ impl Agent {
                             folded += 1;
                         }
                     }
+                    let det_block = eng_state.format_block();
+                    let full_summary = if det_block.is_empty() {
+                        format!("[smart-compaction summary of {folded} earlier messages]\n{trimmed}")
+                    } else {
+                        format!(
+                            "[smart-compaction summary of {folded} earlier messages]\n{trimmed}\n\n### Preserved Engineering State\n{det_block}"
+                        )
+                    };
                     let summary_msg = Message {
                         id: uuid::Uuid::new_v4().to_string(),
                         role: Role::System,
-                        content: format!("[smart-compaction summary of {folded} earlier messages]\n{trimmed}"),
+                        content: full_summary,
                         thinking: None,
                         tool_calls: Vec::new(),
                         tool_name: None,
@@ -964,10 +1049,12 @@ impl Agent {
         self.last_usage_input_tokens = None;
         self.last_usage_output_tokens = 0;
         self.memory_injected = false;
+        self.workspace_injected = false;
     }
     /// Updates the active session working directory and persists if enabled.
     pub fn set_workdir(&mut self, workdir: PathBuf) {
         self.session.set_workdir(workdir);
+        self.workspace_injected = false;
         self.auto_save();
     }
     /// Returns the active system prompt.

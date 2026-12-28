@@ -501,6 +501,11 @@ async fn build_agent(cli: &Cli, cfg: &JinConfig, with_wakeup_rx: bool) -> Result
         system_prompt.push_str("\n\n");
         system_prompt.push_str(&active_skills_section);
     }
+    let skill_index_section = skills.skill_index_section();
+    if !skill_index_section.is_empty() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&skill_index_section);
+    }
 
     let compat = cfg.model_compat(&provider, &model);
     let agent_cfg = AgentConfig {

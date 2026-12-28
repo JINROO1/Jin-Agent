@@ -306,6 +306,7 @@ pub fn is_read_only_tool(tool_name: &str) -> bool {
             | "git_diff"
             | "git_log"
             | "symbol_outline"
+            | "self_docs"
             | "recall"
             | "reflect"
     )
