@@ -2462,7 +2462,14 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 state.dirty = true;
             }
             KeyCode::Enter => {
-                let key_val = state.login_buffer.trim().to_string();
+                let key_val = state
+                    .login_buffer
+                    .trim()
+                    .trim_matches(|c: char| matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim()
+                    .to_string();
                 let pid = state.login_provider.clone();
                 let from_picker = state.login_from_provider_picker;
                 state.login_buffer.clear();
@@ -2598,7 +2605,15 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                     } else {
                         state.add_provider_form.display_name.trim().to_string()
                     };
-                    let api_key = state.add_provider_form.api_key.trim().to_string();
+                    let api_key = state
+                        .add_provider_form
+                        .api_key
+                        .trim()
+                        .trim_matches(|c: char| matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .trim()
+                        .to_string();
 
                     let base_url = if protocol == ProviderProtocol::LocalEcho && raw_url.is_empty() {
                         "local://echo".to_string()

@@ -45,10 +45,10 @@ pub use project::{
 };
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
 pub use resilience::{
-    build_http_client, build_openai_models_candidates, extract_model_context_window,
-    fetch_models_for_provider, fetch_provider_models, fetch_provider_models_with_meta,
-    fuzzy_tool_name, is_read_only_tool, is_termux, parse_models_payload, prune_sessions,
-    repair_tool_call_json, route_model, run_hooks, termux_clipboard_get, termux_clipboard_set,
+    build_gemini_models_candidates, build_http_client, build_openai_models_candidates,
+    extract_model_context_window, fetch_models_for_provider, fetch_provider_models,
+    fetch_provider_models_with_meta, fuzzy_tool_name, is_read_only_tool, is_termux,
+    parse_models_payload, prune_sessions, repair_tool_call_json, route_model, run_hooks, termux_clipboard_get, termux_clipboard_set,
     termux_notify, termux_wake_lock, validate_json_schema_subset, HookConfig, HookEvent,
     LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
 };
@@ -984,5 +984,192 @@ fn run() {
         assert!(summary.contains("Modified files: src/parser.rs, src/lib.rs"));
         assert!(summary.contains("Verification: run_tests(ok)"));
         assert!(summary.contains("Unresolved errors: bash: error[E0308]: mismatched types"));
+    }
+
+    #[tokio::test]
+    async fn gemini_models_discovery_handles_candidates_fallbacks_and_redaction() {
+        // 1. Candidate URL normalization (including /openai suffix, /v1beta <-> /v1 fallback, /models, bare host).
+        assert_eq!(
+            build_gemini_models_candidates("https://generativelanguage.googleapis.com/v1beta/openai"),
+            vec![
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "https://generativelanguage.googleapis.com/v1/models",
+            ]
+        );
+        assert_eq!(
+            build_gemini_models_candidates("https://generativelanguage.googleapis.com/v1beta/"),
+            vec![
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "https://generativelanguage.googleapis.com/v1/models",
+            ]
+        );
+        assert_eq!(
+            build_gemini_models_candidates("https://proxy.example.com/v1"),
+            vec![
+                "https://proxy.example.com/v1/models",
+                "https://proxy.example.com/v1beta/models",
+            ]
+        );
+        assert_eq!(
+            build_gemini_models_candidates("https://proxy.example.com/custom/models/"),
+            vec!["https://proxy.example.com/custom/models"]
+        );
+        assert_eq!(
+            build_gemini_models_candidates("https://proxy.example.com"),
+            vec![
+                "https://proxy.example.com/v1beta/models",
+                "https://proxy.example.com/v1/models",
+            ]
+        );
+
+        let make_preset = |addr: std::net::SocketAddr, path: &str| ProviderPreset {
+            id: "gemini-test".into(),
+            display_name: "Gemini Test".into(),
+            protocol: ProviderProtocol::Gemini,
+            base_url: format!("http://{addr}{path}"),
+            default_model: "default".into(),
+            api_key_env: String::new(),
+            compat: ModelCompatFlags::default(),
+        };
+
+        // 2. HTTP 400 on pageSize=1000 -> retry without pageSize succeeds; also accepts quoted/zero-width key.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Ok((mut sock, _)) = listener.accept().await else { break; };
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = req.lines().next().unwrap_or("");
+                    let resp = if first.contains("pageSize=1000") {
+                        ("400 Bad Request", r#"{"error":{"message":"Unknown parameter pageSize"}}"#)
+                    } else if req.to_ascii_lowercase().contains("x-goog-api-key: gk-clean") {
+                        ("200 OK", r#"{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"],"inputTokenLimit":1048576}]}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#)
+                    };
+                    let http = format!(
+                        "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        resp.0, resp.1.len(), resp.1
+                    );
+                    let _ = sock.write_all(http.as_bytes()).await;
+                }
+            });
+            let models = fetch_models_for_provider(
+                &make_preset(addr, "/v1beta/openai"),
+                Some("\u{200b}\"gk-clean\"\u{feff}"),
+                None,
+            )
+            .await
+            .expect("pageSize fallback succeeds");
+            assert_eq!(models, vec![("gemini-2.5-flash".into(), Some(1_048_576))]);
+            server.abort();
+        }
+
+        // 3. HTTP 403 when x-goog-api-key is sent -> retry with ?key= succeeds.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Ok((mut sock, _)) = listener.accept().await else { break; };
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = req.lines().next().unwrap_or("");
+                    let lower = req.to_ascii_lowercase();
+                    let resp = if lower.contains("x-goog-api-key:") {
+                        ("403 Forbidden", r#"{"error":{"message":"header stripped"}}"#)
+                    } else if first.contains("key=gk-query") {
+                        ("200 OK", r#"{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":{"message":"missing key"}}"#)
+                    };
+                    let http = format!(
+                        "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        resp.0, resp.1.len(), resp.1
+                    );
+                    let _ = sock.write_all(http.as_bytes()).await;
+                }
+            });
+            let models = fetch_models_for_provider(
+                &make_preset(addr, "/v1beta"),
+                Some("gk-query"),
+                None,
+            )
+            .await
+            .expect("query key fallback succeeds");
+            assert_eq!(models, vec![("gemini-2.5-pro".into(), None)]);
+            server.abort();
+        }
+
+        // 4. HTTP 404 on /v1beta/models -> falls back to /v1/models and succeeds.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Ok((mut sock, _)) = listener.accept().await else { break; };
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = req.lines().next().unwrap_or("");
+                    let resp = if first.starts_with("GET /v1beta/models") {
+                        ("404 Not Found", r#"{"error":{"message":"route missing"}}"#)
+                    } else if first.starts_with("GET /v1/models") {
+                        ("200 OK", r#"{"models":[{"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]}]}"#)
+                    } else {
+                        ("404 Not Found", r#"{"error":{"message":"other"}}"#)
+                    };
+                    let http = format!(
+                        "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        resp.0, resp.1.len(), resp.1
+                    );
+                    let _ = sock.write_all(http.as_bytes()).await;
+                }
+            });
+            let models = fetch_models_for_provider(
+                &make_preset(addr, "/v1beta"),
+                Some("gk-v1"),
+                None,
+            )
+            .await
+            .expect("v1 fallback succeeds");
+            assert_eq!(models, vec![("gemini-2.0-flash".into(), None)]);
+            server.abort();
+        }
+
+        // 5. Error JSON body detail is surfaced and the API key is redacted.
+        {
+            let secret = "AIzaSecretLeakCheck12345";
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let body = format!(r#"{{"error":{{"message":"API key not valid: {secret}"}}}}"#);
+                for _ in 0..3 {
+                    let Ok((mut sock, _)) = listener.accept().await else { break; };
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let http = format!(
+                        "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(), body
+                    );
+                    let _ = sock.write_all(http.as_bytes()).await;
+                }
+            });
+            let err = fetch_models_for_provider(
+                &make_preset(addr, "/v1beta"),
+                Some(secret),
+                None,
+            )
+            .await
+            .expect_err("invalid key must return error");
+            assert!(err.contains("API key not valid"), "unexpected err: {err}");
+            assert!(!err.contains(secret), "secret leaked in err: {err}");
+            assert!(err.contains("[REDACTED]"), "missing redaction marker in err: {err}");
+            server.abort();
+        }
     }
 }

@@ -661,41 +661,147 @@ pub fn parse_models_payload(
     entries
 }
 
+fn sanitize_api_key(raw: Option<&str>) -> Option<String> {
+    let cleaned = raw?
+        .trim()
+        .trim_matches(|c: char| matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+fn redact_key_in_err(msg: &str, api_key: Option<&str>) -> String {
+    let mut out = msg.to_string();
+    if let Some(k) = api_key {
+        if !k.is_empty() {
+            out = out.replace(k, "[REDACTED]");
+        }
+    }
+    out
+}
+
+fn extract_api_error_detail(body_text: &str) -> Option<String> {
+    let trimmed = body_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(msg) = v
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .or_else(|| v.get("message").and_then(Value::as_str))
+        {
+            let s: String = msg.trim().chars().take(180).collect();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    let line: String = trimmed.lines().next().unwrap_or("").trim().chars().take(180).collect();
+    if line.is_empty() { None } else { Some(line) }
+}
+
+/// Builds ordered candidate model-listing URLs for Gemini-protocol endpoints.
+pub fn build_gemini_models_candidates(base_url: &str) -> Vec<String> {
+    let mut base = base_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let lower = base.to_ascii_lowercase();
+    if lower.ends_with("/openai") {
+        base = base[..base.len() - 7].trim_end_matches('/').to_string();
+    }
+    let lower = base.to_ascii_lowercase();
+    let mut urls = Vec::new();
+    if lower.ends_with("/models") {
+        urls.push(base);
+    } else if lower.ends_with("/v1beta") {
+        let root = base[..base.len() - 7].trim_end_matches('/');
+        urls.push(format!("{base}/models"));
+        urls.push(format!("{root}/v1/models"));
+    } else if lower.ends_with("/v1") {
+        let root = base[..base.len() - 3].trim_end_matches('/');
+        urls.push(format!("{base}/models"));
+        urls.push(format!("{root}/v1beta/models"));
+    } else {
+        urls.push(format!("{base}/v1beta/models"));
+        urls.push(format!("{base}/v1/models"));
+    }
+    urls
+}
+
+fn format_http_error(status: reqwest::StatusCode, url: &str, body_text: &str, api_key: Option<&str>) -> String {
+    let base = match extract_api_error_detail(body_text) {
+        Some(detail) => format!("HTTP {status} from {url}: {detail}"),
+        None => format!("HTTP {status} from {url}"),
+    };
+    redact_key_in_err(&base, api_key)
+}
+
+fn build_url_with_query(base: &str, params: &[(&str, &str)]) -> Result<String, String> {
+    if params.is_empty() {
+        return Ok(base.to_string());
+    }
+    let parsed = reqwest::Url::parse_with_params(base, params).map_err(|e| e.to_string())?;
+    Ok(parsed.to_string())
+}
+
 /// Queries an OpenAI-compatible `/models` endpoint returning `(model_id, context_window)` pairs.
 pub async fn fetch_provider_models_with_meta(
     base_url: &str,
     api_key: Option<&str>,
     proxy_url: Option<&str>,
 ) -> Result<Vec<(String, Option<usize>)>, String> {
-    let client = build_http_client(proxy_url, 12)?;
     let candidates = build_openai_models_candidates(base_url);
     if candidates.is_empty() {
         return Err("empty provider base URL".to_string());
     }
-    let key_opt = api_key.map(str::trim).filter(|k| !k.is_empty());
+    let key_clean = sanitize_api_key(api_key);
+    let key_opt = key_clean.as_deref();
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(key) = key_opt {
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
+            headers.insert(reqwest::header::AUTHORIZATION, val);
+        }
+    }
     let mut last_err = String::new();
     for url in &candidates {
-        let mut req = client.get(url);
-        if let Some(key) = key_opt {
-            req = req.bearer_auth(key);
-        }
-        let resp = match req.send().await {
+        let resp = match crate::bansos::send_request_with_fallback(
+            url,
+            reqwest::Method::GET,
+            &headers,
+            None,
+            proxy_url,
+            Some(12_000),
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => {
-                last_err = e.to_string();
+                last_err = redact_key_in_err(&e, key_opt);
                 continue;
             }
         };
         if !resp.status().is_success() {
             let status = resp.status();
-            last_err = format!("HTTP {status} from {url}");
+            let text = resp.text().await.unwrap_or_default();
+            last_err = format_http_error(status, url, &text, key_opt);
             // Only fall through to alternate endpoints on route/method mismatches.
             if status.as_u16() == 404 || status.as_u16() == 405 {
                 continue;
             }
             return Err(last_err);
         }
-        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| redact_key_in_err(&e.to_string(), key_opt))?;
         let entries = parse_models_payload(ProviderProtocol::OpenAiCompat, &body);
         if !entries.is_empty() || url == candidates.last().unwrap() {
             return Ok(entries);
@@ -712,7 +818,8 @@ pub async fn fetch_models_for_provider(
     api_key: Option<&str>,
     proxy_url: Option<&str>,
 ) -> Result<Vec<(String, Option<usize>)>, String> {
-    let key_opt = api_key.map(str::trim).filter(|k| !k.is_empty());
+    let key_clean = sanitize_api_key(api_key);
+    let key_opt = key_clean.as_deref();
     match preset.protocol {
         ProviderProtocol::LocalEcho => Ok(vec![(
             preset.default_model.clone(),
@@ -722,7 +829,6 @@ pub async fn fetch_models_for_provider(
             fetch_provider_models_with_meta(&preset.base_url, key_opt, proxy_url).await
         }
         ProviderProtocol::Anthropic => {
-            let client = build_http_client(proxy_url, 12)?;
             let base = preset.base_url.trim().trim_end_matches('/');
             let lower = base.to_ascii_lowercase();
             let url = if lower.ends_with("/models") {
@@ -732,24 +838,43 @@ pub async fn fetch_models_for_provider(
             } else {
                 format!("{base}/v1/models")
             };
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(
+                "anthropic-version",
+                reqwest::header::HeaderValue::from_static("2023-06-01"),
+            );
+            if let Some(key) = key_opt {
+                if let Ok(val) = reqwest::header::HeaderValue::from_str(key) {
+                    headers.insert("x-api-key", val);
+                }
+            }
             let mut entries = Vec::new();
             let mut after_id: Option<String> = None;
             for _ in 0..5 {
-                let mut req = client
-                    .get(&url)
-                    .header("anthropic-version", "2023-06-01")
-                    .query(&[("limit", "1000")]);
+                let mut params = vec![("limit", "1000")];
                 if let Some(ref cursor) = after_id {
-                    req = req.query(&[("after_id", cursor.as_str())]);
+                    params.push(("after_id", cursor.as_str()));
                 }
-                if let Some(key) = key_opt {
-                    req = req.header("x-api-key", key);
-                }
-                let resp = req.send().await.map_err(|e| e.to_string())?;
+                let req_url = build_url_with_query(&url, &params)?;
+                let resp = crate::bansos::send_request_with_fallback(
+                    &req_url,
+                    reqwest::Method::GET,
+                    &headers,
+                    None,
+                    proxy_url,
+                    Some(12_000),
+                )
+                .await
+                .map_err(|e| redact_key_in_err(&e, key_opt))?;
                 if !resp.status().is_success() {
-                    return Err(format!("HTTP {} from {url}", resp.status()));
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    return Err(format_http_error(status, &url, &text, key_opt));
                 }
-                let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+                let body: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| redact_key_in_err(&e.to_string(), key_opt))?;
                 entries.extend(parse_models_payload(ProviderProtocol::Anthropic, &body));
                 let has_more = body
                     .get("has_more")
@@ -770,47 +895,195 @@ pub async fn fetch_models_for_provider(
             Ok(entries)
         }
         ProviderProtocol::Gemini => {
-            let client = build_http_client(proxy_url, 12)?;
-            let base = preset.base_url.trim().trim_end_matches('/');
-            let lower = base.to_ascii_lowercase();
-            let url = if lower.ends_with("/models") {
-                base.to_string()
-            } else if lower.ends_with("/v1beta") || lower.ends_with("/v1") {
-                format!("{base}/models")
-            } else {
-                format!("{base}/v1beta/models")
-            };
-            let mut entries = Vec::new();
-            let mut page_token: Option<String> = None;
-            for _ in 0..5 {
-                let mut req = client.get(&url).query(&[("pageSize", "1000")]);
-                if let Some(ref tok) = page_token {
-                    req = req.query(&[("pageToken", tok.as_str())]);
-                }
-                if let Some(key) = key_opt {
-                    req = req.header("x-goog-api-key", key);
-                }
-                let resp = req.send().await.map_err(|e| e.to_string())?;
-                if !resp.status().is_success() {
-                    return Err(format!("HTTP {} from {url}", resp.status()));
-                }
-                let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-                entries.extend(parse_models_payload(ProviderProtocol::Gemini, &body));
-                let next = body
-                    .get("nextPageToken")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                if next.is_some() && next != page_token {
-                    page_token = next;
-                } else {
-                    break;
-                }
+            let candidates = build_gemini_models_candidates(&preset.base_url);
+            if candidates.is_empty() {
+                return Err("empty provider base URL".to_string());
             }
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            entries.dedup_by(|a, b| a.0 == b.0);
-            Ok(entries)
+            let mut last_err = String::new();
+            for url in &candidates {
+                let mut use_query_key = false;
+                let mut use_page_size = true;
+                let mut entries = Vec::new();
+                let mut page_token: Option<String> = None;
+                let mut route_failed_try_next = false;
+
+                for _ in 0..5 {
+                    let mut params: Vec<(&str, &str)> = Vec::new();
+                    if use_page_size {
+                        params.push(("pageSize", "1000"));
+                    }
+                    if let Some(ref tok) = page_token {
+                        params.push(("pageToken", tok.as_str()));
+                    }
+                    let mut headers = reqwest::header::HeaderMap::new();
+                    if let Some(key) = key_opt {
+                        if use_query_key {
+                            params.push(("key", key));
+                        } else if let Ok(val) = reqwest::header::HeaderValue::from_str(key) {
+                            headers.insert("x-goog-api-key", val);
+                        } else {
+                            params.push(("key", key));
+                        }
+                    }
+                    let req_url = build_url_with_query(url, &params)?;
+                    let resp = match crate::bansos::send_request_with_fallback(
+                        &req_url,
+                        reqwest::Method::GET,
+                        &headers,
+                        None,
+                        proxy_url,
+                        Some(12_000),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            last_err = redact_key_in_err(&e, key_opt);
+                            route_failed_try_next = true;
+                            break;
+                        }
+                    };
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let code = status.as_u16();
+                        let text = resp.text().await.unwrap_or_default();
+                        last_err = format_http_error(status, url, &text, key_opt);
+
+                        // Some Gemini proxies reject pageSize=1000 with HTTP 400 -> retry without it.
+                        if code == 400 && use_page_size && entries.is_empty() {
+                            use_page_size = false;
+                            let mut retry_params: Vec<(&str, &str)> = Vec::new();
+                            let mut retry_headers = reqwest::header::HeaderMap::new();
+                            if let Some(key) = key_opt {
+                                if use_query_key {
+                                    retry_params.push(("key", key));
+                                } else if let Ok(val) = reqwest::header::HeaderValue::from_str(key) {
+                                    retry_headers.insert("x-goog-api-key", val);
+                                } else {
+                                    retry_params.push(("key", key));
+                                }
+                            }
+                            let retry_url = build_url_with_query(url, &retry_params)?;
+                            if let Ok(r2) = crate::bansos::send_request_with_fallback(
+                                &retry_url,
+                                reqwest::Method::GET,
+                                &retry_headers,
+                                None,
+                                proxy_url,
+                                Some(12_000),
+                            )
+                            .await
+                            {
+                                if r2.status().is_success() {
+                                    let body: Value = r2
+                                        .json()
+                                        .await
+                                        .map_err(|e| redact_key_in_err(&e.to_string(), key_opt))?;
+                                    entries.extend(parse_models_payload(ProviderProtocol::Gemini, &body));
+                                    let next = body
+                                        .get("nextPageToken")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    if next.is_some() && next != page_token {
+                                        page_token = next;
+                                        continue;
+                                    }
+                                    break;
+                                } else {
+                                    let s2 = r2.status();
+                                    let t2 = r2.text().await.unwrap_or_default();
+                                    last_err = format_http_error(s2, url, &t2, key_opt);
+                                }
+                            }
+                        }
+
+                        // Some proxies strip `x-goog-api-key` headers -> retry once with `?key=`.
+                        if matches!(code, 400 | 401 | 403)
+                            && key_opt.is_some()
+                            && !use_query_key
+                            && entries.is_empty()
+                        {
+                            use_query_key = true;
+                            let mut retry_params: Vec<(&str, &str)> = Vec::new();
+                            if use_page_size {
+                                retry_params.push(("pageSize", "1000"));
+                            }
+                            if let Some(key) = key_opt {
+                                retry_params.push(("key", key));
+                            }
+                            let retry_url = build_url_with_query(url, &retry_params)?;
+                            let empty_headers = reqwest::header::HeaderMap::new();
+                            if let Ok(r2) = crate::bansos::send_request_with_fallback(
+                                &retry_url,
+                                reqwest::Method::GET,
+                                &empty_headers,
+                                None,
+                                proxy_url,
+                                Some(12_000),
+                            )
+                            .await
+                            {
+                                if r2.status().is_success() {
+                                    let body: Value = r2
+                                        .json()
+                                        .await
+                                        .map_err(|e| redact_key_in_err(&e.to_string(), key_opt))?;
+                                    entries.extend(parse_models_payload(ProviderProtocol::Gemini, &body));
+                                    let next = body
+                                        .get("nextPageToken")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    if next.is_some() && next != page_token {
+                                        page_token = next;
+                                        continue;
+                                    }
+                                    break;
+                                } else {
+                                    let s2 = r2.status();
+                                    let t2 = r2.text().await.unwrap_or_default();
+                                    last_err = format_http_error(s2, url, &t2, key_opt);
+                                }
+                            }
+                        }
+
+                        if code == 404 || code == 405 {
+                            route_failed_try_next = true;
+                            break;
+                        }
+                        return Err(last_err);
+                    }
+                    let body: Value = resp
+                        .json()
+                        .await
+                        .map_err(|e| redact_key_in_err(&e.to_string(), key_opt))?;
+                    entries.extend(parse_models_payload(ProviderProtocol::Gemini, &body));
+                    let next = body
+                        .get("nextPageToken")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if next.is_some() && next != page_token {
+                        page_token = next;
+                    } else {
+                        break;
+                    }
+                }
+                if route_failed_try_next {
+                    continue;
+                }
+                if !entries.is_empty() || url == candidates.last().unwrap() {
+                    entries.sort_by(|a, b| a.0.cmp(&b.0));
+                    entries.dedup_by(|a, b| a.0 == b.0);
+                    return Ok(entries);
+                }
+                last_err = format!("empty model list from {url}");
+            }
+            Err(last_err)
         }
     }
 }
