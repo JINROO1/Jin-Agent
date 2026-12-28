@@ -4,17 +4,15 @@ This document is **embedded inside the Jin Agent binary** via `self_docs` (`alia
 
 > For the terminal interface (`ratatui` / `crossterm`), see [`docs/TUI_DESIGN.md`](./TUI_DESIGN.md). Desktop and Terminal visual mockups and UI extensions are intentionally kept separate.
 
-## 1. Visual Mockups (Desktop Only)
+## 1. Visual Mockups (Desktop Only — Animated SVG)
+
+All Jin Desktop mockups are **animated vector SVGs** strictly separated from Terminal TUI (`jin-tui`) visuals:
 
 ### Split Workbench (Docked Mini Preview)
-![Animated Jin Desktop split workbench mockup with streaming agent, capability gate, and docked mini Live Preview](assets/mockups/desktop-workbench.svg)
+![Animated Jin Desktop split workbench mockup with streaming agent, ApprovalBanner capability gate, and auto-reloading docked Live Preview](assets/mockups/desktop-workbench.svg)
 
-![Jin Desktop split workbench runtime capture](assets/mockups/desktop-workbench.jpg)
-
-### Expanded Live Preview Mode
-![Animated Jin Desktop expanded Live Preview mockup with viewport switcher and compact prompt rail](assets/mockups/desktop-preview-expanded.svg)
-
-![Jin Desktop expanded full-canvas Live Preview runtime capture](assets/mockups/desktop-preview-expanded.jpg)
+### Expanded Live Preview Mode (`Ctrl+Shift+P`)
+![Animated Jin Desktop expanded Live Preview mockup with 310px Session Context rail and animated Desktop/768px/390px viewport switcher](assets/mockups/desktop-preview-expanded.svg)
 
 *(Terminal TUI mockups live separately in [`docs/TUI_DESIGN.md`](./TUI_DESIGN.md) and [`README.md`](../README.md).)*
 

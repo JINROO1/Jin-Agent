@@ -1,0 +1,76 @@
+name: 11 - Package Desktop macOS Universal DMG
+
+on:
+  workflow_run:
+    workflows: ["10 - Package Desktop Linux AppImage"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.0.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build Jin Desktop macOS Universal .dmg
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
+    runs-on: macos-latest
+    steps:
+      - name: Checkout triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Rust stable with Apple targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust desktop build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: jin-desktop/src-tauri
+          key: pkg-desktop-macos-dmg
+
+      - name: Install Node deps & build Tauri Universal .dmg + .app
+        run: |
+          npm ci
+          cd jin-desktop
+          npx --yes @tauri-apps/cli@2 build --ci --target universal-apple-darwin --bundles dmg,app
+
+      - name: Collect and checksum macOS bundles
+        shell: bash
+        run: |
+          mkdir -p dist
+          find jin-desktop/src-tauri/target -type f -name '*.dmg' -exec cp -v {} dist/ \;
+          while IFS= read -r -d '' appdir; do
+            appbase="$(basename "$appdir" .app | tr ' ' '-')"
+            tar -C "$(dirname "$appdir")" -czf "dist/${appbase}-macos-universal.app.tar.gz" "$(basename "$appdir")"
+          done < <(find jin-desktop/src-tauri/target -type d -name '*.app' -print0)
+          shopt -s nullglob
+          FILES=(dist/*.dmg dist/*.app.tar.gz)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "Error: no macOS Desktop bundle produced." >&2
+            exit 1
+          fi
+          (cd dist && for f in *.dmg *.app.tar.gz; do [ -f "$f" ] && shasum -a 256 "$f" > "$f.sha256"; done)
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-desktop-macos-dmg
+          path: dist/*

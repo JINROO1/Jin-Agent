@@ -1,0 +1,78 @@
+name: 12 - Package Desktop Windows MSI & NSIS
+
+on:
+  workflow_run:
+    workflows: ["11 - Package Desktop macOS Universal DMG"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.0.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build Jin Desktop Windows .msi & .exe
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust desktop build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: jin-desktop/src-tauri
+          key: pkg-desktop-windows-installer
+
+      - name: Install Node deps & build Tauri Windows installers
+        shell: pwsh
+        run: |
+          npm ci
+          Set-Location jin-desktop
+          npx --yes @tauri-apps/cli@2 build --ci --bundles msi,nsis
+
+      - name: Collect and checksum Windows installers
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Get-ChildItem -Path jin-desktop\src-tauri\target -Recurse -Include *.msi, *-setup.exe | Where-Object { $_.FullName -match '\\bundle\\' } | ForEach-Object {
+            Copy-Item $_.FullName -Destination dist\
+          }
+          $files = Get-ChildItem -Path dist -File
+          if ($files.Count -eq 0) {
+            Write-Error "No Windows installers (.msi / -setup.exe) produced."
+            exit 1
+          }
+          foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($f.Name)" | Out-File -Encoding ascii "$($f.FullName).sha256"
+          }
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-desktop-windows-installer
+          path: dist/*

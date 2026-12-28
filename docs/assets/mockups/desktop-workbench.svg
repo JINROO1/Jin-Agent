@@ -1,176 +1,254 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="Animated Jin Desktop Tauri v2 split workbench mockup with streaming agent, capability approval gate, and auto-reloading docked Live Preview">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="Animated Jin Desktop (Tauri v2) split workbench mockup faithful to Sidebar, AgentWorkbench, ApprovalBanner, and LivePreviewPane">
   <defs>
-    <clipPath id="deskClip">
-      <rect x="0" y="0" width="1280" height="760" rx="16"/>
+    <clipPath id="winClip">
+      <rect x="0" y="0" width="1280" height="760" rx="14"/>
+    </clipPath>
+    <clipPath id="previewBodyClip">
+      <rect x="854" y="156" width="414" height="588" rx="8"/>
     </clipPath>
     <style>
       .sans { font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif; }
-      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
       .cursor { animation: blink 1s steps(1, end) infinite; }
-      .t1 { animation: stepReveal1 12s ease-out infinite; }
-      .t2 { animation: stepReveal2 12s ease-out infinite; }
-      .t3 { animation: stepReveal3 12s ease-out infinite; }
-      .t4 { animation: stepReveal4 12s ease-out infinite; }
-      .reloadFlash { animation: previewPulse 12s ease-in-out infinite; }
-      .progressBar { animation: barFill 12s ease-in-out infinite; }
+      .spinArc { animation: spinIcon 1.2s linear infinite; transform-box: fill-box; transform-origin: center; }
+      .toolBar { animation: barFill 8s ease-in-out infinite; }
+      .previewFrame { animation: frameReload 8s ease-in-out infinite; }
+      .reloadBadge { animation: badgeFlash 8s ease-in-out infinite; }
+      .btnHover { animation: allowPulse 8s ease-in-out infinite; }
+      .turnFocus { animation: softPulse 8s ease-in-out infinite; }
       @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
-      @keyframes stepReveal1 { 0%,3% { opacity: 0; transform: translateY(6px); } 8%,95% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes stepReveal2 { 0%,18% { opacity: 0; transform: translateY(6px); } 24%,95% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes stepReveal3 { 0%,36% { opacity: 0; transform: translateY(6px); } 42%,95% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes stepReveal4 { 0%,56% { opacity: 0; transform: translateY(6px); } 62%,95% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes previewPulse { 0%,58% { stroke: #1e293b; } 64%,74% { stroke: #2dd4bf; } 80%,100% { stroke: #1e293b; } }
-      @keyframes barFill { 0%,10% { width: 28px; } 45% { width: 170px; } 75%,95% { width: 256px; } 100% { width: 28px; } }
+      @keyframes spinIcon { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      @keyframes barFill { 0% { width: 42px; } 35%,85% { width: 528px; } 100% { width: 42px; } }
+      @keyframes frameReload { 0%,35% { stroke: #2b3748; } 45%,65% { stroke: #2dd4bf; } 78%,100% { stroke: #2b3748; } }
+      @keyframes badgeFlash { 0%,35% { opacity: 0.55; } 45%,78% { opacity: 1; } 90%,100% { opacity: 0.55; } }
+      @keyframes allowPulse { 0%,50% { opacity: 0.92; } 60%,80% { opacity: 1; stroke: #a7f3d0; stroke-width: 1.8; } 92%,100% { opacity: 0.92; } }
+      @keyframes softPulse { 0%,45% { opacity: 0.88; } 55%,85% { opacity: 1; } 100% { opacity: 0.88; } }
     </style>
   </defs>
 
-  <g clip-path="url(#deskClip)">
-    <rect x="0" y="0" width="1280" height="760" rx="16" fill="#0b0f14"/>
-    <rect x="1" y="1" width="1278" height="758" rx="16" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+  <g clip-path="url(#winClip)">
+    <!-- Canvas background (jin-bg #0b0f14) -->
+    <rect x="0" y="0" width="1280" height="760" rx="14" fill="#0b0f14"/>
+    <rect x="0.5" y="0.5" width="1279" height="759" rx="14" fill="none" stroke="#1e2733" stroke-width="1"/>
 
-    <!-- Top Desktop Window Header -->
-    <rect x="0" y="0" width="1280" height="44" fill="#0f151d"/>
-    <line x1="0" y1="44" x2="1280" y2="44" stroke="#1e293b"/>
-    <circle cx="22" cy="22" r="5.5" fill="#f87171"/>
-    <circle cx="40" cy="22" r="5.5" fill="#fbbf24"/>
-    <circle cx="58" cy="22" r="5.5" fill="#4ade80"/>
-    <text x="86" y="27" class="sans" font-size="13" font-weight="700" fill="#e2e8f0">Jin Desktop</text>
-    <text x="172" y="27" class="mono" font-size="11" fill="#64748b">Tauri v2 · jin-desktop-host · Obsidian</text>
+    <!-- LEFT SIDEBAR: exact w-[244px] (jin-surface #10151d) -->
+    <rect x="0" y="0" width="244" height="760" fill="#10151d"/>
+    <line x1="244" y1="0" x2="244" y2="760" stroke="#1e2733"/>
 
-    <rect x="874" y="10" width="138" height="24" rx="5" fill="#102522" stroke="#2dd4bf" stroke-opacity="0.5"/>
-    <text x="943" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">Host Connected ✓</text>
-    <rect x="1022" y="10" width="124" height="24" rx="5" fill="#111923" stroke="#243447"/>
-    <text x="1084" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#cbd5e1">Tokens (ext)</text>
-    <rect x="1156" y="10" width="108" height="24" rx="5" fill="#132232" stroke="#38bdf8" stroke-opacity="0.5"/>
-    <text x="1210" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#38bdf8">Ctrl+Shift+P</text>
+    <!-- Sidebar Header h-14 (56px) -->
+    <line x1="0" y1="56" x2="244" y2="56" stroke="#1e2733"/>
+    <text x="20" y="34" class="sans" font-size="15" font-weight="600" fill="#e7edf4">Jin Desktop</text>
 
-    <!-- Left Rail (220px) -->
-    <rect x="0" y="44" width="220" height="716" fill="#0d1219"/>
-    <line x1="220" y1="44" x2="220" y2="760" stroke="#1e293b"/>
+    <!-- Nav items (exact order from Sidebar.tsx) -->
+    <rect x="12" y="72" width="220" height="36" rx="8" fill="#122b2c"/>
+    <rect x="22" y="84" width="12" height="11" rx="2" fill="none" stroke="#2dd4bf" stroke-width="1.5"/>
+    <text x="44" y="95" class="sans" font-size="13" font-weight="500" fill="#2dd4bf">Workbench</text>
 
-    <text x="18" y="74" class="mono" font-size="10" font-weight="700" fill="#64748b" letter-spacing="0.8">WORKSPACE</text>
-    <rect x="12" y="84" width="196" height="32" rx="6" fill="#112624" stroke="#2dd4bf" stroke-opacity="0.5"/>
-    <text x="26" y="104" class="sans" font-size="12.5" font-weight="600" fill="#2dd4bf">Workbench</text>
-    <text x="26" y="136" class="sans" font-size="12.5" fill="#94a3b8">Files &amp; Diffs</text>
-    <text x="26" y="166" class="sans" font-size="12.5" fill="#94a3b8">Embedded Docs</text>
-    <text x="26" y="196" class="sans" font-size="12.5" fill="#94a3b8">Providers &amp; Vault</text>
+    <rect x="22" y="124" width="12" height="10" rx="1.5" fill="none" stroke="#8b98a8" stroke-width="1.4"/>
+    <text x="44" y="134" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Files</text>
 
-    <line x1="16" y1="218" x2="204" y2="218" stroke="#1e293b"/>
-    <text x="18" y="242" class="mono" font-size="10" font-weight="700" fill="#64748b" letter-spacing="0.8">TARGET ISOLATION</text>
-    <text x="26" y="266" class="sans" font-size="12.2" fill="#e2e8f0">Desktop Extensions</text>
-    <text x="26" y="284" class="mono" font-size="10" fill="#2dd4bf">~/.jin/.../desktop-ext</text>
-    <text x="26" y="314" class="sans" font-size="12.2" fill="#64748b">Terminal Extensions</text>
-    <text x="26" y="332" class="mono" font-size="10" fill="#475569">isolated · read-only</text>
+    <rect x="22" y="162" width="11" height="12" rx="1.5" fill="none" stroke="#8b98a8" stroke-width="1.4"/>
+    <text x="44" y="173" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Docs</text>
 
-    <line x1="16" y1="356" x2="204" y2="356" stroke="#1e293b"/>
-    <text x="18" y="380" class="mono" font-size="10" font-weight="700" fill="#64748b" letter-spacing="0.8">APPEARANCE</text>
-    <rect x="14" y="392" width="92" height="26" rx="5" fill="#112624" stroke="#2dd4bf" stroke-opacity="0.6"/>
-    <text x="60" y="409" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">Obsidian</text>
-    <rect x="114" y="392" width="92" height="26" rx="5" fill="#111822" stroke="#1e293b"/>
-    <text x="160" y="409" text-anchor="middle" class="mono" font-size="10.5" fill="#94a3b8">Paper</text>
-    <rect x="14" y="424" width="92" height="26" rx="5" fill="#111822" stroke="#1e293b"/>
-    <text x="60" y="441" text-anchor="middle" class="mono" font-size="10.5" fill="#94a3b8">Graphite</text>
-    <rect x="114" y="424" width="92" height="26" rx="5" fill="#000000" stroke="#1e293b"/>
-    <text x="160" y="441" text-anchor="middle" class="mono" font-size="10.5" fill="#34d399">AMOLED</text>
+    <line x1="22" y1="205" x2="34" y2="205" stroke="#8b98a8" stroke-width="1.5"/>
+    <line x1="22" y1="211" x2="34" y2="211" stroke="#8b98a8" stroke-width="1.5"/>
+    <text x="44" y="212" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Providers</text>
 
-    <rect x="14" y="692" width="192" height="50" rx="8" fill="#101822" stroke="#1e293b"/>
-    <text x="26" y="713" class="mono" font-size="10.5" fill="#94a3b8">anthropic · sonnet-4</text>
-    <text x="26" y="730" class="mono" font-size="10" fill="#2dd4bf">Sessions · Undo Ready</text>
+    <rect x="22" y="241" width="6" height="6" fill="none" stroke="#8b98a8" stroke-width="1.3"/>
+    <rect x="29" y="246" width="6" height="6" fill="none" stroke="#8b98a8" stroke-width="1.3"/>
+    <text x="44" y="251" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Desktop Extensions</text>
 
-    <!-- Center Workbench Pane (620px: x=220..840) -->
-    <rect x="220" y="44" width="620" height="716" fill="#0b0f14"/>
-    <line x1="840" y1="44" x2="840" y2="760" stroke="#1e293b"/>
+    <rect x="22" y="280" width="12" height="11" rx="2" fill="none" stroke="#8b98a8" stroke-width="1.3"/>
+    <text x="44" y="290" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Terminal Extensions</text>
 
-    <!-- Session Toolbar inside Workbench -->
-    <rect x="234" y="56" width="592" height="36" rx="7" fill="#10161e" stroke="#1e293b"/>
-    <text x="250" y="78" class="mono" font-size="11.5" font-weight="700" fill="#e2e8f0">Session #14 · landing-hero</text>
-    <rect x="652" y="62" width="76" height="24" rx="5" fill="#141e29" stroke="#243447"/>
-    <text x="690" y="78" text-anchor="middle" class="mono" font-size="10.2" fill="#cbd5e1">Sessions</text>
-    <rect x="736" y="62" width="78" height="24" rx="5" fill="#141e29" stroke="#243447"/>
-    <text x="775" y="78" text-anchor="middle" class="mono" font-size="10.2" fill="#f59e0b">Undo Turn</text>
+    <polygon points="28,318 35,322 28,326 21,322" fill="none" stroke="#8b98a8" stroke-width="1.3"/>
+    <text x="44" y="329" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Architecture</text>
+
+    <!-- Extension Isolation note in sidebar rail -->
+    <rect x="14" y="510" width="216" height="58" rx="8" fill="#0b0f14" stroke="#1e2733"/>
+    <text x="24" y="531" class="mono" font-size="10.5" font-weight="600" fill="#2dd4bf">target="desktop" active</text>
+    <text x="24" y="550" class="mono" font-size="10" fill="#5f6d7f">~/.jin/.../desktop-extensions</text>
+
+    <!-- Bottom Appearance 2x2 Grid (exact Sidebar.tsx) -->
+    <line x1="0" y1="584" x2="244" y2="584" stroke="#1e2733"/>
+    <text x="16" y="608" class="sans" font-size="12" font-weight="500" fill="#5f6d7f">Appearance</text>
+
+    <rect x="16" y="618" width="102" height="32" rx="6" fill="#151c26" stroke="#2dd4bf"/>
+    <circle cx="30" cy="634" r="5" fill="#0b0f14" stroke="#2b3748"/>
+    <text x="42" y="638" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Obsidian</text>
+
+    <rect x="126" y="618" width="102" height="32" rx="6" fill="transparent" stroke="#1e2733"/>
+    <circle cx="140" cy="634" r="5" fill="#f6f7f9" stroke="#2b3748"/>
+    <text x="152" y="638" class="sans" font-size="12" font-weight="500" fill="#8b98a8">Paper</text>
+
+    <rect x="16" y="656" width="102" height="32" rx="6" fill="transparent" stroke="#1e2733"/>
+    <circle cx="30" cy="672" r="5" fill="#18181b" stroke="#2b3748"/>
+    <text x="42" y="676" class="sans" font-size="12" font-weight="500" fill="#8b98a8">Graphite</text>
+
+    <rect x="126" y="656" width="102" height="32" rx="6" fill="transparent" stroke="#1e2733"/>
+    <circle cx="140" cy="672" r="5" fill="#000000" stroke="#2b3748"/>
+    <text x="152" y="676" class="sans" font-size="12" font-weight="500" fill="#8b98a8">AMOLED</text>
+
+    <text x="16" y="726" class="mono" font-size="12" fill="#5f6d7f">v1.0.2</text>
+    <text x="228" y="726" text-anchor="end" class="mono" font-size="12" fill="#5f6d7f">Tauri v2</text>
+
+    <!-- CENTER AGENT WORKBENCH (x=244..840, width 596px) -->
+    <rect x="244" y="0" width="596" height="760" fill="#0b0f14"/>
+    <line x1="840" y1="0" x2="840" y2="760" stroke="#1e2733"/>
+
+    <!-- Top workspace header h-14 (56px) -->
+    <rect x="244" y="0" width="596" height="56" fill="#10151d"/>
+    <line x1="244" y1="56" x2="840" y2="56" stroke="#1e2733"/>
+    <text x="264" y="25" class="sans" font-size="14" font-weight="600" fill="#e7edf4">Session #14 · landing-hero</text>
+    <text x="264" y="43" class="mono" font-size="12" fill="#8b98a8">anthropic / claude-sonnet-4</text>
+
+    <!-- Toolbar action (from [desktop.toolbar_actions]) & Sessions button -->
+    <rect x="650" y="13" width="76" height="30" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+    <text x="688" y="32" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Tokens</text>
+
+    <rect x="734" y="13" width="88" height="30" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+    <text x="778" y="32" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Sessions</text>
 
     <!-- Transcript Stream -->
-    <g class="t1" transform="translate(234, 106)">
-      <rect x="0" y="0" width="592" height="58" rx="8" fill="#111a26" stroke="#243447"/>
-      <text x="16" y="21" class="mono" font-size="10.5" font-weight="700" fill="#38bdf8">USER PROMPT</text>
-      <text x="16" y="42" class="sans" font-size="12.5" fill="#e2e8f0">Refine the pricing toggle spacing and hot-reload the docked preview.</text>
+    <!-- Turn 1: User -->
+    <g transform="translate(264, 74)">
+      <text x="0" y="12" class="sans" font-size="12" font-weight="600" fill="#e7edf4">You</text>
+      <text x="556" y="12" text-anchor="end" class="mono" font-size="12" fill="#5f6d7f">14:22</text>
+      <text x="0" y="34" class="sans" font-size="13.5" fill="#e7edf4">Refine the pricing card spacing and verify with vitest before previewing.</text>
+      <line x1="0" y1="50" x2="556" y2="50" stroke="#1e2733"/>
     </g>
 
-    <g class="t2" transform="translate(234, 176)">
-      <rect x="0" y="0" width="592" height="62" rx="8" fill="#0f1720" stroke="#1e293b"/>
-      <text x="16" y="22" class="mono" font-size="11" font-weight="700" fill="#4ade80">✓ read_file</text>
-      <text x="116" y="22" class="mono" font-size="11" fill="#94a3b8">src/Pricing.tsx (lines 1-94)</text>
-      <text x="576" y="22" text-anchor="end" class="mono" font-size="10.5" fill="#4ade80">parallel</text>
-      <rect x="16" y="36" width="560" height="6" rx="3" fill="#17222f"/>
-      <rect class="progressBar" x="16" y="36" width="256" height="6" rx="3" fill="#2dd4bf"/>
+    <!-- Turn 2: Jin Reasoning + Tool Call -->
+    <g transform="translate(264, 140)">
+      <text x="0" y="12" class="sans" font-size="12" font-weight="600" fill="#2dd4bf">Jin</text>
+      <text x="556" y="12" text-anchor="end" class="mono" font-size="12" fill="#5f6d7f">14:22</text>
+
+      <!-- Reasoning collapsed pill -->
+      <rect x="0" y="22" width="556" height="34" rx="8" fill="#10151d" stroke="#1e2733"/>
+      <text x="14" y="43" class="mono" font-size="12" fill="#8b98a8">▸ Reasoning (210ms · 42 tokens)</text>
+
+      <!-- Tool execution card -->
+      <rect x="0" y="64" width="556" height="50" rx="8" fill="#10151d" stroke="#1e2733"/>
+      <circle class="spinArc" cx="18" cy="82" r="5.5" fill="none" stroke="#34d399" stroke-width="1.6" stroke-dasharray="22 12"/>
+      <text x="32" y="86" class="mono" font-size="12" font-weight="600" fill="#e7edf4">read_file</text>
+      <text x="108" y="86" class="mono" font-size="12" fill="#8b98a8">src/Pricing.tsx</text>
+      <text x="542" y="86" text-anchor="end" class="mono" font-size="11" fill="#34d399">ok · 6 ms</text>
+      <rect x="14" y="99" width="528" height="5" rx="2.5" fill="#151c26"/>
+      <rect class="toolBar" x="14" y="99" width="320" height="5" rx="2.5" fill="#2dd4bf"/>
     </g>
 
-    <g class="t3" transform="translate(234, 250)">
-      <rect x="0" y="0" width="592" height="122" rx="8" fill="#0e141c" stroke="#1e293b"/>
-      <rect x="0" y="0" width="592" height="26" rx="8" fill="#131c26"/>
-      <text x="16" y="17" class="mono" font-size="11" font-weight="700" fill="#38bdf8">edit_file · src/Pricing.tsx</text>
-      <text x="576" y="17" text-anchor="end" class="mono" font-size="10.5" fill="#4ade80">+2 −1 · checkpoint saved</text>
-      <rect x="2" y="32" width="588" height="22" fill="#2b1218"/>
-      <text x="16" y="47" class="mono" font-size="11" fill="#fca5a5">- &lt;div className="gap-2 p-3 border-2"&gt;</text>
-      <rect x="2" y="56" width="588" height="22" fill="#0f291e"/>
-      <text x="16" y="71" class="mono" font-size="11" fill="#86efac">+ &lt;div className="gap-4 p-4 border border-slate-800"&gt;</text>
-      <rect x="2" y="80" width="588" height="22" fill="#0f291e"/>
-      <text x="16" y="95" class="mono" font-size="11" fill="#86efac">+   &lt;span className="tabular-nums"&gt;$24/mo&lt;/span&gt;</text>
+    <!-- Turn 3: Unified Diff Card -->
+    <g transform="translate(264, 270)">
+      <rect x="0" y="0" width="556" height="122" rx="8" fill="#10151d" stroke="#1e2733"/>
+      <line x1="0" y1="32" x2="556" y2="32" stroke="#1e2733"/>
+      <text x="14" y="20" class="mono" font-size="12" fill="#8b98a8">src/Pricing.tsx</text>
+      <text x="542" y="20" text-anchor="end" class="mono" font-size="12"><tspan fill="#34d399">+2</tspan> <tspan fill="#f87171">-1</tspan></text>
+
+      <rect x="1" y="38" width="554" height="22" fill="rgba(248, 113, 113, 0.12)"/>
+      <text x="14" y="53" class="mono" font-size="12" fill="#f87171">- &lt;div className="gap-2 p-3 border-2"&gt;</text>
+
+      <rect x="1" y="62" width="554" height="22" fill="rgba(52, 211, 153, 0.11)"/>
+      <text x="14" y="77" class="mono" font-size="12" fill="#34d399">+ &lt;div className="gap-4 p-4 border"&gt;</text>
+
+      <rect x="1" y="86" width="554" height="22" fill="rgba(52, 211, 153, 0.11)"/>
+      <text x="14" y="101" class="mono" font-size="12" fill="#34d399">+   &lt;span className="tabular-nums"&gt;$24/mo&lt;/span&gt;</text>
     </g>
 
-    <!-- Real CapabilityGate Approval Banner -->
-    <g class="t4" transform="translate(234, 386)">
-      <rect x="0" y="0" width="592" height="92" rx="9" fill="#14161e" stroke="#f59e0b" stroke-width="1.2"/>
-      <text x="16" y="24" class="mono" font-size="11" font-weight="700" fill="#fbbf24">CAPABILITY GATE · jin-security</text>
-      <text x="16" y="45" class="mono" font-size="11.5" fill="#e2e8f0">npm run test:desktop · verify rendered grid</text>
-      <rect x="16" y="58" width="94" height="24" rx="5" fill="#102a24" stroke="#2dd4bf" stroke-opacity="0.65"/>
-      <text x="63" y="74" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">Allow once</text>
-      <rect x="118" y="58" width="112" height="24" rx="5" fill="#122130" stroke="#38bdf8" stroke-opacity="0.5"/>
-      <text x="174" y="74" text-anchor="middle" class="mono" font-size="10.5" fill="#38bdf8">Allow session</text>
-      <rect x="238" y="58" width="106" height="24" rx="5" fill="#151b24" stroke="#334155"/>
-      <text x="291" y="74" text-anchor="middle" class="mono" font-size="10.5" fill="#cbd5e1">Always allow</text>
-      <rect x="352" y="58" width="68" height="24" rx="5" fill="#281419" stroke="#f87171" stroke-opacity="0.45"/>
-      <text x="386" y="74" text-anchor="middle" class="mono" font-size="10.5" fill="#fca5a5">Deny</text>
+    <!-- Turn 4: Real ApprovalBanner.tsx -->
+    <g transform="translate(264, 410)">
+      <g class="turnFocus">
+        <rect x="0" y="0" width="556" height="142" rx="12" fill="#10151d" stroke="#2dd4bf" stroke-width="1.2"/>
+        <text x="16" y="26" class="sans" font-size="13" font-weight="600" fill="#e7edf4">Permission required: <tspan class="mono" fill="#2dd4bf">bash</tspan></text>
+        <text x="16" y="47" class="sans" font-size="12.5" fill="#e7edf4">Run test suite after editing Pricing component</text>
+        <rect x="16" y="58" width="524" height="32" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+        <text x="26" y="78" class="mono" font-size="12" fill="#8b98a8">npm run test:desktop -- src/Pricing.test.ts</text>
+
+        <rect class="btnHover" x="16" y="100" width="88" height="28" rx="6" fill="#2dd4bf"/>
+        <text x="60" y="118" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#06211e">Allow once</text>
+
+        <rect x="112" y="100" width="102" height="28" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+        <text x="163" y="118" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Allow session</text>
+
+        <rect x="222" y="100" width="96" height="28" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+        <text x="270" y="118" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#8b98a8">Always allow</text>
+
+        <rect x="326" y="100" width="60" height="28" rx="6" fill="#0b0f14" stroke="#f87171"/>
+        <text x="356" y="118" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#f87171">Deny</text>
+      </g>
     </g>
 
-    <!-- Composer at Bottom of Workbench -->
-    <rect x="234" y="652" width="592" height="90" rx="10" fill="#10161e" stroke="#2dd4bf" stroke-width="1.2"/>
-    <text x="252" y="680" class="sans" font-size="12.5" fill="#94a3b8">Ask Jin to edit, inspect diffs, or launch a dev preview...</text>
-    <rect class="cursor" x="572" y="667" width="7" height="16" rx="1.5" fill="#2dd4bf"/>
-    <rect x="738" y="700" width="74" height="28" rx="6" fill="#2dd4bf"/>
-    <text x="775" y="718" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#06221f">Send</text>
-    <text x="252" y="718" class="mono" font-size="10.5" fill="#64748b">SSE stream · FileChanged auto-reload · checkpointing active</text>
+    <!-- Bottom Composer bar (AgentWorkbench.tsx) -->
+    <rect x="244" y="624" width="596" height="136" fill="#10151d"/>
+    <line x1="244" y1="624" x2="840" y2="624" stroke="#1e2733"/>
+    <rect x="264" y="642" width="556" height="98" rx="12" fill="#0b0f14" stroke="#2b3748"/>
+    <text x="280" y="670" class="sans" font-size="13" fill="#e7edf4">Verify mobile responsive grid and update preview</text>
+    <rect class="cursor" x="598" y="657" width="2" height="16" fill="#2dd4bf"/>
+    <text x="280" y="720" class="mono" font-size="12" fill="#5f6d7f">18.4k tok · Ctrl+Shift+P expands preview</text>
+    <rect x="774" y="698" width="32" height="32" rx="8" fill="#2dd4bf"/>
+    <text x="790" y="719" text-anchor="middle" class="sans" font-size="15" font-weight="700" fill="#06211e">↑</text>
 
-    <!-- Right Docked Mini Live Preview (440px: x=840..1280) -->
-    <rect x="840" y="44" width="440" height="716" fill="#0c1118"/>
-    <rect x="854" y="56" width="412" height="36" rx="7" fill="#10161e" stroke="#1e293b"/>
-    <text x="870" y="78" class="sans" font-size="12" font-weight="700" fill="#e2e8f0">Live Preview</text>
-    <text x="954" y="78" class="mono" font-size="10.5" fill="#2dd4bf">http://127.0.0.1:4173</text>
-    <rect x="1192" y="62" width="64" height="24" rx="5" fill="#122826" stroke="#2dd4bf" stroke-opacity="0.6"/>
-    <text x="1224" y="78" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">Expand</text>
+    <!-- RIGHT LIVE PREVIEW PANE (x=840..1280, w=440px, matching LivePreviewPane.tsx) -->
+    <rect x="840" y="0" width="440" height="760" fill="#10151d"/>
 
-    <!-- Sandboxed iframe preview surface -->
-    <rect class="reloadFlash" x="854" y="106" width="412" height="584" rx="10" fill="#090d12" stroke="#1e293b" stroke-width="1.5"/>
-    <rect x="854" y="106" width="412" height="32" rx="10" fill="#101720"/>
-    <text x="872" y="126" class="mono" font-size="10.5" fill="#64748b">sandbox="allow-scripts allow-forms" · Auto-reload ✓</text>
+    <!-- LivePreviewPane Header h-14 (56px) -->
+    <line x1="840" y1="56" x2="1280" y2="56" stroke="#1e2733"/>
+    <text x="856" y="33" class="sans" font-size="13" font-weight="600" fill="#e7edf4">Live Preview</text>
+    <text x="942" y="33" class="mono" font-size="12" fill="#5f6d7f">Fluid</text>
 
-    <!-- Rendered Sample Pricing Card inside Preview -->
-    <text x="880" y="182" class="sans" font-size="22" font-weight="800" fill="#f1f5f9">Pricing Plans</text>
-    <text x="880" y="204" class="sans" font-size="12" fill="#94a3b8">Synced via PreviewReload after edit_file</text>
+    <!-- Segmented device switcher + Expand/Close -->
+    <rect x="1032" y="14" width="84" height="28" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+    <rect x="1035" y="17" width="26" height="22" rx="4" fill="#151c26"/>
+    <rect x="1042" y="22" width="12" height="9" rx="1" fill="none" stroke="#e7edf4" stroke-width="1.3"/>
+    <rect x="1068" y="22" width="10" height="11" rx="1.5" fill="none" stroke="#8b98a8" stroke-width="1.2"/>
+    <rect x="1096" y="22" width="8" height="11" rx="1.5" fill="none" stroke="#8b98a8" stroke-width="1.2"/>
 
-    <rect x="880" y="226" width="360" height="154" rx="10" fill="#101924" stroke="#2dd4bf" stroke-opacity="0.55"/>
-    <text x="902" y="254" class="sans" font-size="14" font-weight="700" fill="#2dd4bf">Pro Team</text>
-    <text x="902" y="294" class="mono" font-size="30" font-weight="700" fill="#f8fafc">$24</text>
-    <text x="968" y="294" class="mono" font-size="12" fill="#64748b">/mo · tabular</text>
-    <rect x="902" y="318" width="316" height="36" rx="6" fill="#2dd4bf"/>
-    <text x="1060" y="340" text-anchor="middle" class="sans" font-size="12.5" font-weight="700" fill="#052e2b">Deploy Live</text>
+    <rect x="1164" y="14" width="76" height="28" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+    <text x="1202" y="32" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">⤢ Expand</text>
+    <text x="1256" y="33" text-anchor="middle" class="sans" font-size="14" fill="#8b98a8">×</text>
 
-    <rect x="880" y="398" width="360" height="128" rx="10" fill="#0e141c" stroke="#1e293b"/>
-    <text x="902" y="426" class="sans" font-size="13.5" font-weight="700" fill="#e2e8f0">Local Runtime Telemetry</text>
-    <text x="902" y="452" class="mono" font-size="11" fill="#94a3b8">PreviewProcessSupervisor · PID healthy</text>
-    <text x="902" y="476" class="mono" font-size="11" fill="#4ade80">0 console errors · 0 network failures</text>
-    <text x="902" y="500" class="mono" font-size="11" fill="#38bdf8">Last FileChanged: Pricing.tsx (auto-reloaded)</text>
+    <!-- Source switcher & URL bar -->
+    <rect x="840" y="56" width="440" height="48" fill="#0b0f14"/>
+    <line x1="840" y1="104" x2="1280" y2="104" stroke="#1e2733"/>
+    <rect x="854" y="66" width="150" height="28" rx="6" fill="#10151d" stroke="#1e2733"/>
+    <text x="864" y="84" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Local Dev Server</text>
+    <rect x="1010" y="66" width="204" height="28" rx="6" fill="#10151d" stroke="#1e2733"/>
+    <text x="1020" y="84" class="mono" font-size="11.5" fill="#e7edf4">http://127.0.0.1:4173</text>
+    <rect x="1220" y="66" width="46" height="28" rx="6" fill="#151c26" stroke="#1e2733"/>
+    <text x="1243" y="84" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Load</text>
 
-    <rect x="854" y="704" width="412" height="38" rx="8" fill="#10161e" stroke="#1e293b"/>
-    <text x="872" y="727" class="mono" font-size="10.5" fill="#94a3b8">Viewport: Desktop (Split) · Confined /preview-fs/ ready</text>
+    <!-- Detected script & Remote HTTPS bar -->
+    <rect x="840" y="104" width="440" height="36" fill="#0b0f14"/>
+    <line x1="840" y1="140" x2="1280" y2="140" stroke="#1e2733"/>
+    <rect x="854" y="110" width="136" height="24" rx="4" fill="transparent" stroke="#f87171"/>
+    <text x="922" y="126" text-anchor="middle" class="mono" font-size="11.5" fill="#f87171">■ Stop (dev)</text>
+    <text x="1164" y="126" class="sans" font-size="12" fill="#8b98a8">Remote HTTPS</text>
+    <rect x="1254" y="116" width="12" height="12" rx="2" fill="none" stroke="#5f6d7f"/>
+
+    <!-- Sandboxed iframe container -->
+    <rect class="previewFrame" x="854" y="156" width="414" height="588" rx="8" fill="#090d12" stroke="#2b3748" stroke-width="1.4"/>
+    <g clip-path="url(#previewBodyClip)">
+      <rect x="854" y="156" width="414" height="588" fill="#0e141c"/>
+      <text x="878" y="200" class="sans" font-size="22" font-weight="700" fill="#f1f5f9">Pricing Plans</text>
+      <text x="878" y="222" class="sans" font-size="12.5" fill="#8b98a8">Hot-reloaded via PreviewReload</text>
+
+      <rect class="reloadBadge" x="1136" y="176" width="112" height="24" rx="5" fill="#102522" stroke="#2dd4bf"/>
+      <text class="reloadBadge mono" x="1192" y="192" text-anchor="middle" font-size="10.5" fill="#2dd4bf">Auto-reloaded</text>
+
+      <rect x="878" y="246" width="366" height="172" rx="10" fill="#10151d" stroke="#2dd4bf"/>
+      <text x="900" y="276" class="sans" font-size="14" font-weight="600" fill="#2dd4bf">Pro Team</text>
+      <text x="900" y="318" class="mono" font-size="30" font-weight="700" fill="#e7edf4">$24<tspan font-size="13" fill="#8b98a8">/mo</tspan></text>
+      <text x="900" y="346" class="sans" font-size="12" fill="#8b98a8">Shared workspaces · Live Preview · WASM</text>
+      <rect x="900" y="366" width="322" height="34" rx="6" fill="#2dd4bf"/>
+      <text x="1061" y="388" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#06211e">Deploy Live</text>
+
+      <rect x="878" y="438" width="366" height="148" rx="10" fill="#10151d" stroke="#1e2733"/>
+      <text x="900" y="466" class="mono" font-size="11.5" font-weight="600" fill="#e7edf4">PreviewProcessSupervisor</text>
+      <text x="900" y="492" class="mono" font-size="11" fill="#8b98a8">origin: http://127.0.0.1:4173</text>
+      <text x="900" y="514" class="mono" font-size="11" fill="#34d399">status: running (PID active)</text>
+      <text x="900" y="536" class="mono" font-size="11" fill="#2dd4bf">event: FileChanged(src/Pricing.tsx)</text>
+      <text x="900" y="558" class="mono" font-size="11" fill="#5f6d7f">sandbox: allow-scripts allow-forms</text>
+
+      <text x="1061" y="724" text-anchor="middle" class="mono" font-size="10.5" fill="#5f6d7f">Jin Desktop · Separated from jin-tui</text>
+    </g>
   </g>
 </svg>

@@ -24,31 +24,27 @@
 
 ## ✨ Animated Interface Previews (Terminal TUI vs. Desktop)
 
-> **Note:** Jin Agent ships two **distinct, purpose-built interfaces** sharing the same pure-Rust engine (`jin-core`, `jin-security`, `jin-subagent`, `jin-ext`). Visual mockups and UI extensions are kept **strictly separated** between the Terminal TUI and Jin Desktop (Tauri v2). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Strict Separation:** Jin Agent ships two **distinct, purpose-built interfaces** sharing the same pure-Rust engine (`jin-core`, `jin-security`, `jin-subagent`, `jin-ext`). Animated vector mockups and UI extensions are **strictly separated** between **Jin Terminal (`jin-tui`)** and **Jin Desktop (`jin-desktop`, Tauri v2)**. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
-### Jin Terminal (Neo-Terminal TUI — `jin-tui`)
+### 1. Jin Terminal (Neo-Terminal TUI — `jin-tui`)
+
+Single static Rust binary (`ratatui 0.29` + `crossterm 0.28`) for Linux, macOS, Windows, and Termux (`aarch64-unknown-linux-musl`). Loads terminal UI extensions exclusively from `~/.jin/agent/extensions/` (`target = "tui"`). Read [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md).
 
 <p align="center">
   <img src="docs/assets/demo-main.svg" alt="Animated Neo-Terminal workspace preview with live SSE streaming, self_docs, subagents, diffs, and Inspector sidebar" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/mockups/terminal-tui.svg" alt="Animated Jin Terminal TUI visual mockup showing monospace diffs, Inspector column, and Termux touch bar" width="49%" />
-  <img src="docs/assets/mockups/terminal-tui-mockup.jpg" alt="Jin Terminal TUI visual mockup showing monospace diffs and Inspector column" width="49%" />
+  <img src="docs/assets/mockups/terminal-tui.svg" alt="Animated Jin Terminal TUI mockup faithful to ratatui rounded borders, Transcript, Inspector, Prompt quick buttons, and Termux touch bar" width="100%" />
 </p>
 
-### Jin Desktop (Tauri v2 — `jin-desktop`)
+### 2. Jin Desktop (Tauri v2 — `jin-desktop`)
 
-Cross-platform installable desktop workbench (Windows `.msi`/`.exe`, macOS `.dmg`, Linux `.rpm`/`.deb`/`.AppImage`) powered by `jin-desktop-host` with a **docked mini Live Preview** that expands to a full responsive canvas (`1440 / 768 / 390`). Read [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md).
-
-<p align="center">
-  <img src="docs/assets/mockups/desktop-workbench.svg" alt="Animated Jin Desktop split workbench mockup with streaming agent, capability gate, and docked mini Live Preview" width="49%" />
-  <img src="docs/assets/mockups/desktop-preview-expanded.svg" alt="Animated Jin Desktop expanded Live Preview mockup with viewport switcher and compact prompt rail" width="49%" />
-</p>
+Installable native desktop application (Linux `.deb` / `.rpm` / `.AppImage`, macOS Universal `.dmg`, Windows `.msi` / NSIS `.exe`) powered by `jin-desktop-host` with an expandable **Live Preview** (`split` ↔ `expanded` via `Ctrl+Shift+P` across `Fluid` / `768px` / `390px`). Loads desktop UI extensions exclusively from `~/.jin/agent/desktop-extensions/` (`target = "desktop"`). Read [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md).
 
 <p align="center">
-  <img src="docs/assets/mockups/desktop-workbench.jpg" alt="Jin Desktop runtime split workbench capture" width="49%" />
-  <img src="docs/assets/mockups/desktop-preview-expanded.jpg" alt="Jin Desktop runtime expanded Live Preview capture" width="49%" />
+  <img src="docs/assets/mockups/desktop-workbench.svg" alt="Animated Jin Desktop split workbench mockup faithful to Sidebar, AgentWorkbench, ApprovalBanner, and docked LivePreviewPane" width="49%" />
+  <img src="docs/assets/mockups/desktop-preview-expanded.svg" alt="Animated Jin Desktop expanded Live Preview mockup showing compact 310px Session Context rail and Desktop/768px/390px viewport switcher" width="49%" />
 </p>
 
 ---
@@ -147,7 +143,7 @@ cargo install --git https://github.com/JINROO1/Jin-Agent.git --locked jin-cli
 <details>
 <summary><b>Package Managers (<code>packaging/</code>) &amp; Self-Update</b></summary>
 
-- **Jin Desktop Installers**: Linux `.rpm` / `.deb` / `.AppImage`, macOS `.dmg`, and Windows `.msi` / `.exe` via `.github/workflows/desktop-release.yml` or local `npx @tauri-apps/cli build --bundles deb,rpm`
+- **Jin Desktop Installers**: Linux `.rpm` / `.deb` / `.AppImage`, macOS Universal `.dmg`, and Windows `.msi` / NSIS `.exe` via the sequential per-package CI workflows (`pkg-desktop-*.yml`) or local `cd jin-desktop && npx @tauri-apps/cli build --bundles deb,rpm`
 - **Homebrew**: `packaging/homebrew/jin.rb`
 - **Scoop**: `packaging/scoop/jin.json`
 - **AUR**: `packaging/aur/PKGBUILD`
@@ -206,7 +202,7 @@ jin --provider bansos --model kilo-auto/free
 /agent use <id|default>    Activate a custom agent or revert to default
 /agent list                List configured agents and subagents
 
-# Extensions, UI Customization & Panels
+# Extensions, UI Customization & Panels (Terminal TUI target="tui")
 /create extension <prompt> Consult embedded self_docs and build a new extension in ~/.jin/agent/extensions/
 /ext                       Open Extensions/MCP/Tools manager (live trust/kill UI reload)
 /ext refresh               Hot-reload extension [ui], [[widgets]], [[commands]], [[touch_buttons]], and [[keybindings]]
@@ -235,9 +231,9 @@ jin --provider bansos --model kilo-auto/free
 ## 📚 Documentation (Also Embedded in Binary)
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Dual-host architecture separating the shared Rust engine from Terminal (`jin-tui`) and Desktop (`jin-desktop`, Tauri v2) UI layers and extension directories.
-- [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md) — Jin Desktop visual system, expandable Live Preview contract, separated desktop mockups, and `[desktop]` extensions.
+- [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md) — Jin Desktop visual system, expandable Live Preview contract, separated animated Desktop SVG mockups, and `[desktop]` extensions.
 - [`docs/EXTENSION_GUIDE.md`](docs/EXTENSION_GUIDE.md) — Complete guide for authoring `tui`, `desktop`, and `both` extensions, sandboxed WASM plugins, custom themes, UI panels, providers, MCP servers, `SKILL.md`, and `codemode`.
 - [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Detailed CLI, `config.toml`, `/provider`, `/agent`, `/lang`, `/ext`, hooks, MCP, RPC, and Termux reference.
-- [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md) — `jin-tui` architecture, themes, extension UI slots, 23 modals, keybindings, and slash commands.
-- [`docs/assets/README.md`](docs/assets/README.md) — Local SVG assets, mockups, and VHS live GIF capture instructions.
-- [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) — Multi-platform CI, automated releases, desktop installers (`desktop-release.yml`), SBOM SPDX, and PR review workflow.
+- [`docs/TUI_DESIGN.md`](docs/TUI_DESIGN.md) — `jin-tui` architecture, themes, extension UI slots, 23 modals, keybindings, animated Terminal SVG mockup, and slash commands.
+- [`docs/assets/README.md`](docs/assets/README.md) — Animated vector SVG assets, separated host mockups, and VHS live GIF capture instructions.
+- [`docs/RELEASE_CI.md`](docs/RELEASE_CI.md) — Strictly sequential per-package CI workflows (01→13), desktop installers (`.deb`, `.rpm`, `.AppImage`, `.dmg`, `.msi`/NSIS), SBOM SPDX, and PR review workflow.

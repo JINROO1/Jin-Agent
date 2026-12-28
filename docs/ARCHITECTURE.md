@@ -52,7 +52,7 @@ flowchart TB
 | `jin-desktop-host` | `jin-desktop-host/` | Pure-Rust desktop runtime engine (`DesktopHost`) with zero GTK/WebKit dependency: wraps `jin-core::Agent` streaming, `ApprovalBroker`, `SessionManager`, `JinConfig` / keyring vault, live `/models` discovery, `ExtensionTrustStore` + sanitized `[desktop]` UI loader, and `PreviewProcessSupervisor`. Also ships the loopback `jin-desktop-bridge` HTTP/SSE daemon. |
 | `jin-desktop` | `jin-desktop/` | Standalone Tauri v2 desktop app (React frontend + thin `src-tauri/` adapter delegating every IPC command to `jin-desktop-host`) for Windows, macOS, and Linux installers. |
 
-> **Why `jin-desktop-host` is separate from `jin-desktop/src-tauri`:** headless Linux containers and Termux/Android environments do not ship GTK/WebKit2GTK development headers. Keeping all real desktop backend logic inside `jin-desktop-host` lets `cargo test -p jin-desktop-host`, `cargo check --workspace`, and the live browser bridge (`jin-desktop-bridge`) compile and run everywhere, while `jin-desktop/src-tauri` remains a thin native Tauri v2 wrapper built by `.github/workflows/desktop-release.yml`.
+> **Why `jin-desktop-host` is separate from `jin-desktop/src-tauri`:** headless Linux containers and Termux/Android environments do not ship GTK/WebKit2GTK development headers. Keeping all real desktop backend logic inside `jin-desktop-host` lets `cargo test -p jin-desktop-host`, `cargo check --workspace`, and the live browser bridge (`jin-desktop-bridge`) compile and run everywhere, while `jin-desktop/src-tauri` remains a thin native Tauri v2 wrapper packaged sequentially by `.github/workflows/pkg-desktop-*.yml`.
 
 ## 3. Extension Target Separation (`jin-ext`)
 
@@ -92,6 +92,6 @@ Jin Desktop's docked/expandable **Live Preview** enforces three safeguards:
 
 ## 6. Cross-Platform Packaging, Icons & Bridge
 
-- **CLI / TUI**: `.github/workflows/release.yml` produces Linux (glibc + static musl for Termux), macOS, and Windows binaries.
-- **Desktop (Tauri v2)**: `.github/workflows/desktop-release.yml` produces Windows (`.msi`/NSIS `.exe`), macOS Universal (`.dmg`/`.app`), and Linux (`.rpm`/`.deb`/`.AppImage`) installers using the full icon suite in `jin-desktop/src-tauri/icons/`.
+- **Sequential Package CI (Steps 01→13, [`docs/RELEASE_CI.md`](./RELEASE_CI.md))**: `.github/workflows/ci.yml` runs workspace verification first, then each CLI/TUI target (`pkg-cli-*.yml`) and each **Jin Desktop** installer (`pkg-desktop-linux-deb.yml`, `pkg-desktop-linux-rpm.yml`, `pkg-desktop-linux-appimage.yml`, `pkg-desktop-macos-dmg.yml`, `pkg-desktop-windows-installer.yml`) executes sequentially (`workflow_run`), followed by `release-publish.yml` generating `SHA256SUMS.txt` and `sbom-spdx.json`.
+- **Desktop Icons**: Full cross-platform icon set lives in `jin-desktop/src-tauri/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`).
 - **Web Preview Bridge (`server.mjs`)**: Serves `jin-desktop/dist/` on port `3000` and proxies `/api/*` + SSE events to `jin-desktop-bridge` (`jin-desktop-host`) over loopback.

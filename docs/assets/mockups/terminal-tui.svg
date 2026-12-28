@@ -1,129 +1,153 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-label="Animated Jin Terminal TUI standalone mockup showing ratatui 0.29 dirty-flag rendering, target=tui extension isolation, colored diffs, Inspector sidebar, and Termux touch bar">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 690" width="1200" height="690" role="img" aria-label="Animated Jin Terminal TUI (jin-tui) standalone mockup faithful to ratatui 0.29 rounded borders, header bar, Transcript, Inspector sidebar, Prompt quick buttons, and Termux touch bar">
   <defs>
-    <clipPath id="tuiClip">
-      <rect x="0" y="0" width="1200" height="680" rx="14"/>
+    <clipPath id="tuiWinClip">
+      <rect x="0" y="0" width="1200" height="690" rx="12"/>
     </clipPath>
     <style>
-      .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; font-variant-ligatures: none; }
       .cursor { animation: blink 1s steps(1, end) infinite; }
-      .dirty { animation: dirtyFlash 4.5s ease-in-out infinite; }
-      .barFill { animation: ctxGrow 8s ease-in-out infinite; }
+      .statusReady { animation: sReady 10s steps(1, end) infinite; }
+      .statusBusy { animation: sBusy 10s steps(1, end) infinite; }
+      .gaugeBar { animation: gFill 10s ease-in-out infinite; }
+      .streamLine { animation: sReveal 10s ease-out infinite; }
       @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
-      @keyframes dirtyFlash { 0%,100% { fill: #2dd4bf; } 50% { fill: #38bdf8; } }
-      @keyframes ctxGrow { 0%,15% { width: 64px; } 65%,90% { width: 156px; } 100% { width: 64px; } }
+      @keyframes sReady { 0%,45% { opacity: 1; } 46%,75% { opacity: 0; } 76%,100% { opacity: 1; } }
+      @keyframes sBusy { 0%,45% { opacity: 0; } 46%,75% { opacity: 1; } 76%,100% { opacity: 0; } }
+      @keyframes gFill { 0%,20% { width: 58px; } 55%,90% { width: 112px; } 100% { width: 58px; } }
+      @keyframes sReveal { 0%,48% { opacity: 0.4; } 60%,95% { opacity: 1; } 100% { opacity: 0.4; } }
     </style>
   </defs>
 
-  <g clip-path="url(#tuiClip)">
-    <rect x="0" y="0" width="1200" height="680" rx="14" fill="#070a0f"/>
-    <rect x="1" y="1" width="1198" height="678" rx="14" fill="none" stroke="#243447" stroke-width="1.5"/>
+  <g clip-path="url(#tuiWinClip)">
+    <!-- Terminal background (#070a0f) -->
+    <rect x="0" y="0" width="1200" height="690" rx="12" fill="#070a0f"/>
+    <rect x="0.5" y="0.5" width="1199" height="689" rx="12" fill="none" stroke="#243447"/>
 
-    <!-- Top Terminal Title Bar -->
-    <rect x="0" y="0" width="1200" height="38" fill="#0f151d"/>
-    <line x1="0" y1="38" x2="1200" y2="38" stroke="#243447"/>
-    <circle cx="22" cy="19" r="5.5" fill="#f06666"/>
-    <circle cx="40" cy="19" r="5.5" fill="#f0c24b"/>
-    <circle cx="58" cy="19" r="5.5" fill="#5cd68a"/>
-    <text x="600" y="23" text-anchor="middle" class="mono" font-size="12" fill="#94a3b8">jin — Neo-Terminal TUI (ratatui 0.29 + crossterm 0.28 · Termux musl compatible)</text>
-    <rect x="1046" y="7" width="136" height="24" rx="5" fill="#102522" stroke="#2dd4bf" stroke-opacity="0.5"/>
-    <text x="1114" y="23" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">dirty-flag ✓</text>
+    <!-- Top Terminal Window Chrome -->
+    <rect x="0" y="0" width="1200" height="32" fill="#0f151d"/>
+    <line x1="0" y1="32" x2="1200" y2="32" stroke="#243447"/>
+    <circle cx="18" cy="16" r="5" fill="#f06666"/>
+    <circle cx="34" cy="16" r="5" fill="#f0c24b"/>
+    <circle cx="50" cy="16" r="5" fill="#5cd68a"/>
+    <text x="600" y="20" text-anchor="middle" class="mono" font-size="11.5" fill="#8b98a8">jin — Neo-Terminal TUI (ratatui 0.29 + crossterm 0.28 · dirty-flag render)</text>
 
-    <!-- Status Header Row -->
-    <rect x="14" y="50" width="1172" height="34" rx="6" fill="#0e141c" stroke="#243447"/>
-    <text x="28" y="71" class="mono" font-size="12.5" font-weight="700" fill="#2dd4bf">◆ Jin</text>
-    <circle class="dirty" cx="84" cy="67" r="4" fill="#2dd4bf"/>
-    <text x="96" y="71" class="mono" font-size="11.5" fill="#e2e8f0">READY</text>
-    <text x="148" y="71" class="mono" font-size="11.5" fill="#475569">│</text>
-    <text x="164" y="71" class="mono" font-size="11.5" fill="#38bdf8">ollama/qwen2.5-coder</text>
-    <text x="330" y="71" class="mono" font-size="11.5" fill="#475569">│</text>
-    <text x="346" y="71" class="mono" font-size="11.5" fill="#fbbf24">target="tui" only</text>
-    <text x="1170" y="71" text-anchor="end" class="mono" font-size="11" fill="#4ade80">AMOLED / 29 themes · EN/ES</text>
+    <!-- 1. RATATAUI HEADER BLOCK (rounded border, exact jin-tui render_header spans) -->
+    <rect x="12" y="42" width="1176" height="34" rx="6" fill="#0d131a" stroke="#2b3b4e"/>
+    <text x="26" y="63" class="mono" font-size="12" fill="#e7edf4">
+      <tspan font-weight="700" fill="#38d39f">◆ Jin Agent </tspan>
+      <tspan fill="#e7edf4">[main-session] </tspan>
+      <tspan fill="#56b6f5">anthropic / claude-sonnet-4 </tspan>
+      <tspan fill="#af91eb">⎇ main*2 </tspan>
+      <tspan fill="#8b98a8">· 18.4k/200k · 92 tok/s · </tspan>
+      <tspan fill="#38d39f">git:main</tspan>
+    </text>
+    <text class="statusReady mono" x="1174" y="63" text-anchor="end" font-size="12" font-weight="700" fill="#38d39f">● READY</text>
+    <text class="statusBusy mono" x="1174" y="63" text-anchor="end" font-size="12" font-weight="700" fill="#56b6f5">⠋ working 2/8 1.4s</text>
 
-    <!-- Main Transcript Box -->
-    <rect x="14" y="96" width="842" height="456" rx="8" fill="#0a0e14" stroke="#243447"/>
-    <text x="30" y="118" class="mono" font-size="10.5" fill="#64748b">TERMINAL TRANSCRIPT · GIT SNAPSHOT CHECKPOINT #9</text>
-    <line x1="28" y1="126" x2="842" y2="126" stroke="#18222e"/>
+    <!-- 2. MAIN TRANSCRIPT PANE (x=12..874, exact BorderType::Rounded + scrollbar thumb) -->
+    <rect x="12" y="84" width="862" height="486" rx="6" fill="#0b0f14" stroke="#2b3b4e"/>
+    <!-- Top border title cutout: Transcript -->
+    <rect x="26" y="76" width="106" height="16" fill="#0b0f14"/>
+    <text x="32" y="88" class="mono" font-size="12" font-weight="600" fill="#38d39f">Transcript</text>
 
-    <rect x="28" y="138" width="814" height="50" rx="6" fill="#101924" stroke="#243447"/>
-    <text x="42" y="158" class="mono" font-size="10.5" font-weight="700" fill="#38bdf8">YOU</text>
-    <text x="42" y="177" class="mono" font-size="12.5" fill="#e2e8f0">git_diff the TUI status bar and verify target="tui" extensions stay isolated</text>
+    <!-- Right scrollbar thumb █ inside right border -->
+    <rect x="869" y="390" width="5" height="110" rx="2" fill="#38d39f"/>
 
-    <rect x="28" y="200" width="814" height="42" rx="6" fill="#0e161d" stroke="#1e293b"/>
-    <text x="42" y="225" class="mono" font-size="12" fill="#4ade80">✓ git_diff</text>
-    <text x="132" y="225" class="mono" font-size="11.5" fill="#94a3b8">jin-tui/src/ui.rs · jin-ext/src/discovery.rs</text>
-    <text x="826" y="225" text-anchor="end" class="mono" font-size="11" fill="#4ade80">4 ms</text>
+    <!-- User Turn with exact left bar ▌ you · HH:MM -->
+    <rect x="22" y="102" width="836" height="46" rx="4" fill="#101924"/>
+    <text x="30" y="121" class="mono" font-size="12" font-weight="700" fill="#56b6f5">▌ you <tspan font-weight="400" fill="#8b98a8">· 14:22</tspan></text>
+    <text x="36" y="140" class="mono" font-size="12.2" fill="#e7edf4">Verify target="tui" extensions stay isolated from Desktop UI manifests</text>
 
-    <rect x="28" y="254" width="814" height="148" rx="6" fill="#0d131a" stroke="#243447"/>
-    <rect x="28" y="254" width="814" height="24" rx="6" fill="#131c26"/>
-    <text x="42" y="270" class="mono" font-size="11" font-weight="700" fill="#38bdf8">Unified Diff · jin-ext/src/discovery.rs</text>
-    <text x="826" y="270" text-anchor="end" class="mono" font-size="11" fill="#4ade80">+3 −1</text>
+    <!-- Tool tree lines (exact ├─ and └─ style from jin-tui/src/ui.rs) -->
+    <text x="30" y="172" class="mono" font-size="12" fill="#8b98a8">├─ <tspan fill="#5cd68a" font-weight="700">✓ self_docs</tspan> read docs/EXTENSION_GUIDE.md + docs/ARCHITECTURE.md <tspan fill="#5f6d7f">(2ms)</tspan></text>
+    <text x="30" y="194" class="mono" font-size="12" fill="#8b98a8">├─ <tspan fill="#5cd68a" font-weight="700">✓ git_diff</tspan> jin-ext/src/discovery.rs · checked target filters <tspan fill="#5f6d7f">(4ms)</tspan></text>
+    <text x="30" y="216" class="mono" font-size="12" fill="#8b98a8">└─ <tspan fill="#5cd68a" font-weight="700">✓ edit</tspan> jin-ext/src/discovery.rs (+3 -1)</text>
 
-    <rect x="30" y="284" width="810" height="20" fill="#2a1218"/>
-    <text x="42" y="298" class="mono" font-size="11.5" fill="#fca5a5">- let exts = manager.discover_all()?; // mixed targets</text>
-    <rect x="30" y="306" width="810" height="20" fill="#0f291e"/>
-    <text x="42" y="320" class="mono" font-size="11.5" fill="#86efac">+ let exts = manager.discover_dir_for_target(ExtensionTarget::Tui)?; // isolated</text>
-    <rect x="30" y="328" width="810" height="20" fill="#0f291e"/>
-    <text x="42" y="342" class="mono" font-size="11.5" fill="#86efac">+ reload_extension_ui_state(&amp;exts); // [ui], [[widgets]], [[themes]], [[panels]]</text>
-    <rect x="30" y="350" width="810" height="20" fill="#0f291e"/>
-    <text x="42" y="364" class="mono" font-size="11.5" fill="#86efac">+ assert!(!exts.iter().any(|e| e.target == ExtensionTarget::Desktop));</text>
+    <!-- Colored Unified Diff block -->
+    <text x="44" y="242" class="mono" font-size="11.5" fill="#5f6d7f">┌─ diff · jin-ext/src/discovery.rs</text>
+    <rect x="44" y="250" width="810" height="20" fill="#2a1218"/>
+    <text x="52" y="264" class="mono" font-size="11.8" fill="#fca5a5">│ - let exts = manager.discover_all()?; // mixed targets</text>
+    <rect x="44" y="272" width="810" height="20" fill="#0f291e"/>
+    <text x="52" y="286" class="mono" font-size="11.8" fill="#86efac">│ + let exts = manager.discover_dir_for_target(ExtensionTarget::Tui)?;</text>
+    <rect x="44" y="294" width="810" height="20" fill="#0f291e"/>
+    <text x="52" y="308" class="mono" font-size="11.8" fill="#86efac">│ + assert!(exts.iter().all(|e| e.target != ExtensionTarget::Desktop));</text>
+    <text x="44" y="328" class="mono" font-size="11.5" fill="#5f6d7f">└─</text>
 
-    <rect x="28" y="414" width="814" height="122" rx="6" fill="#0d1715" stroke="#22453b"/>
-    <text x="44" y="436" class="mono" font-size="11" font-weight="700" fill="#2dd4bf">◆ JIN (Markdown Renderer · highlight.rs)</text>
-    <text x="44" y="460" class="mono" font-size="12" fill="#e2e8f0">Verified! Terminal UI extensions load exclusively from <tspan fill="#38bdf8">~/.jin/agent/extensions/</tspan>.</text>
-    <text x="44" y="484" class="mono" font-size="12" fill="#e2e8f0">Desktop UI manifests in <tspan fill="#a78bfa">desktop-extensions/</tspan> never leak into ratatui.</text>
-    <text x="44" y="508" class="mono" font-size="12" fill="#94a3b8">Use /ext refresh to hot-reload widgets, touch buttons &amp; 23 modal overrides.</text>
+    <!-- Assistant Response ◈ jin (highlight.rs Markdown rendering) -->
+    <text x="30" y="358" class="mono" font-size="12" font-weight="700" fill="#38d39f">◈ jin <tspan font-weight="400" fill="#8b98a8">· 14:22</tspan></text>
+    <text x="42" y="384" class="mono" font-size="12" fill="#e7edf4">Strict host separation verified:</text>
+    <text x="42" y="408" class="mono" font-size="12" fill="#e7edf4">• <tspan fill="#38d39f">Terminal UI (`target="tui"`)</tspan> loads from <tspan fill="#56b6f5">~/.jin/agent/extensions/</tspan></text>
+    <text x="42" y="430" class="mono" font-size="12" fill="#e7edf4">• <tspan fill="#af91eb">Desktop UI (`target="desktop"`)</tspan> loads from <tspan fill="#56b6f5">~/.jin/agent/desktop-extensions/</tspan></text>
+    <text x="42" y="452" class="mono" font-size="12" fill="#e7edf4">• Shared functional `[[tools]]` and `[[providers]]` (`target="both"`) sync safely.</text>
+    <g class="streamLine">
+      <text x="42" y="484" class="mono" font-size="12" fill="#8b98a8">Run <tspan fill="#38d39f">/ext refresh</tspan> to hot-reload [ui], [[widgets]], [[themes]] &amp; [[panels]].</text>
+      <text x="42" y="512" class="mono" font-size="12" fill="#56b6f5">┌─ toml · extension.toml (target = "tui")</text>
+      <text x="42" y="534" class="mono" font-size="12" fill="#8b98a8">│ [[themes]] name = "ext-ocean" · 29 + N inside /theme</text>
+      <text x="42" y="554" class="mono" font-size="12" fill="#5f6d7f">└─</text>
+    </g>
 
-    <!-- Inspector Sidebar -->
-    <rect x="868" y="96" width="318" height="456" rx="8" fill="#0f151d" stroke="#243447"/>
-    <text x="886" y="120" class="mono" font-size="11" font-weight="700" fill="#2dd4bf">INSPECTOR (Ctrl+I)</text>
-    <line x1="884" y1="128" x2="1170" y2="128" stroke="#1e293b"/>
+    <!-- 3. RIGHT INSPECTOR SIDEBAR (x=882..1188, exact render_sidebar sections) -->
+    <rect x="882" y="84" width="306" height="486" rx="6" fill="#0d131a" stroke="#2b3b4e"/>
+    <rect x="896" y="76" width="94" height="16" fill="#0d131a"/>
+    <text x="902" y="88" class="mono" font-size="12" font-weight="600" fill="#38d39f">Inspector</text>
 
-    <text x="886" y="152" class="mono" font-size="11" fill="#94a3b8">Context Window</text>
-    <text x="1168" y="152" text-anchor="end" class="mono" font-size="11" fill="#e2e8f0">14.2k / 64k</text>
-    <rect x="886" y="162" width="282" height="8" rx="4" fill="#18222e"/>
-    <rect class="barFill" x="886" y="162" width="156" height="8" rx="4" fill="#2dd4bf"/>
+    <!-- Stats block (lines 1702-1732 of ui.rs) -->
+    <text x="896" y="114" class="mono" font-size="11.5" fill="#8b98a8">theme: <tspan fill="#38d39f">neo-terminal</tspan></text>
+    <text x="896" y="132" class="mono" font-size="11.5" fill="#8b98a8">think: <tspan fill="#af91eb">high</tspan></text>
+    <text x="896" y="150" class="mono" font-size="11.5" fill="#8b98a8">tools: <tspan fill="#e7edf4">41 active</tspan></text>
+    <text x="896" y="168" class="mono" font-size="11.5" fill="#8b98a8">msgs:  <tspan fill="#e7edf4">6</tspan></text>
+    <text x="896" y="186" class="mono" font-size="11.5" fill="#8b98a8">lang:  <tspan fill="#e7edf4">en</tspan></text>
 
-    <text x="886" y="198" class="mono" font-size="11" font-weight="700" fill="#38bdf8">Estimated Cost</text>
-    <text x="1168" y="198" text-anchor="end" class="mono" font-size="11" fill="#4ade80">$0.00 (local)</text>
+    <!-- Git branch -->
+    <text x="896" y="214" class="mono" font-size="11.5" fill="#af91eb">⎇ <tspan fill="#e7edf4">main</tspan> <tspan fill="#8b98a8">(2 mod)</tspan></text>
 
-    <text x="886" y="234" class="mono" font-size="11" font-weight="700" fill="#f0c24b">Git Branch</text>
-    <text x="1168" y="234" text-anchor="end" class="mono" font-size="11" fill="#e2e8f0">main · clean</text>
+    <!-- Context Gauge -->
+    <text x="896" y="242" class="mono" font-size="11" fill="#8b98a8">Context (160k)</text>
+    <rect x="896" y="250" width="278" height="18" rx="3" fill="#0b0f14" stroke="#243447"/>
+    <rect class="gaugeBar" x="898" y="252" width="112" height="14" rx="2" fill="#5cd68a"/>
+    <text x="1035" y="263" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#e7edf4">18.4k / 200k · 9%</text>
+    <text x="896" y="284" class="mono" font-size="11" fill="#8b98a8">Cost: <tspan fill="#56b6f5">$0.0142</tspan></text>
+    <text x="896" y="302" class="mono" font-size="11" fill="#8b98a8">Tools OK: 100% (4/4)</text>
 
-    <text x="886" y="272" class="mono" font-size="11" font-weight="700" fill="#a78bfa">Active Modals / Extensions</text>
-    <rect x="886" y="284" width="282" height="28" rx="5" fill="#0b1016" stroke="#1e293b"/>
-    <text x="898" y="302" class="mono" font-size="11" fill="#e2e8f0">23 native modals (EN/ES)</text>
-    <rect x="886" y="320" width="282" height="28" rx="5" fill="#0b1016" stroke="#1e293b"/>
-    <text x="898" y="338" class="mono" font-size="11" fill="#2dd4bf">wasm_runtime: 4 MiB sandbox</text>
-    <rect x="886" y="356" width="282" height="28" rx="5" fill="#0b1016" stroke="#1e293b"/>
-    <text x="898" y="374" class="mono" font-size="11" fill="#38bdf8">58+ slash commands</text>
+    <!-- Changed files -->
+    <text x="896" y="330" class="mono" font-size="11.5" font-weight="700" fill="#38d39f">Changed files (1)</text>
+    <text x="902" y="348" class="mono" font-size="11.5" fill="#e7edf4">discovery.rs   <tspan fill="#5cd68a">+3</tspan> <tspan fill="#f06666">-1</tspan></text>
 
-    <text x="886" y="420" class="mono" font-size="11" font-weight="700" fill="#94a3b8">Termux / Compact Ready</text>
-    <text x="886" y="442" class="mono" font-size="10.5" fill="#64748b">• &lt;60 col responsive layout</text>
-    <text x="886" y="462" class="mono" font-size="10.5" fill="#64748b">• 7 pure #000000 AMOLED modes</text>
-    <text x="886" y="482" class="mono" font-size="10.5" fill="#64748b">• Bracketed paste + mouse scroll</text>
-    <text x="886" y="502" class="mono" font-size="10.5" fill="#64748b">• aarch64-unknown-linux-musl</text>
+    <!-- Tasks -->
+    <text x="896" y="378" class="mono" font-size="11.5" font-weight="700" fill="#38d39f">Tasks [2/3]</text>
+    <text x="902" y="396" class="mono" font-size="11.2" fill="#5cd68a">✓ <tspan fill="#e7edf4">Read embedded self_docs</tspan></text>
+    <text x="902" y="414" class="mono" font-size="11.2" fill="#5cd68a">✓ <tspan fill="#e7edf4">Isolate target="tui"</tspan></text>
+    <text x="902" y="432" class="mono" font-size="11.2" fill="#56b6f5">● <tspan fill="#e7edf4">Run /ext refresh</tspan></text>
 
-    <!-- Termux / Touch Action Bar -->
-    <rect x="14" y="562" width="1172" height="34" rx="6" fill="#0e141c" stroke="#243447"/>
-    <rect x="24" y="568" width="96" height="22" rx="4" fill="#261419" stroke="#f87171" stroke-opacity="0.5"/>
-    <text x="72" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#fca5a5">[Stop Esc]</text>
-    <rect x="128" y="568" width="96" height="22" rx="4" fill="#122130" stroke="#38bdf8" stroke-opacity="0.5"/>
-    <text x="176" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#38bdf8">[Tools /ext]</text>
-    <rect x="232" y="568" width="96" height="22" rx="4" fill="#112620" stroke="#2dd4bf" stroke-opacity="0.5"/>
-    <text x="280" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#2dd4bf">[Copy ^Y]</text>
-    <rect x="336" y="568" width="108" height="22" rx="4" fill="#1c1528" stroke="#a78bfa" stroke-opacity="0.5"/>
-    <text x="390" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#c4b5fd">[Theme 29+]</text>
-    <rect x="452" y="568" width="96" height="22" rx="4" fill="#241e12" stroke="#fbbf24" stroke-opacity="0.5"/>
-    <text x="500" y="583" text-anchor="middle" class="mono" font-size="10.5" fill="#fde68a">[Lang ES]</text>
-    <text x="1170" y="583" text-anchor="end" class="mono" font-size="10.5" fill="#64748b">[[touch_buttons]] customizable</text>
+    <!-- Subagents & Extension sidebar widget -->
+    <text x="896" y="464" class="mono" font-size="11.5" font-weight="700" fill="#8b98a8">Subagents</text>
+    <text x="904" y="482" class="mono" font-size="11" fill="#e7edf4">reviewer · ready</text>
+    <text x="904" y="500" class="mono" font-size="11" fill="#8b98a8">tester · idle</text>
 
-    <!-- Bottom Input Bar -->
-    <rect x="14" y="606" width="1172" height="40" rx="8" fill="#0f151d" stroke="#2dd4bf" stroke-width="1.3"/>
-    <text x="32" y="631" class="mono" font-size="14" font-weight="700" fill="#2dd4bf">❯</text>
-    <text x="52" y="631" class="mono" font-size="12.5" fill="#e2e8f0">/theme amoled-emerald</text>
-    <rect class="cursor" x="230" y="618" width="8" height="17" rx="1.5" fill="#2dd4bf"/>
-    <text x="1168" y="631" text-anchor="end" class="mono" font-size="10.8" fill="#64748b">Ctrl+K Palette · Ctrl+R History · /agent · /provider · /lang</text>
+    <line x1="896" y1="516" x2="1174" y2="516" stroke="#1e2733"/>
+    <text x="896" y="534" class="mono" font-size="11" font-weight="700" fill="#56b6f5">Workspace Status [[widget]]</text>
+    <text x="902" y="552" class="mono" font-size="10.8" fill="#e7edf4">23 modals · EN/ES · 29 themes</text>
 
-    <text x="600" y="665" text-anchor="middle" class="mono" font-size="10" fill="#475569">Separated Terminal UI Mockup · jin-tui (never mixes with jin-desktop UI)</text>
+    <!-- 4. PROMPT INPUT BOX (exact BorderType::Rounded + [↵] [📋] [➤] quick buttons) -->
+    <rect x="12" y="582" width="1176" height="44" rx="6" fill="#0d131a" stroke="#38d39f" stroke-width="1.3"/>
+    <rect x="26" y="574" width="392" height="16" fill="#0d131a"/>
+    <text x="32" y="586" class="mono" font-size="11" fill="#8b98a8">Prompt · Enter=send · Shift+Enter=newline · /=cmds</text>
+
+    <rect x="1044" y="574" width="128" height="16" fill="#0d131a"/>
+    <text x="1050" y="586" class="mono" font-size="11.5" fill="#8b98a8">[↵] [📋] <tspan font-weight="700" fill="#38d39f">[➤]</tspan></text>
+
+    <text x="26" y="611" class="mono" font-size="13" fill="#38d39f">› <tspan fill="#e7edf4">/theme tokyo-night</tspan></text>
+    <rect class="cursor" x="192" y="598" width="8" height="16" fill="#38d39f"/>
+
+    <!-- 5. TERMUX TOUCH BAR (exact render_touch_bar labels + custom [[touch_buttons]]) -->
+    <rect x="12" y="636" width="1176" height="30" rx="5" fill="#0d131a" stroke="#1e2733"/>
+    <text x="28" y="655" class="mono" font-size="11.5" fill="#38d39f">[Menu]</text>
+    <text x="96" y="655" class="mono" font-size="11.5" fill="#56b6f5">[Tools]</text>
+    <text x="172" y="655" class="mono" font-size="11.5" fill="#5cd68a">[Copy]</text>
+    <text x="240" y="655" class="mono" font-size="11.5" fill="#af91eb">[Sel]</text>
+    <text x="300" y="655" class="mono" font-size="11.5" fill="#f0c24b">[Theme]</text>
+    <text x="374" y="655" class="mono" font-size="11.5" fill="#8b98a8">[v]</text>
+    <text x="424" y="655" class="mono" font-size="11.5" fill="#38bdf8">[Dash]</text>
+    <text x="1172" y="655" text-anchor="end" class="mono" font-size="10.8" fill="#5f6d7f">Separated jin-tui terminal UI · aarch64-unknown-linux-musl ready</text>
   </g>
 </svg>

@@ -1,18 +1,24 @@
-name: CI
+name: 01 - CI Check & Tests
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
   pull_request:
-    branches: [main, master]
-  workflow_dispatch:
+    branches:
+      - main
+      - master
+  workflow_dispatch: {}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
-    name: Check & Lint
+    name: Rust Workspace Check & Clippy
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -32,8 +38,34 @@ jobs:
       - name: Clippy check
         run: cargo clippy --workspace --all-targets --locked
 
+  desktop-frontend-check:
+    name: Desktop UI Lint, Unit Tests & Bundle Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install workspace Node dependencies
+        run: npm ci
+
+      - name: TypeScript & server syntax lint
+        run: npm run lint
+
+      - name: Run Desktop decoupled logic tests
+        run: npm run test:desktop
+
+      - name: Verify Vite frontend build
+        run: npm run build
+
   test:
-    name: Test & CLI Smoke (${{ matrix.os }})
+    name: Rust Tests & CLI Smoke (${{ matrix.os }})
+    needs: [check, desktop-frontend-check]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -51,6 +83,9 @@ jobs:
 
       - name: Run workspace unit and async tests
         run: cargo test --workspace --locked
+
+      - name: Run jin-desktop-host library tests
+        run: cargo test --locked -p jin-desktop-host --lib
 
       - name: Build jin binary
         run: cargo build --locked -p jin-cli

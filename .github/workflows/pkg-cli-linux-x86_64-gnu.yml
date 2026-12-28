@@ -1,0 +1,76 @@
+name: 02 - Package CLI Linux x86_64 GNU
+
+on:
+  workflow_run:
+    workflows: ["01 - CI Check & Tests"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.0.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  package:
+    name: Build CLI Linux x86_64 GNU
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="$(git tag --points-at HEAD 'v*' | head -n1)"
+            if [ -z "${TAG}" ]; then
+              TAG="v$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pkg-cli-linux-x86_64-gnu
+
+      - name: Build and package CLI archive
+        shell: bash
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          cargo build --release --locked -p jin-cli --target "${TARGET}"
+          STAGE="jin-${TAG}-${TARGET}"
+          rm -rf "${STAGE}" dist
+          mkdir -p "${STAGE}/docs" dist
+          cp "target/${TARGET}/release/jin" "${STAGE}/jin"
+          chmod +x "${STAGE}/jin"
+          cp README.md "${STAGE}/"
+          cp docs/*.md "${STAGE}/docs/"
+          tar -C "${STAGE}" -czf "dist/${STAGE}.tar.gz" .
+          (cd dist && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-cli-linux-x86_64-gnu
+          path: dist/*

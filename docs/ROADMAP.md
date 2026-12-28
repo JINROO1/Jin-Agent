@@ -107,6 +107,6 @@ Lista viva de evolución técnica para **Jin Agent** (`jin-core`, `jin-subagent`
 
 ## 16. Confianza en *releases* y mantenimiento
 
-- [x] **SBOM SPDX y checksums en CI**: `SHA256SUMS.txt` y `sbom-spdx.json` en `release.yml`, más artefactos `.rpm`/`.deb`/`.AppImage`/`.dmg`/`.msi` en `desktop-release.yml`.
+- [x] **SBOM SPDX y checksums en CI secuencial por paquete**: cadena estrictamente secuencial (`ci.yml` → `pkg-cli-*.yml` → `pkg-desktop-*.yml` → `release-publish.yml`) generando `.rpm`/`.deb`/`.AppImage`/`.dmg`/`.msi`, `SHA256SUMS.txt` y `sbom-spdx.json`.
 - [ ] **Firmas criptográficas `cosign` / *attestations***: añadir firma keyless Sigstore/cosign en los workflows de release.
 - [x] **Entorno de pruebas de red grabada**: *fixtures* reales (`fixtures/api/`) para OpenAI, Anthropic, Gemini y Ollama.

@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="176" height="24" viewBox="0 0 176 24" role="img" aria-label="rust pure workspace 8 crates">
-  <rect width="176" height="24" rx="5" fill="#10161e" stroke="#2a3848" stroke-width="1"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="194" height="24" viewBox="0 0 194 24" role="img" aria-label="rust pure workspace 9+1 crates">
+  <rect width="194" height="24" rx="5" fill="#10161e" stroke="#2a3848" stroke-width="1"/>
   <rect x="0.5" y="0.5" width="44" height="23" rx="4.5" fill="#141d28"/>
   <text x="22" y="16" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" fill="#b7c7d8">rust</text>
-  <rect x="45" y="1" width="130" height="22" rx="4" fill="#f08a4b" fill-opacity="0.18"/>
-  <text x="110" y="16" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700" fill="#f08a4b">pure (8 crates)</text>
+  <rect x="45" y="1" width="148" height="22" rx="4" fill="#f08a4b" fill-opacity="0.18"/>
+  <text x="119" y="16" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700" fill="#f08a4b">pure (9+1 crates)</text>
 </svg>

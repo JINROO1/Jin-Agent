@@ -1,0 +1,78 @@
+name: 06 - Package CLI macOS Universal
+
+on:
+  workflow_run:
+    workflows: ["05 - Package CLI Termux aarch64 MUSL"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.0.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build CLI macOS Universal (arm64 + x86_64)
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
+    runs-on: macos-latest
+    steps:
+      - name: Checkout triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="$(git tag --points-at HEAD 'v*' | head -n1)"
+            if [ -z "${TAG}" ]; then
+              TAG="v$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust macOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pkg-cli-macos-universal
+
+      - name: Build and package macOS CLI archives
+        shell: bash
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          rm -rf dist && mkdir -p dist
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p jin-cli --target "${TARGET}"
+            STAGE="jin-${TAG}-${TARGET}"
+            rm -rf "${STAGE}"
+            mkdir -p "${STAGE}/docs"
+            cp "target/${TARGET}/release/jin" "${STAGE}/jin"
+            chmod +x "${STAGE}/jin"
+            cp README.md "${STAGE}/"
+            cp docs/*.md "${STAGE}/docs/"
+            tar -C "${STAGE}" -czf "dist/${STAGE}.tar.gz" .
+            (cd dist && shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          done
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-cli-macos-universal
+          path: dist/*

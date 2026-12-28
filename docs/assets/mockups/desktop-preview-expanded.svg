@@ -1,133 +1,246 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="Animated Jin Desktop Expanded Live Preview mockup showing compact 310px session rail, PreviewProcessSupervisor, and animated responsive Desktop/Tablet/Mobile viewport switching">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="Animated Jin Desktop Expanded Live Preview mockup faithful to Sidebar, compact 310px Session Context rail, and full-canvas responsive LivePreviewPane">
   <defs>
-    <clipPath id="expClip">
-      <rect x="0" y="0" width="1280" height="760" rx="16"/>
+    <clipPath id="expWinClip">
+      <rect x="0" y="0" width="1280" height="760" rx="14"/>
+    </clipPath>
+    <clipPath id="stageClip">
+      <rect x="554" y="138" width="726" height="622"/>
     </clipPath>
     <style>
       .sans { font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif; }
-      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
       .cursor { animation: blink 1s steps(1, end) infinite; }
-      .vpFrame { animation: resizeViewport 9s ease-in-out infinite; transform-origin: center top; }
-      .tabDesk { animation: activeDesk 9s steps(1, end) infinite; }
-      .tabTab { animation: activeTab 9s steps(1, end) infinite; }
-      .tabMob { animation: activeMob 9s steps(1, end) infinite; }
+      .btnDesk { animation: bDesk 10.5s steps(1, end) infinite; }
+      .btnTab { animation: bTab 10.5s steps(1, end) infinite; }
+      .btnMob { animation: bMob 10.5s steps(1, end) infinite; }
+      .viewDesk { animation: vDesk 10.5s ease-in-out infinite; }
+      .viewTab { animation: vTab 10.5s ease-in-out infinite; }
+      .viewMob { animation: vMob 10.5s ease-in-out infinite; }
       @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
-      @keyframes resizeViewport {
-        0%,28% { transform: scaleX(1); }
-        34%,62% { transform: scaleX(0.72); }
-        68%,94% { transform: scaleX(0.46); }
-        100% { transform: scaleX(1); }
-      }
-      @keyframes activeDesk { 0%,28% { fill: #122926; stroke: #2dd4bf; } 34%,94% { fill: #111822; stroke: #1e293b; } 100% { fill: #122926; stroke: #2dd4bf; } }
-      @keyframes activeTab { 0%,28% { fill: #111822; stroke: #1e293b; } 34%,62% { fill: #122926; stroke: #2dd4bf; } 68%,100% { fill: #111822; stroke: #1e293b; } }
-      @keyframes activeMob { 0%,62% { fill: #111822; stroke: #1e293b; } 68%,94% { fill: #122926; stroke: #2dd4bf; } 100% { fill: #111822; stroke: #1e293b; } }
+      @keyframes bDesk { 0%,32% { fill: #151c26; } 34%,98% { fill: transparent; } 100% { fill: #151c26; } }
+      @keyframes bTab { 0%,32% { fill: transparent; } 34%,65% { fill: #151c26; } 67%,100% { fill: transparent; } }
+      @keyframes bMob { 0%,65% { fill: transparent; } 67%,98% { fill: #151c26; } 100% { fill: transparent; } }
+      @keyframes vDesk { 0%,30% { opacity: 1; } 34%,96% { opacity: 0; } 100% { opacity: 1; } }
+      @keyframes vTab { 0%,30% { opacity: 0; } 34%,63% { opacity: 1; } 67%,100% { opacity: 0; } }
+      @keyframes vMob { 0%,63% { opacity: 0; } 67%,96% { opacity: 1; } 100% { opacity: 0; } }
     </style>
   </defs>
 
-  <g clip-path="url(#expClip)">
-    <rect x="0" y="0" width="1280" height="760" rx="16" fill="#0b0f14"/>
-    <rect x="1" y="1" width="1278" height="758" rx="16" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+  <g clip-path="url(#expWinClip)">
+    <rect x="0" y="0" width="1280" height="760" rx="14" fill="#0b0f14"/>
+    <rect x="0.5" y="0.5" width="1279" height="759" rx="14" fill="none" stroke="#1e2733"/>
 
-    <!-- Top Header -->
-    <rect x="0" y="0" width="1280" height="44" fill="#0f151d"/>
-    <line x1="0" y1="44" x2="1280" y2="44" stroke="#1e293b"/>
-    <circle cx="22" cy="22" r="5.5" fill="#f87171"/>
-    <circle cx="40" cy="22" r="5.5" fill="#fbbf24"/>
-    <circle cx="58" cy="22" r="5.5" fill="#4ade80"/>
-    <text x="86" y="27" class="sans" font-size="13" font-weight="700" fill="#e2e8f0">Jin Desktop · Expanded Live Preview</text>
-    <text x="348" y="27" class="mono" font-size="11" fill="#2dd4bf">Ctrl+Shift+P · Full Canvas Mode</text>
+    <!-- LEFT SIDEBAR (244px jin-surface) -->
+    <rect x="0" y="0" width="244" height="760" fill="#10151d"/>
+    <line x1="244" y1="0" x2="244" y2="760" stroke="#1e2733"/>
+    <line x1="0" y1="56" x2="244" y2="56" stroke="#1e2733"/>
+    <text x="20" y="34" class="sans" font-size="15" font-weight="600" fill="#e7edf4">Jin Desktop</text>
 
-    <!-- Viewport Preset Switcher -->
-    <rect class="tabDesk" x="850" y="10" width="94" height="24" rx="5" fill="#122926" stroke="#2dd4bf"/>
-    <text x="897" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#e2e8f0">Desktop</text>
-    <rect class="tabTab" x="952" y="10" width="90" height="24" rx="5" fill="#111822" stroke="#1e293b"/>
-    <text x="997" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#cbd5e1">768px</text>
-    <rect class="tabMob" x="1050" y="10" width="90" height="24" rx="5" fill="#111822" stroke="#1e293b"/>
-    <text x="1095" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#cbd5e1">390px</text>
+    <rect x="12" y="72" width="220" height="36" rx="8" fill="#122b2c"/>
+    <text x="44" y="95" class="sans" font-size="13" font-weight="500" fill="#2dd4bf">Workbench</text>
+    <text x="44" y="134" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Files</text>
+    <text x="44" y="173" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Docs</text>
+    <text x="44" y="212" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Providers</text>
+    <text x="44" y="251" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Desktop Extensions</text>
+    <text x="44" y="290" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Terminal Extensions</text>
+    <text x="44" y="329" class="sans" font-size="13" font-weight="500" fill="#8b98a8">Architecture</text>
 
-    <rect x="1150" y="10" width="114" height="24" rx="5" fill="#132232" stroke="#38bdf8" stroke-opacity="0.55"/>
-    <text x="1207" y="26" text-anchor="middle" class="mono" font-size="10.5" fill="#38bdf8">Split Mode</text>
+    <line x1="0" y1="584" x2="244" y2="584" stroke="#1e2733"/>
+    <text x="16" y="608" class="sans" font-size="12" font-weight="500" fill="#5f6d7f">Appearance</text>
+    <rect x="16" y="618" width="102" height="32" rx="6" fill="#151c26" stroke="#2dd4bf"/>
+    <text x="42" y="638" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Obsidian</text>
+    <circle cx="30" cy="634" r="5" fill="#0b0f14" stroke="#2b3748"/>
+    <rect x="126" y="618" width="102" height="32" rx="6" fill="transparent" stroke="#1e2733"/>
+    <text x="152" y="638" class="sans" font-size="12" font-weight="500" fill="#8b98a8">Paper</text>
+    <circle cx="140" cy="634" r="5" fill="#f6f7f9" stroke="#2b3748"/>
+    <rect x="16" y="656" width="102" height="32" rx="6" fill="transparent" stroke="#1e2733"/>
+    <text x="42" y="676" class="sans" font-size="12" font-weight="500" fill="#8b98a8">Graphite</text>
+    <circle cx="30" cy="672" r="5" fill="#18181b" stroke="#2b3748"/>
+    <rect x="126" y="656" width="102" height="32" rx="6" fill="transparent" stroke="#1e2733"/>
+    <text x="152" y="676" class="sans" font-size="12" font-weight="500" fill="#8b98a8">AMOLED</text>
+    <circle cx="140" cy="672" r="5" fill="#000000" stroke="#2b3748"/>
 
-    <!-- Compact 310px Session & Prompt Rail -->
-    <rect x="0" y="44" width="310" height="716" fill="#0d1219"/>
-    <line x1="310" y1="44" x2="310" y2="760" stroke="#1e293b"/>
+    <text x="16" y="726" class="mono" font-size="12" fill="#5f6d7f">v1.0.2</text>
+    <text x="228" y="726" text-anchor="end" class="mono" font-size="12" fill="#5f6d7f">Tauri v2</text>
 
-    <text x="18" y="72" class="mono" font-size="10.5" font-weight="700" fill="#2dd4bf">COMPACT RAIL · 310PX</text>
-    <rect x="14" y="84" width="282" height="68" rx="8" fill="#101822" stroke="#1e293b"/>
-    <text x="26" y="106" class="sans" font-size="12" font-weight="700" fill="#e2e8f0">Session #14 · landing-hero</text>
-    <text x="26" y="126" class="mono" font-size="10.5" fill="#94a3b8">anthropic · claude-sonnet-4</text>
-    <text x="26" y="142" class="mono" font-size="10" fill="#4ade80">Streaming idle · 0 errors</text>
+    <!-- COMPACT WORKBENCH RAIL (x=244..554, exact w-[310px]) -->
+    <rect x="244" y="0" width="310" height="760" fill="#0b0f14"/>
+    <line x1="554" y1="0" x2="554" y2="760" stroke="#1e2733"/>
+    <rect x="244" y="0" width="310" height="56" fill="#10151d"/>
+    <line x1="244" y1="56" x2="554" y2="56" stroke="#1e2733"/>
+    <text x="262" y="34" class="sans" font-size="14" font-weight="600" fill="#e7edf4">Session Context</text>
 
-    <rect x="14" y="166" width="282" height="104" rx="8" fill="#0f151d" stroke="#1e293b"/>
-    <text x="26" y="188" class="mono" font-size="10.5" font-weight="700" fill="#38bdf8">PREVIEW SUPERVISOR</text>
-    <text x="26" y="210" class="mono" font-size="10.5" fill="#e2e8f0">script: npm run dev</text>
-    <text x="26" y="230" class="mono" font-size="10.5" fill="#2dd4bf">url: http://127.0.0.1:4173</text>
-    <text x="26" y="250" class="mono" font-size="10.5" fill="#94a3b8">auto-reload on FileChanged ✓</text>
+    <g transform="translate(262, 76)">
+      <text x="0" y="12" class="sans" font-size="12" font-weight="600" fill="#e7edf4">You</text>
+      <text x="274" y="12" text-anchor="end" class="mono" font-size="12" fill="#5f6d7f">14:24</text>
+      <text x="0" y="34" class="sans" font-size="13" fill="#e7edf4">Make pricing cards stack cleanly</text>
+      <text x="0" y="54" class="sans" font-size="13" fill="#e7edf4">across Tablet 768px and Mobile 390px.</text>
+      <line x1="0" y1="70" x2="274" y2="70" stroke="#1e2733"/>
+    </g>
 
-    <rect x="14" y="284" width="282" height="162" rx="8" fill="#0f151d" stroke="#1e293b"/>
-    <text x="26" y="306" class="mono" font-size="10.5" font-weight="700" fill="#f0c24b">RECENT TURNS</text>
-    <text x="26" y="330" class="mono" font-size="10.5" fill="#4ade80">✓ read_file Pricing.tsx</text>
-    <text x="26" y="352" class="mono" font-size="10.5" fill="#4ade80">✓ edit_file (+2 −1)</text>
-    <text x="26" y="374" class="mono" font-size="10.5" fill="#2dd4bf">✓ PreviewReload emitted</text>
-    <text x="26" y="396" class="mono" font-size="10.5" fill="#94a3b8">○ Test responsive grid</text>
-    <text x="26" y="424" class="mono" font-size="10" fill="#64748b">Checkpoint saved · Undo available</text>
+    <g transform="translate(262, 166)">
+      <text x="0" y="12" class="sans" font-size="12" font-weight="600" fill="#2dd4bf">Jin</text>
+      <text x="274" y="12" text-anchor="end" class="mono" font-size="12" fill="#5f6d7f">14:24</text>
 
-    <!-- Compact Prompt Input at Bottom of Rail -->
-    <rect x="14" y="616" width="282" height="126" rx="9" fill="#10161e" stroke="#2dd4bf" stroke-width="1.2"/>
-    <text x="26" y="644" class="sans" font-size="12" fill="#e2e8f0">Make mobile cards stack cleanly</text>
-    <text x="26" y="664" class="sans" font-size="12" fill="#e2e8f0">below 768px breakpoint</text>
-    <rect class="cursor" x="186" y="651" width="7" height="15" rx="1.5" fill="#2dd4bf"/>
-    <rect x="208" y="698" width="76" height="28" rx="6" fill="#2dd4bf"/>
-    <text x="246" y="716" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#06221f">Send</text>
-    <text x="26" y="716" class="mono" font-size="10" fill="#64748b">Enter · live edit</text>
+      <rect x="0" y="24" width="274" height="34" rx="8" fill="#10151d" stroke="#1e2733"/>
+      <text x="12" y="45" class="mono" font-size="12" fill="#34d399">✓ edit_file</text>
+      <text x="262" y="45" text-anchor="end" class="mono" font-size="11" fill="#8b98a8">Pricing.tsx</text>
 
-    <!-- Dominant Expanded Preview Canvas (x=310..1280) -->
-    <rect x="310" y="44" width="970" height="716" fill="#080c11"/>
+      <rect x="0" y="66" width="274" height="34" rx="8" fill="#10151d" stroke="#1e2733"/>
+      <text x="12" y="87" class="mono" font-size="12" fill="#34d399">✓ PreviewReload</text>
+      <text x="262" y="87" text-anchor="end" class="mono" font-size="11" fill="#2dd4bf">auto</text>
 
-    <!-- Source Selector Strip -->
-    <rect x="330" y="58" width="930" height="38" rx="7" fill="#10161e" stroke="#1e293b"/>
-    <text x="348" y="81" class="mono" font-size="11" fill="#2dd4bf">Source: Dev Server</text>
-    <text x="488" y="81" class="mono" font-size="11" fill="#64748b">│</text>
-    <text x="508" y="81" class="mono" font-size="11" fill="#cbd5e1">http://127.0.0.1:4173</text>
-    <text x="1240" y="81" text-anchor="end" class="mono" font-size="10.5" fill="#94a3b8">SSRF Check Passed · localhost only</text>
+      <text x="0" y="124" class="sans" font-size="13" fill="#e7edf4">Updated responsive grid rules and</text>
+      <text x="0" y="144" class="sans" font-size="13" fill="#e7edf4">reloaded the live viewport frame.</text>
+    </g>
 
-    <!-- Animated Responsive Viewport Container centered around x=795 -->
-    <g transform="translate(795, 112)">
-      <g class="vpFrame">
-        <rect x="-440" y="0" width="880" height="618" rx="12" fill="#0d131b" stroke="#243447" stroke-width="1.5"/>
-        <rect x="-440" y="0" width="880" height="34" rx="12" fill="#111924"/>
-        <text x="-418" y="21" class="mono" font-size="10.5" fill="#94a3b8">Live Application Canvas · Responsive Preview</text>
-        <text x="418" y="21" text-anchor="end" class="mono" font-size="10.5" fill="#2dd4bf">Hot Reload Active</text>
+    <!-- Compact Composer -->
+    <rect x="244" y="624" width="310" height="136" fill="#10151d"/>
+    <line x1="244" y1="624" x2="554" y2="624" stroke="#1e2733"/>
+    <rect x="260" y="642" width="278" height="98" rx="12" fill="#0b0f14" stroke="#2b3748"/>
+    <text x="274" y="668" class="sans" font-size="12.5" fill="#e7edf4">Test dark theme contrast in preview</text>
+    <rect class="cursor" x="492" y="655" width="2" height="15" fill="#2dd4bf"/>
+    <text x="274" y="720" class="mono" font-size="12" fill="#5f6d7f">Enter to send</text>
+    <rect x="494" y="698" width="32" height="32" rx="8" fill="#2dd4bf"/>
+    <text x="510" y="719" text-anchor="middle" class="sans" font-size="15" font-weight="700" fill="#06211e">↑</text>
 
-        <!-- Simulated Rendered Project UI -->
-        <text x="-396" y="86" class="sans" font-size="28" font-weight="800" fill="#f8fafc">Cloud Workspace Runtime</text>
-        <text x="-396" y="114" class="sans" font-size="14" fill="#94a3b8">Built live with Jin Agent &amp; inspected across Desktop / 768px / 390px viewports</text>
+    <!-- EXPANDED LIVE PREVIEW CANVAS (x=554..1280, w=726px) -->
+    <rect x="554" y="0" width="726" height="760" fill="#10151d"/>
 
-        <rect x="-396" y="144" width="252" height="196" rx="10" fill="#111a26" stroke="#1e293b"/>
-        <text x="-374" y="178" class="sans" font-size="14" font-weight="700" fill="#cbd5e1">Starter</text>
-        <text x="-374" y="220" class="mono" font-size="30" font-weight="700" fill="#f8fafc">$0</text>
-        <rect x="-374" y="280" width="208" height="36" rx="6" fill="#172332"/>
-        <text x="-270" y="302" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">Local Mode</text>
+    <!-- Header h-14 (56px) -->
+    <line x1="554" y1="56" x2="1280" y2="56" stroke="#1e2733"/>
+    <text x="574" y="33" class="sans" font-size="13" font-weight="600" fill="#e7edf4">Live Preview</text>
+    <text class="viewDesk mono" x="660" y="33" font-size="12" fill="#5f6d7f">Fluid</text>
+    <text class="viewTab mono" x="660" y="33" font-size="12" fill="#2dd4bf">768px</text>
+    <text class="viewMob mono" x="660" y="33" font-size="12" fill="#2dd4bf">390px</text>
 
-        <rect x="-124" y="144" width="252" height="196" rx="10" fill="#102024" stroke="#2dd4bf" stroke-width="1.5"/>
-        <text x="-102" y="178" class="sans" font-size="14" font-weight="700" fill="#2dd4bf">Pro Team</text>
-        <text x="-102" y="220" class="mono" font-size="30" font-weight="700" fill="#f8fafc">$24</text>
-        <rect x="-102" y="280" width="208" height="36" rx="6" fill="#2dd4bf"/>
-        <text x="2" y="302" text-anchor="middle" class="sans" font-size="12.5" font-weight="700" fill="#042f2e">Deploy Live</text>
+    <!-- Device switcher pill group -->
+    <rect x="1032" y="14" width="90" height="28" rx="6" fill="#0b0f14" stroke="#1e2733"/>
+    <rect class="btnDesk" x="1035" y="17" width="26" height="22" rx="4" fill="#151c26"/>
+    <rect x="1042" y="22" width="12" height="9" rx="1" fill="none" stroke="#e7edf4" stroke-width="1.3"/>
+    <rect class="btnTab" x="1064" y="17" width="26" height="22" rx="4" fill="transparent"/>
+    <rect x="1072" y="22" width="10" height="11" rx="1.5" fill="none" stroke="#8b98a8" stroke-width="1.3"/>
+    <rect class="btnMob" x="1093" y="17" width="26" height="22" rx="4" fill="transparent"/>
+    <rect x="1102" y="22" width="8" height="11" rx="1.5" fill="none" stroke="#8b98a8" stroke-width="1.3"/>
 
-        <rect x="148" y="144" width="248" height="196" rx="10" fill="#111a26" stroke="#1e293b"/>
-        <text x="170" y="178" class="sans" font-size="14" font-weight="700" fill="#38bdf8">Enterprise</text>
-        <text x="170" y="220" class="mono" font-size="30" font-weight="700" fill="#f8fafc">$96</text>
-        <rect x="170" y="280" width="204" height="36" rx="6" fill="#172332"/>
-        <text x="272" y="302" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">Self-Hosted</text>
+    <!-- Active Restore button -->
+    <rect x="1182" y="14" width="82" height="28" rx="6" fill="#2dd4bf"/>
+    <text x="1223" y="32" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#06211e">Restore</text>
 
-        <!-- Bottom Preview Log Strip -->
-        <rect x="-396" y="368" width="792" height="212" rx="10" fill="#0a0f15" stroke="#1e293b"/>
-        <text x="-374" y="398" class="mono" font-size="11.5" font-weight="700" fill="#2dd4bf">PreviewProcessSupervisor · Live Build Output</text>
-        <text x="-374" y="428" class="mono" font-size="11.5" fill="#94a3b8">[vite] built 42 modules in 184ms — serving http://127.0.0.1:4173</text>
-        <text x="-374" y="454" class="mono" font-size="11.5" fill="#4ade80">[jin-desktop-host] FileChanged(src/Pricing.tsx) -&gt; HostEvent::PreviewReload</text>
-        <text x="-374" y="480" class="mono" font-size="11.5" fill="#38bdf8">[preview-fs] Confined asset reader active · max 512 KiB · traversal blocked</text>
-        <text x="-374" y="506" class="mono" font-size="11.5" fill="#cbd5e1">[extensions] target = "desktop" · CSS vars sanitized · 0 cross-host leakage</text>
+    <!-- Source bar -->
+    <rect x="554" y="56" width="726" height="48" fill="#0b0f14"/>
+    <line x1="554" y1="104" x2="1280" y2="104" stroke="#1e2733"/>
+    <rect x="572" y="66" width="166" height="28" rx="6" fill="#10151d" stroke="#1e2733"/>
+    <text x="584" y="84" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Local Dev Server URL</text>
+    <rect x="746" y="66" width="454" height="28" rx="6" fill="#10151d" stroke="#1e2733"/>
+    <text x="758" y="84" class="mono" font-size="12" fill="#e7edf4">http://127.0.0.1:4173</text>
+    <rect x="1208" y="66" width="56" height="28" rx="6" fill="#151c26" stroke="#1e2733"/>
+    <text x="1236" y="84" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Load</text>
+
+    <!-- Script & Remote HTTPS strip -->
+    <rect x="554" y="104" width="726" height="34" fill="#0b0f14"/>
+    <line x1="554" y1="138" x2="1280" y2="138" stroke="#1e2733"/>
+    <rect x="572" y="109" width="154" height="24" rx="4" fill="transparent" stroke="#f87171"/>
+    <text x="649" y="125" text-anchor="middle" class="mono" font-size="11.5" fill="#f87171">■ Stop (npm run dev)</text>
+    <text x="1164" y="125" class="sans" font-size="12" fill="#8b98a8">Remote HTTPS</text>
+    <rect x="1252" y="115" width="12" height="12" rx="2" fill="none" stroke="#5f6d7f"/>
+
+    <!-- Main Viewport Stage (jin-bg #0b0f14) -->
+    <rect x="554" y="138" width="726" height="622" fill="#0b0f14"/>
+
+    <g clip-path="url(#stageClip)">
+      <!-- STATE 1: FLUID DESKTOP FRAME (w=684 centered at x=575..1259) -->
+      <g class="viewDesk">
+        <rect x="575" y="158" width="684" height="584" rx="10" fill="#0d131b" stroke="#2b3748" stroke-width="1.5"/>
+        <rect x="575" y="158" width="684" height="36" rx="10" fill="#10151d"/>
+        <line x1="575" y1="194" x2="1259" y2="194" stroke="#1e2733"/>
+        <text x="595" y="180" class="mono" font-size="11" fill="#8b98a8">sandbox="allow-scripts allow-forms allow-same-origin" · Fluid Desktop</text>
+        <text x="1239" y="180" text-anchor="end" class="mono" font-size="11" fill="#2dd4bf">Ctrl+Shift+P</text>
+
+        <text x="605" y="242" class="sans" font-size="24" font-weight="700" fill="#e7edf4">Workspace Cloud Dashboard</text>
+        <text x="605" y="266" class="sans" font-size="13" fill="#8b98a8">Live Preview switching across Desktop · 768px Tablet · 390px Mobile</text>
+
+        <rect x="605" y="294" width="194" height="168" rx="8" fill="#10151d" stroke="#1e2733"/>
+        <text x="623" y="326" class="sans" font-size="13" font-weight="600" fill="#e7edf4">Starter</text>
+        <text x="623" y="364" class="mono" font-size="26" font-weight="700" fill="#e7edf4">$0</text>
+        <rect x="623" y="410" width="158" height="32" rx="6" fill="#151c26"/>
+        <text x="702" y="430" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Local Only</text>
+
+        <rect x="819" y="294" width="196" height="168" rx="8" fill="#102022" stroke="#2dd4bf"/>
+        <text x="837" y="326" class="sans" font-size="13" font-weight="600" fill="#2dd4bf">Pro Team</text>
+        <text x="837" y="364" class="mono" font-size="26" font-weight="700" fill="#e7edf4">$24</text>
+        <rect x="837" y="410" width="160" height="32" rx="6" fill="#2dd4bf"/>
+        <text x="917" y="430" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#06211e">Deploy Live</text>
+
+        <rect x="1035" y="294" width="194" height="168" rx="8" fill="#10151d" stroke="#1e2733"/>
+        <text x="1053" y="326" class="sans" font-size="13" font-weight="600" fill="#38bdf8">Enterprise</text>
+        <text x="1053" y="364" class="mono" font-size="26" font-weight="700" fill="#e7edf4">$96</text>
+        <rect x="1053" y="410" width="158" height="32" rx="6" fill="#151c26"/>
+        <text x="1132" y="430" text-anchor="middle" class="sans" font-size="12" font-weight="500" fill="#e7edf4">Self-Hosted</text>
+
+        <rect x="605" y="488" width="624" height="224" rx="8" fill="#0b0f14" stroke="#1e2733"/>
+        <text x="625" y="518" class="mono" font-size="11.5" font-weight="600" fill="#2dd4bf">PreviewProcessSupervisor · Output Tail</text>
+        <text x="625" y="550" class="mono" font-size="11.5" fill="#8b98a8">[vite] built 48 modules in 142ms -&gt; http://127.0.0.1:4173</text>
+        <text x="625" y="578" class="mono" font-size="11.5" fill="#34d399">[jin-desktop-host] FileChanged(src/Pricing.tsx) -&gt; PreviewReload</text>
+        <text x="625" y="606" class="mono" font-size="11.5" fill="#38bdf8">[preview-fs] resolve_confined_file: traversal &amp; symlinks blocked</text>
+        <text x="625" y="634" class="mono" font-size="11.5" fill="#e7edf4">[extensions] ~/.jin/agent/desktop-extensions/ isolated</text>
+        <text x="625" y="662" class="mono" font-size="11.5" fill="#5f6d7f">[ssrf] validate_preview_url: localhost loopback verified</text>
+      </g>
+
+      <!-- STATE 2: TABLET 768px FRAME (w=480 centered at x=677..1157, crisp un-squished layout) -->
+      <g class="viewTab">
+        <rect x="677" y="158" width="480" height="584" rx="12" fill="#0d131b" stroke="#2dd4bf" stroke-width="1.5"/>
+        <rect x="677" y="158" width="480" height="36" rx="12" fill="#10151d"/>
+        <line x1="677" y1="194" x2="1157" y2="194" stroke="#1e2733"/>
+        <text x="697" y="180" class="mono" font-size="11" fill="#2dd4bf">Tablet Viewport · 768px responsive breakpoint</text>
+
+        <text x="703" y="238" class="sans" font-size="21" font-weight="700" fill="#e7edf4">Workspace Cloud Dashboard</text>
+        <text x="703" y="260" class="sans" font-size="12" fill="#8b98a8">2-column tablet grid verified cleanly</text>
+
+        <rect x="703" y="284" width="206" height="156" rx="8" fill="#10151d" stroke="#1e2733"/>
+        <text x="721" y="314" class="sans" font-size="13" font-weight="600" fill="#e7edf4">Starter</text>
+        <text x="721" y="352" class="mono" font-size="24" font-weight="700" fill="#e7edf4">$0</text>
+        <rect x="721" y="392" width="170" height="30" rx="6" fill="#151c26"/>
+        <text x="806" y="411" text-anchor="middle" class="sans" font-size="12" fill="#e7edf4">Local Only</text>
+
+        <rect x="925" y="284" width="206" height="156" rx="8" fill="#102022" stroke="#2dd4bf"/>
+        <text x="943" y="314" class="sans" font-size="13" font-weight="600" fill="#2dd4bf">Pro Team</text>
+        <text x="943" y="352" class="mono" font-size="24" font-weight="700" fill="#e7edf4">$24</text>
+        <rect x="943" y="392" width="170" height="30" rx="6" fill="#2dd4bf"/>
+        <text x="1028" y="411" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#06211e">Deploy Live</text>
+
+        <rect x="703" y="462" width="428" height="248" rx="8" fill="#0b0f14" stroke="#1e2733"/>
+        <text x="723" y="492" class="mono" font-size="11.5" font-weight="600" fill="#2dd4bf">PreviewProcessSupervisor · 768px</text>
+        <text x="723" y="524" class="mono" font-size="11.5" fill="#34d399">status: running · zero horizontal overflow</text>
+        <text x="723" y="552" class="mono" font-size="11.5" fill="#8b98a8">event: PreviewReload -&gt; iframe refreshed</text>
+        <text x="723" y="580" class="mono" font-size="11.5" fill="#38bdf8">sandbox: allow-scripts allow-forms</text>
+      </g>
+
+      <!-- STATE 3: MOBILE 390px FRAME (w=310 centered at x=762..1072, crisp un-squished layout) -->
+      <g class="viewMob">
+        <rect x="762" y="158" width="310" height="584" rx="18" fill="#0d131b" stroke="#2dd4bf" stroke-width="1.6"/>
+        <rect x="762" y="158" width="310" height="36" rx="18" fill="#10151d"/>
+        <line x1="762" y1="194" x2="1072" y2="194" stroke="#1e2733"/>
+        <text x="917" y="180" text-anchor="middle" class="mono" font-size="11" fill="#2dd4bf">Mobile · 390px Stack</text>
+
+        <text x="786" y="232" class="sans" font-size="18" font-weight="700" fill="#e7edf4">Workspace Cloud</text>
+        <text x="786" y="252" class="sans" font-size="12" fill="#8b98a8">Single-column mobile layout</text>
+
+        <rect x="786" y="274" width="262" height="122" rx="8" fill="#102022" stroke="#2dd4bf"/>
+        <text x="804" y="302" class="sans" font-size="13" font-weight="600" fill="#2dd4bf">Pro Team</text>
+        <text x="804" y="336" class="mono" font-size="22" font-weight="700" fill="#e7edf4">$24<tspan font-size="12" fill="#8b98a8">/mo</tspan></text>
+        <rect x="804" y="352" width="226" height="30" rx="6" fill="#2dd4bf"/>
+        <text x="917" y="371" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#06211e">Deploy Live</text>
+
+        <rect x="786" y="412" width="262" height="114" rx="8" fill="#10151d" stroke="#1e2733"/>
+        <text x="804" y="440" class="sans" font-size="13" font-weight="600" fill="#e7edf4">Starter</text>
+        <text x="804" y="472" class="mono" font-size="22" font-weight="700" fill="#e7edf4">$0</text>
+        <text x="804" y="502" class="sans" font-size="11.5" fill="#8b98a8">Local workspace mode</text>
+
+        <rect x="786" y="544" width="262" height="168" rx="8" fill="#0b0f14" stroke="#1e2733"/>
+        <text x="802" y="572" class="mono" font-size="11" font-weight="600" fill="#2dd4bf">Mobile Touch &amp; Preview</text>
+        <text x="802" y="600" class="mono" font-size="10.5" fill="#34d399">width: 390px verified</text>
+        <text x="802" y="626" class="mono" font-size="10.5" fill="#8b98a8">PreviewReload active</text>
       </g>
     </g>
   </g>

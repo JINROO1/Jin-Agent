@@ -1,0 +1,87 @@
+name: 10 - Package Desktop Linux AppImage
+
+on:
+  workflow_run:
+    workflows: ["09 - Package Desktop Linux RPM"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.0.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  APPIMAGE_EXTRACT_AND_RUN: "1"
+
+jobs:
+  package:
+    name: Build Jin Desktop Linux .AppImage
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust desktop build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: jin-desktop/src-tauri
+          key: pkg-desktop-linux-appimage
+
+      - name: Install Linux WebKit2GTK and AppImage deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            libfuse2 \
+            squashfs-tools \
+            file \
+            desktop-file-utils \
+            xdg-utils
+
+      - name: Install Node deps & build Tauri .AppImage bundle
+        run: |
+          npm ci
+          cd jin-desktop
+          npx --yes @tauri-apps/cli@2 build --ci --bundles appimage
+
+      - name: Collect and checksum .AppImage package
+        shell: bash
+        run: |
+          mkdir -p dist
+          find jin-desktop/src-tauri/target -type f -name '*.AppImage' -exec cp -v {} dist/ \;
+          shopt -s nullglob
+          FILES=(dist/*.AppImage)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "Error: no .AppImage package produced." >&2
+            exit 1
+          fi
+          (cd dist && for f in *.AppImage; do sha256sum "$f" > "$f.sha256"; done)
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-desktop-linux-appimage
+          path: dist/*
