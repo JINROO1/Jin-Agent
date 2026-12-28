@@ -928,7 +928,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jin-cli"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "jin-core"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "jin-ext"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "jin-rpc"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "jin-core",
  "jin-security",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "jin-sdk"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "jin-core",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "jin-security"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "jin-subagent"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "jin-tui"
-version = "0.91.0"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "async-trait",

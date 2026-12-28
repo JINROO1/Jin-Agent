@@ -1,4 +1,4 @@
-//! Embeddable Rust SDK for constructing and running Jin Agent v0.91.x programmatically.
+//! Embeddable Rust SDK for constructing and running Jin Agent v1.0.2 programmatically.
 
 pub use jin_core::{
     builtin_provider_presets, Agent, AgentConfig, AgentEvent, CoreError, MemoryBank, JinConfig,

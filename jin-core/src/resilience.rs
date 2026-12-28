@@ -525,6 +525,141 @@ pub fn extract_model_context_window(item: &Value) -> Option<usize> {
     None
 }
 
+/// Builds candidate model-listing URLs for an OpenAI-compatible base URL.
+///
+/// Handles trailing slashes, URLs that already end in `/models`, missing `/v1`,
+/// and Ollama's `/api/tags` fallback endpoint.
+pub fn build_openai_models_candidates(base_url: &str) -> Vec<String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let lower = base.to_ascii_lowercase();
+    if lower.ends_with("/models") || lower.ends_with("/api/tags") {
+        return vec![base.to_string()];
+    }
+    let mut urls = vec![format!("{base}/models")];
+    let has_version_suffix = [
+        "/v1", "/v1beta", "/v1alpha", "/v2", "/v3", "/v4", "/openai", "/compatible-mode/v1",
+    ]
+    .iter()
+    .any(|suf| lower.ends_with(suf));
+    if !has_version_suffix {
+        urls.push(format!("{base}/v1/models"));
+    }
+    // Ollama exposes `/api/tags` at the host root even when configured with `/v1`.
+    if lower.contains(":11434") || lower.contains("ollama") {
+        let root = if let Some(stripped) = base.strip_suffix("/v1") {
+            stripped
+        } else {
+            base
+        };
+        let tags_url = format!("{}/api/tags", root.trim_end_matches('/'));
+        if !urls.contains(&tags_url) {
+            urls.push(tags_url);
+        }
+    }
+    urls
+}
+
+/// Parses model IDs and optional context windows from a JSON response body across
+/// OpenAI-compatible (`{"data": [...]}`), Ollama/proxy (`{"models": [...]}`),
+/// bare array (`[...]`), Anthropic, and Gemini schemas.
+pub fn parse_models_payload(
+    protocol: ProviderProtocol,
+    body: &Value,
+) -> Vec<(String, Option<usize>)> {
+    let mut entries = Vec::new();
+    match protocol {
+        ProviderProtocol::LocalEcho => {}
+        ProviderProtocol::Gemini => {
+            if let Some(arr) = body.get("models").and_then(Value::as_array) {
+                let mut filtered = Vec::new();
+                let mut all = Vec::new();
+                for item in arr {
+                    let Some(raw_name) = item
+                        .get("name")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
+                    let id = raw_name
+                        .strip_prefix("models/")
+                        .unwrap_or(raw_name)
+                        .trim();
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let ctx = item
+                        .get("inputTokenLimit")
+                        .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                        .map(|n| n as usize)
+                        .or_else(|| extract_model_context_window(item));
+                    let pair = (id.to_string(), ctx);
+                    all.push(pair.clone());
+                    let supports_gen = item
+                        .get("supportedGenerationMethods")
+                        .and_then(Value::as_array)
+                        .is_none_or(|methods| {
+                            methods.iter().any(|m| {
+                                m.as_str()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("generateContent"))
+                            })
+                        });
+                    if supports_gen {
+                        filtered.push(pair);
+                    }
+                }
+                entries = if filtered.is_empty() { all } else { filtered };
+            }
+        }
+        ProviderProtocol::Anthropic | ProviderProtocol::OpenAiCompat => {
+            let items: Option<&[Value]> = body
+                .get("data")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .or_else(|| body.get("models").and_then(Value::as_array).map(Vec::as_slice))
+                .or_else(|| body.as_array().map(Vec::as_slice));
+            if let Some(arr) = items {
+                for item in arr {
+                    let raw_id = if let Some(s) = item.as_str() {
+                        Some(s)
+                    } else {
+                        item.get("id")
+                            .or_else(|| item.get("name"))
+                            .or_else(|| item.get("model"))
+                            .and_then(Value::as_str)
+                    };
+                    let Some(id) = raw_id
+                        .map(str::trim)
+                        .map(|s| s.strip_prefix("models/").unwrap_or(s))
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let ctx = if item.is_object() {
+                        extract_model_context_window(item).or_else(|| {
+                            item.get("max_input_tokens")
+                                .or_else(|| item.get("inputTokenLimit"))
+                                .and_then(Value::as_u64)
+                                .filter(|&n| n > 0)
+                                .map(|n| n as usize)
+                        })
+                    } else {
+                        None
+                    };
+                    entries.push((id.to_string(), ctx));
+                }
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.dedup_by(|a, b| a.0 == b.0);
+    entries
+}
+
 /// Queries an OpenAI-compatible `/models` endpoint returning `(model_id, context_window)` pairs.
 pub async fn fetch_provider_models_with_meta(
     base_url: &str,
@@ -532,32 +667,41 @@ pub async fn fetch_provider_models_with_meta(
     proxy_url: Option<&str>,
 ) -> Result<Vec<(String, Option<usize>)>, String> {
     let client = build_http_client(proxy_url, 12)?;
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let mut req = client.get(&url);
-    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-        req = req.bearer_auth(key);
+    let candidates = build_openai_models_candidates(base_url);
+    if candidates.is_empty() {
+        return Err("empty provider base URL".to_string());
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {} from {url}", resp.status()));
-    }
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let mut entries = Vec::new();
-    if let Some(arr) = body.get("data").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(id) = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entries.push((id.to_string(), extract_model_context_window(item)));
-            }
+    let key_opt = api_key.map(str::trim).filter(|k| !k.is_empty());
+    let mut last_err = String::new();
+    for url in &candidates {
+        let mut req = client.get(url);
+        if let Some(key) = key_opt {
+            req = req.bearer_auth(key);
         }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            last_err = format!("HTTP {status} from {url}");
+            // Only fall through to alternate endpoints on route/method mismatches.
+            if status.as_u16() == 404 || status.as_u16() == 405 {
+                continue;
+            }
+            return Err(last_err);
+        }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let entries = parse_models_payload(ProviderProtocol::OpenAiCompat, &body);
+        if !entries.is_empty() || url == candidates.last().unwrap() {
+            return Ok(entries);
+        }
+        last_err = format!("empty model list from {url}");
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    entries.dedup_by(|a, b| a.0 == b.0);
-    Ok(entries)
+    Err(last_err)
 }
 
 /// Queries a provider's model listing endpoint according to its wire protocol,
@@ -578,40 +722,46 @@ pub async fn fetch_models_for_provider(
         }
         ProviderProtocol::Anthropic => {
             let client = build_http_client(proxy_url, 12)?;
-            let base = preset.base_url.trim_end_matches('/');
-            let url = if base.ends_with("/v1") {
+            let base = preset.base_url.trim().trim_end_matches('/');
+            let lower = base.to_ascii_lowercase();
+            let url = if lower.ends_with("/models") {
+                base.to_string()
+            } else if lower.ends_with("/v1") {
                 format!("{base}/models")
             } else {
                 format!("{base}/v1/models")
             };
-            let mut req = client
-                .get(&url)
-                .header("anthropic-version", "2023-06-01");
-            if let Some(key) = key_opt {
-                req = req.header("x-api-key", key);
-            }
-            let resp = req.send().await.map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("HTTP {} from {url}", resp.status()));
-            }
-            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
             let mut entries = Vec::new();
-            if let Some(arr) = body.get("data").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(id) = item
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        let ctx = extract_model_context_window(item).or_else(|| {
-                            item.get("max_input_tokens")
-                                .and_then(Value::as_u64)
-                                .filter(|&n| n > 0)
-                                .map(|n| n as usize)
-                        });
-                        entries.push((id.to_string(), ctx));
-                    }
+            let mut after_id: Option<String> = None;
+            for _ in 0..5 {
+                let mut req = client
+                    .get(&url)
+                    .header("anthropic-version", "2023-06-01")
+                    .query(&[("limit", "1000")]);
+                if let Some(ref cursor) = after_id {
+                    req = req.query(&[("after_id", cursor.as_str())]);
+                }
+                if let Some(key) = key_opt {
+                    req = req.header("x-api-key", key);
+                }
+                let resp = req.send().await.map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {} from {url}", resp.status()));
+                }
+                let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+                entries.extend(parse_models_payload(ProviderProtocol::Anthropic, &body));
+                let has_more = body
+                    .get("has_more")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let next = body
+                    .get("last_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if has_more && next.is_some() && next != after_id {
+                    after_id = next;
+                } else {
+                    break;
                 }
             }
             entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -620,35 +770,41 @@ pub async fn fetch_models_for_provider(
         }
         ProviderProtocol::Gemini => {
             let client = build_http_client(proxy_url, 12)?;
-            let url = format!("{}/models", preset.base_url.trim_end_matches('/'));
-            let mut req = client.get(&url);
-            if let Some(key) = key_opt {
-                req = req.query(&[("key", key)]);
-            }
-            let resp = req.send().await.map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("HTTP {} from {url}", resp.status()));
-            }
-            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let base = preset.base_url.trim().trim_end_matches('/');
+            let lower = base.to_ascii_lowercase();
+            let url = if lower.ends_with("/models") {
+                base.to_string()
+            } else if lower.ends_with("/v1beta") || lower.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1beta/models")
+            };
             let mut entries = Vec::new();
-            if let Some(arr) = body.get("models").and_then(Value::as_array) {
-                for item in arr {
-                    let Some(raw_name) = item.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let id = raw_name
-                        .strip_prefix("models/")
-                        .unwrap_or(raw_name)
-                        .trim();
-                    if id.is_empty() {
-                        continue;
-                    }
-                    let ctx = item
-                        .get("inputTokenLimit")
-                        .and_then(Value::as_u64)
-                        .filter(|&n| n > 0)
-                        .map(|n| n as usize);
-                    entries.push((id.to_string(), ctx));
+            let mut page_token: Option<String> = None;
+            for _ in 0..5 {
+                let mut req = client.get(&url).query(&[("pageSize", "1000")]);
+                if let Some(ref tok) = page_token {
+                    req = req.query(&[("pageToken", tok.as_str())]);
+                }
+                if let Some(key) = key_opt {
+                    req = req.header("x-goog-api-key", key);
+                }
+                let resp = req.send().await.map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {} from {url}", resp.status()));
+                }
+                let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+                entries.extend(parse_models_payload(ProviderProtocol::Gemini, &body));
+                let next = body
+                    .get("nextPageToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if next.is_some() && next != page_token {
+                    page_token = next;
+                } else {
+                    break;
                 }
             }
             entries.sort_by(|a, b| a.0.cmp(&b.0));

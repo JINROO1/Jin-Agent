@@ -46,7 +46,7 @@ pub enum ProviderProtocol {
     LocalEcho,
 }
 
-/// Per-model compatibility flags preserved from Jin Agent v0.91.x.
+/// Per-model compatibility flags preserved from Jin Agent v1.0.2.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelCompatFlags {
     /// Model accepts mid-conversation reasoning-effort changes.
@@ -240,6 +240,9 @@ pub struct JinConfig {
     /// Cached real context window sizes discovered from provider `/models` endpoints (keyed `provider/model`).
     #[serde(default)]
     pub model_context_cache: HashMap<String, usize>,
+    /// Cached model IDs discovered from each provider's `/models` endpoint (keyed by provider ID).
+    #[serde(default)]
+    pub discovered_models_cache: HashMap<String, Vec<String>>,
     /// Active custom agent profile ID (from `custom_agents`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_agent: Option<String>,
@@ -337,6 +340,7 @@ impl Default for JinConfig {
             session_retention_days: 0,
             max_rpm: 0,
             model_context_cache: HashMap::new(),
+            discovered_models_cache: HashMap::new(),
             active_agent: None,
             custom_agents: Vec::new(),
         }
@@ -434,14 +438,44 @@ impl JinConfig {
         self.api_keys.get(&provider.id).filter(|k| !k.trim().is_empty()).cloned()
     }
 
-    /// Saves or updates an API key for `provider_id`.
+    /// Saves or updates an API key for `provider_id` in the in-memory `config.toml` map.
     pub fn set_api_key(&mut self, provider_id: impl Into<String>, key: impl Into<String>) {
         self.api_keys.insert(provider_id.into(), key.into());
+    }
+
+    /// Stores an API key in the OS keyring/local vault (matching `jin login`) so it never gets
+    /// shadowed by stale keyring entries. Falls back to `config.toml` if the keyring fails.
+    pub fn store_api_key(&mut self, provider_id: &str, key: &str) -> &'static str {
+        let trimmed = key.trim();
+        let vault = jin_security::KeyringStore::new(
+            "jin-agent",
+            Self::default_home_dir().join("keys.vault"),
+        );
+        match vault.set(provider_id, trimmed) {
+            Ok(backend) => {
+                self.api_keys.remove(provider_id);
+                backend
+            }
+            Err(_) => {
+                self.api_keys.insert(provider_id.to_string(), trimmed.to_string());
+                "config.toml"
+            }
+        }
     }
 
     /// Removes any legacy plaintext API key stored in `config.toml` for `provider_id`.
     pub fn remove_api_key(&mut self, provider_id: &str) {
         self.api_keys.remove(provider_id);
+    }
+
+    /// Removes API key credentials for `provider_id` from both `config.toml` and the OS keyring/vault.
+    pub fn purge_api_key(&mut self, provider_id: &str) {
+        self.api_keys.remove(provider_id);
+        let vault = jin_security::KeyringStore::new(
+            "jin-agent",
+            Self::default_home_dir().join("keys.vault"),
+        );
+        let _ = vault.remove(provider_id);
     }
 
     /// Records a discovered context window size from a remote `/models` response.
@@ -450,6 +484,35 @@ impl JinConfig {
             self.model_context_cache
                 .insert(format!("{provider}/{model}"), context_window);
         }
+    }
+
+    /// Persists the discovered model ID catalog for `provider` (deduplicated & sorted).
+    /// Returns `true` if the stored catalog changed.
+    pub fn cache_discovered_models(&mut self, provider: &str, mut models: Vec<String>) -> bool {
+        models.retain(|m| !m.trim().is_empty());
+        models.sort();
+        models.dedup();
+        if models.is_empty() {
+            return false;
+        }
+        let unchanged = self
+            .discovered_models_cache
+            .get(provider)
+            .is_some_and(|prev| prev == &models);
+        if unchanged {
+            return false;
+        }
+        self.discovered_models_cache
+            .insert(provider.to_string(), models);
+        true
+    }
+
+    /// Removes cached model catalog and context entries for `provider`.
+    pub fn remove_discovered_models(&mut self, provider: &str) {
+        self.discovered_models_cache.remove(provider);
+        let prefix = format!("{provider}/");
+        self.model_context_cache
+            .retain(|k, _| !k.starts_with(&prefix));
     }
 
     /// Computes the auto-scaled compaction threshold for a model's real context window.

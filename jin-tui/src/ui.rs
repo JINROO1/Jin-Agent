@@ -2817,7 +2817,7 @@ fn render_add_provider_modal(
         (tr(l, "fld_name"), f.display_name.clone(), "My Custom Provider"),
         (tr(l, "fld_protocol"), proto_val, ""),
         (tr(l, "fld_base_url"), f.base_url.clone(), "https://api.example.com/v1"),
-        (tr(l, "fld_default_model"), f.default_model.clone(), "gpt-4o"),
+        (tr(l, "fld_default_model"), f.default_model.clone(), "auto from /models (optional)"),
         ("API key", masked_key, tr(l, "fld_api_key_ph")),
     ];
 

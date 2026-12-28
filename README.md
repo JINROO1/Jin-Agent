@@ -5,7 +5,7 @@
 <br />
 
 <p>
-  <a href="https://github.com/JINROO1/Jin-Agent/releases"><img src="docs/assets/badges/version.svg" alt="Version v0.91.0" height="24" /></a>
+  <a href="https://github.com/JINROO1/Jin-Agent/releases"><img src="docs/assets/badges/version.svg" alt="Version v1.0.2" height="24" /></a>
   <a href="Cargo.toml"><img src="docs/assets/badges/rust.svg" alt="Pure Rust workspace (8 crates)" height="24" /></a>
   <a href="docs/RELEASE_CI.md"><img src="docs/assets/badges/platforms.svg" alt="Linux, macOS, Windows, Termux" height="24" /></a>
   <a href="Cargo.toml"><img src="docs/assets/badges/license.svg" alt="Apache-2.0 License" height="24" /></a>

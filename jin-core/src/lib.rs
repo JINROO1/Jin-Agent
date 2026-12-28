@@ -1,4 +1,4 @@
-//! Core library for Jin Agent v0.91.x in pure Rust.
+//! Core library for Jin Agent v1.0.2 in pure Rust.
 
 pub mod agent;
 pub mod ast_match;
@@ -42,12 +42,12 @@ pub use project::{
 };
 pub use providers::{ChatRequest, Provider, ProviderRegistry, StreamChunk, ToolSchema};
 pub use resilience::{
-    build_http_client, extract_model_context_window, fetch_models_for_provider,
-    fetch_provider_models, fetch_provider_models_with_meta, fuzzy_tool_name, is_read_only_tool,
-    is_termux, prune_sessions, repair_tool_call_json, route_model, run_hooks,
-    termux_clipboard_get, termux_clipboard_set, termux_notify, termux_wake_lock,
-    validate_json_schema_subset, HookConfig, HookEvent, LoopDetector, ProviderRateLimiter,
-    RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
+    build_http_client, build_openai_models_candidates, extract_model_context_window,
+    fetch_models_for_provider, fetch_provider_models, fetch_provider_models_with_meta,
+    fuzzy_tool_name, is_read_only_tool, is_termux, parse_models_payload, prune_sessions,
+    repair_tool_call_json, route_model, run_hooks, termux_clipboard_get, termux_clipboard_set,
+    termux_notify, termux_wake_lock, validate_json_schema_subset, HookConfig, HookEvent,
+    LoopDetector, ProviderRateLimiter, RetryPolicy, UsageStats, CONFIG_SCHEMA_VERSION,
 };
 pub use self_docs::{
     build_create_extension_prompt, get_embedded_doc, list_embedded_docs, search_embedded_docs,
@@ -768,5 +768,149 @@ fn run() {
         let (tx, _rx) = mpsc::channel(32);
         let out = agent.run_prompt("/tool-demo list", tx, None).await.expect("unlimited turn succeeds");
         assert!(out.contains("Tool execution completed"));
+    }
+
+    #[tokio::test]
+    async fn model_discovery_handles_candidates_payloads_fallbacks_pagination_and_cache_persistence() {
+        assert_eq!(env!("CARGO_PKG_VERSION"), "1.0.2");
+
+        // 1. URL candidate normalization (trailing slash, already /models, missing /v1, Ollama).
+        assert_eq!(
+            build_openai_models_candidates("https://api.example.com/v1/models/"),
+            vec!["https://api.example.com/v1/models"]
+        );
+        assert_eq!(
+            build_openai_models_candidates("https://api.example.com/"),
+            vec![
+                "https://api.example.com/models",
+                "https://api.example.com/v1/models",
+            ]
+        );
+        let ollama = build_openai_models_candidates("http://127.0.0.1:11434/v1");
+        assert!(ollama.contains(&"http://127.0.0.1:11434/v1/models".to_string()));
+        assert!(ollama.contains(&"http://127.0.0.1:11434/api/tags".to_string()));
+
+        // 2. Multi-shape payload parsing.
+        let ollama_body = serde_json::json!({
+            "models": [{ "name": "qwen2.5-coder:7b" }, { "model": "deepseek-r1:8b" }]
+        });
+        let parsed_ollama = parse_models_payload(ProviderProtocol::OpenAiCompat, &ollama_body);
+        assert_eq!(parsed_ollama.len(), 2);
+        assert_eq!(parsed_ollama[0].0, "deepseek-r1:8b");
+        assert_eq!(parsed_ollama[1].0, "qwen2.5-coder:7b");
+
+        let bare_array = serde_json::json!(["alpha-1", { "id": "beta-2", "context_window": 131072 }]);
+        let parsed_array = parse_models_payload(ProviderProtocol::OpenAiCompat, &bare_array);
+        assert_eq!(parsed_array, vec![("alpha-1".into(), None), ("beta-2".into(), Some(131072))]);
+
+        let gemini_body = serde_json::json!({
+            "models": [
+                { "name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"], "inputTokenLimit": 2048 },
+                { "name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 1048576 }
+            ]
+        });
+        let parsed_gemini = parse_models_payload(ProviderProtocol::Gemini, &gemini_body);
+        assert_eq!(parsed_gemini, vec![("gemini-2.5-pro".into(), Some(1_048_576))]);
+
+        // 3. Live local mock server: OpenAI-compat falls back /models (404) -> /v1/models (200) with Bearer token.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            for _ in 0..6 {
+                let Ok((mut sock, _)) = listener.accept().await else { break; };
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                let resp = if first_line.starts_with("GET /models ") {
+                    ("404 Not Found", r#"{"error":"not found"}"#.to_string())
+                } else if first_line.starts_with("GET /v1/models ") && req.to_ascii_lowercase().contains("authorization: bearer sk-test-custom") {
+                    ("200 OK", r#"{"data":[{"id":"custom-z"},{"id":"custom-a","context_length":65536}]}"#.to_string())
+                } else if first_line.starts_with("GET /v1beta/models") && first_line.contains("pageToken=p2") && req.to_ascii_lowercase().contains("x-goog-api-key: gk-123") {
+                    ("200 OK", r#"{"models":[{"name":"models/gem-b","supportedGenerationMethods":["generateContent"],"inputTokenLimit":1000000}]}"#.to_string())
+                } else if first_line.starts_with("GET /v1beta/models") && req.to_ascii_lowercase().contains("x-goog-api-key: gk-123") {
+                    ("200 OK", r#"{"models":[{"name":"models/gem-a","supportedGenerationMethods":["generateContent"],"inputTokenLimit":100000}],"nextPageToken":"p2"}"#.to_string())
+                } else if first_line.starts_with("GET /v1/models") && first_line.contains("after_id=ant-1") && req.to_ascii_lowercase().contains("x-api-key: ak-123") {
+                    ("200 OK", r#"{"data":[{"id":"ant-2","max_input_tokens":200000}],"has_more":false}"#.to_string())
+                } else if first_line.starts_with("GET /v1/models") && req.to_ascii_lowercase().contains("x-api-key: ak-123") {
+                    ("200 OK", r#"{"data":[{"id":"ant-1","max_input_tokens":200000}],"has_more":true,"last_id":"ant-1"}"#.to_string())
+                } else {
+                    ("401 Unauthorized", r#"{"error":"bad auth or route"}"#.to_string())
+                };
+                let http = format!(
+                    "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    resp.0,
+                    resp.1.len(),
+                    resp.1
+                );
+                let _ = sock.write_all(http.as_bytes()).await;
+            }
+        });
+
+        let custom_preset = ProviderPreset {
+            id: "my-custom".into(),
+            display_name: "My Custom".into(),
+            protocol: ProviderProtocol::OpenAiCompat,
+            base_url: format!("http://{addr}"),
+            default_model: "default".into(),
+            api_key_env: String::new(),
+            compat: ModelCompatFlags::default(),
+        };
+        let oai_models = fetch_models_for_provider(&custom_preset, Some("sk-test-custom"), None)
+            .await
+            .expect("openai fallback succeeds");
+        assert_eq!(
+            oai_models,
+            vec![("custom-a".into(), Some(65536)), ("custom-z".into(), None)]
+        );
+
+        let gem_preset = ProviderPreset {
+            id: "gem-custom".into(),
+            display_name: "Gemini Custom".into(),
+            protocol: ProviderProtocol::Gemini,
+            base_url: format!("http://{addr}"),
+            default_model: "default".into(),
+            api_key_env: String::new(),
+            compat: ModelCompatFlags::default(),
+        };
+        let gem_models = fetch_models_for_provider(&gem_preset, Some("gk-123"), None)
+            .await
+            .expect("gemini pagination succeeds");
+        assert_eq!(
+            gem_models,
+            vec![("gem-a".into(), Some(100_000)), ("gem-b".into(), Some(1_000_000))]
+        );
+
+        let ant_preset = ProviderPreset {
+            id: "ant-custom".into(),
+            display_name: "Anthropic Custom".into(),
+            protocol: ProviderProtocol::Anthropic,
+            base_url: format!("http://{addr}"),
+            default_model: "default".into(),
+            api_key_env: String::new(),
+            compat: ModelCompatFlags::default(),
+        };
+        let ant_models = fetch_models_for_provider(&ant_preset, Some("ak-123"), None)
+            .await
+            .expect("anthropic pagination succeeds");
+        assert_eq!(
+            ant_models,
+            vec![("ant-1".into(), Some(200_000)), ("ant-2".into(), Some(200_000))]
+        );
+
+        server.abort();
+
+        // 4. Discovered model catalog persists even without context lengths.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("config.toml");
+        let mut cfg = JinConfig::default();
+        assert!(cfg.cache_discovered_models("my-custom", vec!["custom-z".into(), "custom-a".into(), "custom-a".into()]));
+        assert!(!cfg.cache_discovered_models("my-custom", vec!["custom-a".into(), "custom-z".into()]));
+        cfg.save_to(&cfg_path).expect("save cfg");
+        let loaded = JinConfig::load_from(&cfg_path).expect("reload cfg");
+        assert_eq!(
+            loaded.discovered_models_cache.get("my-custom"),
+            Some(&vec!["custom-a".to_string(), "custom-z".to_string()])
+        );
     }
 }

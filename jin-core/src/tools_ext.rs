@@ -314,7 +314,7 @@ impl Tool for WebFetchTool {
                 .connect_timeout(Duration::from_secs(12))
                 .timeout(Duration::from_secs(25))
                 .resolve_to_addrs(&host, &safe_addrs)
-                .user_agent("Jin-Agent/0.91 (+https://github.com/JINROO1/Jin-Agent)")
+                .user_agent("Jin-Agent/1.0.2 (+https://github.com/JINROO1/Jin-Agent)")
                 .build()
                 .map_err(|e| CoreError::Tool {
                     tool: "web_fetch".into(),

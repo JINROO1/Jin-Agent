@@ -43,7 +43,7 @@ function listWorkspaceFiles(dir = ROOT, out = []) {
 function readWorkspaceSummary() {
   const files = listWorkspaceFiles();
   const cargoPath = path.join(ROOT, 'Cargo.toml');
-  let version = '0.91.0';
+  let version = '1.0.2';
   const crates = [];
   if (fs.existsSync(cargoPath)) {
     const raw = fs.readFileSync(cargoPath, 'utf8');

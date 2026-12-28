@@ -526,6 +526,35 @@ impl KeyringStore {
         self.load_fallback_map().get(account).cloned()
     }
 
+    /// Removes any stored secret for `account` from the OS keyring and local vault fallback.
+    pub fn remove(&self, account: &str) -> Result<(), String> {
+        if cfg!(target_os = "macos") && command_exists("security") {
+            let _ = Command::new("security")
+                .args([
+                    "delete-generic-password",
+                    "-s",
+                    &self.service,
+                    "-a",
+                    account,
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        if cfg!(target_os = "linux") && command_exists("secret-tool") {
+            let _ = Command::new("secret-tool")
+                .args(["clear", "service", &self.service, "account", account])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let mut map = self.load_fallback_map();
+        if map.remove(account).is_some() {
+            self.write_fallback_map(&map)?;
+        }
+        Ok(())
+    }
+
     fn key_file_path(&self) -> PathBuf {
         self.fallback_path.with_extension("key")
     }
@@ -613,7 +642,11 @@ impl KeyringStore {
     fn save_fallback(&self, account: &str, secret: &str) -> Result<(), String> {
         let mut map = self.load_fallback_map();
         map.insert(account.to_string(), secret.to_string());
-        let raw = serde_json::to_vec(&map).map_err(|e| e.to_string())?;
+        self.write_fallback_map(&map)
+    }
+
+    fn write_fallback_map(&self, map: &BTreeMap<String, String>) -> Result<(), String> {
+        let raw = serde_json::to_vec(map).map_err(|e| e.to_string())?;
         let key = self.load_or_create_master_key()?;
         let nonce = random_nonce_16();
         let mask = self.keystream_with_key(&key, &nonce, raw.len());

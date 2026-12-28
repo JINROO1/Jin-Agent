@@ -1,5 +1,5 @@
 //! Extensions, `SKILL.md` skills, sandboxed JS codemode execution, dynamic tool
-//! bridges, and MCP client (`stdio` + HTTP streamable) for Jin Agent v0.91.x.
+//! bridges, and MCP client (`stdio` + HTTP streamable) for Jin Agent v1.0.2.
 
 pub mod bansos;
 pub mod bridge;

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version tag (e.g. v0.91.0) when triggered manually'
+        description: 'Version tag (e.g. v1.0.2) when triggered manually'
         required: false
         default: ''
 

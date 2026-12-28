@@ -1,11 +1,11 @@
 {
-  "version": "0.91.0",
+  "version": "1.0.2",
   "description": "Autonomous pure-Rust coding agent with Neo-Terminal TUI",
   "homepage": "https://github.com/JINROO1/Jin-Agent",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/JINROO1/Jin-Agent/releases/download/v0.91.0/jin-v0.91.0-x86_64-pc-windows-msvc.zip",
+      "url": "https://github.com/JINROO1/Jin-Agent/releases/download/v1.0.2/jin-v1.0.2-x86_64-pc-windows-msvc.zip",
       "bin": "jin.exe"
     }
   },

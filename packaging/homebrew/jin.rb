@@ -1,7 +1,7 @@
 class Jin < Formula
   desc "Autonomous pure-Rust coding agent with Neo-Terminal TUI"
   homepage "https://github.com/JINROO1/Jin-Agent"
-  version "0.91.0"
+  version "1.0.2"
   license "MIT"
 
   on_macos do

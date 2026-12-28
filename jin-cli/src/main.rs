@@ -1,4 +1,4 @@
-//! Command-line entrypoint for Jin Agent v0.91.x (pure Rust single binary `jin`).
+//! Command-line entrypoint for Jin Agent v1.0.2 (pure Rust single binary `jin`).
 
 mod bansos_cmd;
 mod extras;
@@ -46,9 +46,9 @@ enum RunMode {
     Rpc,
 }
 
-/// CLI options for Jin Agent v0.91.x.
+/// CLI options for Jin Agent v1.0.2.
 #[derive(Debug, Parser)]
-#[command(name = "jin", version = "0.91.0", about = "Jin Agent v0.91.x rewritten in pure Rust with Neo-Terminal TUI")]
+#[command(name = "jin", version = env!("CARGO_PKG_VERSION"), about = "Jin Agent v1.0.2 rewritten in pure Rust with Neo-Terminal TUI")]
 struct Cli {
     #[arg(short = 'p', long = "print")] prompt: Option<String>,
     #[arg(long = "mode", value_enum, default_value_t = RunMode::Interactive)] mode: RunMode,

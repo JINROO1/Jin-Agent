@@ -1,4 +1,4 @@
-//! JSON schemas and metadata for all 9 subagent tools in Jin Agent v0.91+.
+//! JSON schemas and metadata for all 9 subagent tools in Jin Agent v1.0.2.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;

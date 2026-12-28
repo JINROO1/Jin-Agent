@@ -1,6 +1,6 @@
 # Maintainer: JINROO1
 pkgname=jin-agent-bin
-pkgver=0.91.0
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="Autonomous pure-Rust coding agent with Neo-Terminal TUI"
 arch=('x86_64' 'aarch64')

@@ -81,7 +81,7 @@ async fn handle_connection(
     }
 
     if method == "GET" && path == "/health" {
-        let body = json!({ "status": "ok", "service": "jin-server", "version": "0.91.0" }).to_string();
+        let body = json!({ "status": "ok", "service": "jin-server", "version": env!("CARGO_PKG_VERSION") }).to_string();
         write_http_response(&mut stream, "200 OK", &body).await?;
         return Ok(());
     }

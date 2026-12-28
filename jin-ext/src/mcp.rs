@@ -193,7 +193,7 @@ impl McpClient {
             "initialize",
             json!({
                 "protocolVersion": "2024-11-05",
-                "clientInfo": { "name": "jin-agent-rs", "version": "0.91.0" },
+                "clientInfo": { "name": "jin-agent-rs", "version": env!("CARGO_PKG_VERSION") },
                 "capabilities": {}
             }),
         )

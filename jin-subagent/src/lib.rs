@@ -1,4 +1,4 @@
-//! Subagent orchestration crate for Jin Agent v0.91+.
+//! Subagent orchestration crate for Jin Agent v1.0.2.
 
 pub mod error;
 pub mod orchestrator;

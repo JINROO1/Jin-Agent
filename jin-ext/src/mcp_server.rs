@@ -165,7 +165,7 @@ pub async fn serve_mcp_stdio_with_gate(
                 "id": id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": { "name": "jin-agent", "version": "0.91.0" },
+                    "serverInfo": { "name": "jin-agent", "version": env!("CARGO_PKG_VERSION") },
                     "capabilities": { "tools": {} }
                 }
             }),

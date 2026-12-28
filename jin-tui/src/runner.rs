@@ -300,6 +300,16 @@ impl RuntimeCtx {
             .collect();
 
         // Preload cached/custom model IDs so unlocked catalogs stay visible across restarts.
+        for (pid, models) in &self.cfg.discovered_models_cache {
+            if providers.iter().any(|(id, _, _)| id == pid) {
+                let entry = state.discovered_models.entry(pid.clone()).or_default();
+                for m in models {
+                    if !m.trim().is_empty() && !entry.contains(m) {
+                        entry.push(m.clone());
+                    }
+                }
+            }
+        }
         for cm in &self.cfg.custom_models {
             let entry = state
                 .discovered_models
@@ -338,6 +348,15 @@ impl RuntimeCtx {
     }
 
     fn spawn_fetch_provider_models(&self, state: &mut AppState, provider_id: &str) {
+        self.spawn_fetch_provider_models_with_key(state, provider_id, None);
+    }
+
+    fn spawn_fetch_provider_models_with_key(
+        &self,
+        state: &mut AppState,
+        provider_id: &str,
+        override_key: Option<String>,
+    ) {
         let pid = provider_id.to_string();
         let tx = self.models_tx.clone();
         if pid == "bansos" {
@@ -358,17 +377,32 @@ impl RuntimeCtx {
             });
             return;
         }
-        let Some(preset) = self.cfg.all_providers().into_iter().find(|p| p.id == pid) else {
+        let Some(preset) = self
+            .cfg
+            .all_providers()
+            .into_iter()
+            .find(|p| p.id.eq_ignore_ascii_case(&pid))
+        else {
             return;
         };
-        let api_key = self.cfg.resolve_api_key(&preset);
-        state.fetching_models_for = Some(pid.clone());
+        let canonical_id = preset.id.clone();
+        let api_key = override_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.cfg.resolve_api_key(&preset));
+        let proxy_url = self
+            .cfg
+            .proxy_url
+            .clone()
+            .filter(|p| !p.trim().is_empty());
+        state.fetching_models_for = Some(canonical_id.clone());
         state.dirty = true;
         tokio::spawn(async move {
-            let result = fetch_models_for_provider(&preset, api_key.as_deref(), None).await;
+            let result =
+                fetch_models_for_provider(&preset, api_key.as_deref(), proxy_url.as_deref()).await;
             let _ = tx
                 .send(ProviderModelsResult {
-                    provider_id: pid,
+                    provider_id: canonical_id,
                     result,
                 })
                 .await;
@@ -689,31 +723,58 @@ pub async fn run_tui_with_options(
                 }
                 match mr.result {
                     Ok(entries) => {
-                        let mut cached_any = false;
+                        let mut should_save = false;
                         let mut ids = Vec::with_capacity(entries.len());
                         for (model_id, ctx_win) in entries {
                             if let Some(w) = ctx_win {
                                 if w > 0 {
                                     ctx.cfg.cache_model_context(&mr.provider_id, &model_id, w);
-                                    cached_any = true;
+                                    should_save = true;
                                 }
                             }
                             if !ids.contains(&model_id) {
                                 ids.push(model_id);
                             }
                         }
-                        if cached_any {
-                            ctx.save_config();
-                        }
+                        ids.sort();
+                        ids.dedup();
                         let count = ids.len();
                         if !ids.is_empty() {
-                            state.discovered_models.insert(mr.provider_id.clone(), ids);
+                            if ctx.cfg.cache_discovered_models(&mr.provider_id, ids.clone()) {
+                                should_save = true;
+                            }
+                            state.discovered_models.insert(mr.provider_id.clone(), ids.clone());
+                            // Auto-select the first discovered model when a custom provider left default blank.
+                            if state.provider == mr.provider_id && state.model == "default" {
+                                if let Some(first_model) = ids.first().cloned() {
+                                    apply_provider_model(&mut state, &mut ctx, mr.provider_id.clone(), first_model).await;
+                                    should_save = false;
+                                }
+                            }
+                        }
+                        if should_save {
+                            ctx.save_config();
+                        }
+                        if state.modal == ActiveModal::ModelPicker {
+                            let len = state.filtered_models().len();
+                            if len == 0 {
+                                state.modal_selected = 0;
+                            } else {
+                                state.modal_selected = state.modal_selected.min(len - 1);
+                            }
                         }
                         state.refresh_metrics_with_config(&ctx.cfg);
-                        state.push_toast(
-                            format!("Loaded {count} models for '{}'", mr.provider_id),
-                            false,
-                        );
+                        if count == 0 {
+                            state.push_toast(
+                                format!("Endpoint returned 0 models for '{}'", mr.provider_id),
+                                true,
+                            );
+                        } else {
+                            state.push_toast(
+                                format!("Loaded {count} models for '{}'", mr.provider_id),
+                                false,
+                            );
+                        }
                     }
                     Err(err) => {
                         state.push_toast(
@@ -2128,7 +2189,8 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                         if let Some(pos) = ctx.cfg.custom_providers.iter().position(|p| p.id == *pid)
                         {
                             let removed_id = ctx.cfg.custom_providers.remove(pos).id;
-                            ctx.cfg.remove_api_key(&removed_id);
+                            ctx.cfg.purge_api_key(&removed_id);
+                            ctx.cfg.remove_discovered_models(&removed_id);
                             state.discovered_models.remove(&removed_id);
                             ctx.save_config();
                             let reg = Arc::new(ProviderRegistry::from_config(&ctx.cfg));
@@ -2386,32 +2448,49 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                 state.login_buffer.clear();
                 state.login_from_provider_picker = false;
                 if !key_val.is_empty() {
-                    ctx.cfg.set_api_key(&pid, key_val);
-                    ctx.save_config();
-                    ctx.refresh_catalogs(state);
-                    let default_model = ctx
+                    let matched_preset = ctx
                         .cfg
                         .all_providers()
                         .into_iter()
-                        .find(|p| p.id == pid)
+                        .find(|p| p.id.eq_ignore_ascii_case(&pid));
+                    let canonical_pid = matched_preset
+                        .as_ref()
+                        .map(|p| p.id.clone())
+                        .unwrap_or_else(|| pid.clone());
+                    let env_shadows = matched_preset
+                        .as_ref()
+                        .filter(|p| !p.api_key_env.is_empty())
+                        .is_some_and(|p| {
+                            std::env::var(&p.api_key_env).is_ok_and(|v| !v.trim().is_empty())
+                        });
+                    let backend = ctx.cfg.store_api_key(&canonical_pid, &key_val);
+                    ctx.save_config();
+                    ctx.refresh_catalogs(state);
+                    let default_model = matched_preset
                         .map(|p| p.default_model)
                         .unwrap_or_else(|| {
-                            if state.provider == pid {
+                            if state.provider == canonical_pid {
                                 state.model.clone()
                             } else {
                                 "default".to_string()
                             }
                         });
-                    apply_provider_model(state, ctx, pid.clone(), default_model).await;
-                    state.model_picker_provider = Some(pid.clone());
+                    apply_provider_model(state, ctx, canonical_pid.clone(), default_model).await;
+                    state.model_picker_provider = Some(canonical_pid.clone());
                     state.modal_query.clear();
                     state.modal_selected = 0;
                     state.modal = ActiveModal::ModelPicker;
-                    ctx.spawn_fetch_provider_models(state, &pid);
-                    state.push_toast(
-                        format!("Saved API key for '{pid}' · loading models…"),
-                        false,
+                    ctx.spawn_fetch_provider_models_with_key(
+                        state,
+                        &canonical_pid,
+                        Some(key_val),
                     );
+                    let note = if env_shadows {
+                        format!("Saved key for '{canonical_pid}' ({backend}; env var overrides later) · loading models…")
+                    } else {
+                        format!("Saved API key for '{canonical_pid}' ({backend}) · loading models…")
+                    };
+                    state.push_toast(note, false);
                 } else {
                     state.modal = if from_picker {
                         ActiveModal::ProviderPicker
@@ -2517,17 +2596,18 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                         state.add_provider_form.error =
                             Some("Base URL must start with http:// or https://".into());
                         state.dirty = true;
-                    } else if default_model.is_empty() {
-                        state.add_provider_form.error =
-                            Some("Default model is required".into());
-                        state.dirty = true;
                     } else {
+                        let effective_model = if default_model.is_empty() {
+                            "default".to_string()
+                        } else {
+                            default_model
+                        };
                         let new_preset = ProviderPreset {
                             id: id.clone(),
                             display_name,
                             protocol,
                             base_url,
-                            default_model: default_model.clone(),
+                            default_model: effective_model.clone(),
                             api_key_env: String::new(),
                             compat: ModelCompatFlags::default(),
                         };
@@ -2538,17 +2618,25 @@ async fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctx: &mut Runtime
                             ctx.cfg.custom_providers.push(new_preset);
                         }
                         if !api_key.is_empty() {
-                            ctx.cfg.set_api_key(&id, api_key);
+                            ctx.cfg.store_api_key(&id, &api_key);
                         }
                         ctx.save_config();
                         ctx.refresh_catalogs(state);
                         state.add_provider_form.clear();
-                        apply_provider_model(state, ctx, id.clone(), default_model).await;
+                        apply_provider_model(state, ctx, id.clone(), effective_model).await;
                         state.model_picker_provider = Some(id.clone());
                         state.modal_query.clear();
                         state.modal_selected = 0;
                         state.modal = ActiveModal::ModelPicker;
-                        ctx.spawn_fetch_provider_models(state, &id);
+                        ctx.spawn_fetch_provider_models_with_key(
+                            state,
+                            &id,
+                            if api_key.is_empty() {
+                                None
+                            } else {
+                                Some(api_key)
+                            },
+                        );
                         state.push_toast(
                             format!("Added custom provider '{id}' · loading models…"),
                             false,
@@ -4338,7 +4426,11 @@ async fn handle_slash_command(state: &mut AppState, cmd_line: &str, ctx: &mut Ru
             state.modal_selected = 0;
             state.modal = ActiveModal::ModelPicker;
             if provider_has_api_key(&state.provider, &ctx.cfg)
-                && !state.discovered_models.contains_key(&state.provider)
+                && state.provider != "local-echo"
+                && state
+                    .discovered_models
+                    .get(&state.provider)
+                    .is_none_or(|v| v.len() <= 1)
             {
                 let pid = state.provider.clone();
                 ctx.spawn_fetch_provider_models(state, &pid);

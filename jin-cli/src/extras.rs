@@ -58,7 +58,7 @@ pub fn run_doctor(cfg: &JinConfig, config_path: &Path, fix: bool) -> Result<()> 
         JinConfig::default_skills_dir(),
         JinConfig::default_extensions_dir(),
     ];
-    println!("Jin Agent Doctor (v0.91.0)");
+    println!("Jin Agent Doctor (v{})", env!("CARGO_PKG_VERSION"));
     println!("  OS/Env:           {} | Termux: {}", std::env::consts::OS, is_termux());
     println!("  Keyring backend:  {}", KeyringStore::detected_backend());
     println!("  Config path:      {} (schema v{})", config_path.display(), cfg.schema_version);
@@ -341,7 +341,7 @@ pub async fn run_mcp_command(
 
 /// Checks GitHub Releases for a newer Jin Agent version and optionally prints upgrade instructions.
 pub async fn run_self_update(check_only: bool) -> Result<()> {
-    let current = "0.91.0";
+    let current = env!("CARGO_PKG_VERSION");
     let client = jin_core::build_http_client(None, 12).map_err(|e| anyhow::anyhow!(e))?;
     let resp = client
         .get("https://api.github.com/repos/JINROO1/Jin-Agent/releases/latest")

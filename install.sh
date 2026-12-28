@@ -31,7 +31,7 @@ Jin Agent installer
 
 Environment variables or flags:
   JIN_REPO / --repo <owner/repo>       GitHub repository (default: JINROO1/Jin-Agent)
-  JIN_VERSION / --version <tag|latest> Release tag (e.g. v0.91.0) or "latest"
+  JIN_VERSION / --version <tag|latest> Release tag (e.g. v1.0.2) or "latest"
   JIN_INSTALL_DIR / --dir <path>       Target bin directory (default: ~/.local/bin)
   JIN_LIBC=musl|gnu                    Linux libc variant (default: musl; ignored on Termux/Android)
 EOF

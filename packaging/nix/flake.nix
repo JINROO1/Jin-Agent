@@ -15,7 +15,7 @@
         in {
           default = pkgs.rustPlatform.buildRustPackage {
             pname = "jin-agent";
-            version = "0.91.0";
+            version = "1.0.2";
             src = self;
             cargoLock.lockFile = ./../../Cargo.lock;
             buildAndTestSubdir = "jin-cli";
