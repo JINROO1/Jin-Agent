@@ -167,12 +167,14 @@ impl PermissionRules {
     /// Evaluates whether accessing `path` (read or write) is permitted.
     pub fn check_path(&self, path: &Path, is_write: bool) -> PermissionDecision {
         let normalized_input = normalize_path(path);
-        let text = normalized_input.to_string_lossy().to_ascii_lowercase();
-        if self
-            .deny_paths
-            .iter()
-            .any(|p| !p.is_empty() && text.contains(&p.to_ascii_lowercase()))
-        {
+        let text = normalized_input
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if self.deny_paths.iter().any(|p| {
+            let norm_p = p.replace('\\', "/").to_ascii_lowercase();
+            !norm_p.is_empty() && text.contains(&norm_p)
+        }) {
             return PermissionDecision::Deny;
         }
         if is_write {
