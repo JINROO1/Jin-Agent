@@ -160,3 +160,128 @@ export function detectFileLanguage(path: string): string {
   if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'YAML';
   return 'Text';
 }
+
+/**
+ * Hydrates persisted `jin-core` session messages into renderable UI turns,
+ * pairing `tool` results back onto the preceding assistant turn's tool call cards.
+ */
+export function hydrateSessionTurns(
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant' | 'tool' | 'system';
+    content: string;
+    thinking?: string;
+    tool_calls?: Array<{ id: string; name: string; arguments: string }>;
+    tool_name?: string;
+    tool_call_id?: string;
+    tool_success?: boolean;
+    timestamp: string;
+  }>,
+): Array<{
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  thinking?: string;
+  timestamp: string;
+  toolCalls: Array<{
+    callId: string;
+    tool: string;
+    args: string;
+    status: 'running' | 'ok' | 'error';
+    output: string;
+    progressLines: string[];
+  }>;
+}> {
+  const turns: Array<{
+    id: string;
+    role: 'user' | 'assistant' | 'system';
+    text: string;
+    thinking?: string;
+    timestamp: string;
+    toolCalls: Array<{
+      callId: string;
+      tool: string;
+      args: string;
+      status: 'running' | 'ok' | 'error';
+      output: string;
+      progressLines: string[];
+    }>;
+  }> = [];
+
+  for (const msg of messages) {
+    const timeLabel = formatShortTime(msg.timestamp);
+    if (msg.role === 'tool') {
+      const targetCallId = msg.tool_call_id || '';
+      let matched = false;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const hit = turns[i].toolCalls.find((tc) => tc.callId === targetCallId);
+        if (hit) {
+          hit.status = msg.tool_success === false ? 'error' : 'ok';
+          hit.output = msg.content;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        turns.push({
+          id: msg.id,
+          role: 'assistant',
+          text: '',
+          timestamp: timeLabel,
+          toolCalls: [
+            {
+              callId: targetCallId || msg.id,
+              tool: msg.tool_name || 'tool',
+              args: '',
+              status: msg.tool_success === false ? 'error' : 'ok',
+              output: msg.content,
+              progressLines: [],
+            },
+          ],
+        });
+      }
+      continue;
+    }
+
+    turns.push({
+      id: msg.id,
+      role: msg.role,
+      text: msg.content,
+      thinking: msg.thinking,
+      timestamp: timeLabel,
+      toolCalls: (msg.tool_calls || []).map((tc) => ({
+        callId: tc.id,
+        tool: tc.name,
+        args: tc.arguments,
+        status: 'ok' as const,
+        output: '',
+        progressLines: [],
+      })),
+    });
+  }
+  return turns;
+}
+
+/**
+ * Filters `[desktop]` extension CSS overrides strictly to `--jin-*` custom properties
+ * without dangerous directives like `url(...)` or braces.
+ */
+export function filterSafeDesktopCssVars(vars: Record<string, string>): Record<string, string> {
+  const safe: Record<string, string> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    if (!/^--jin-[a-zA-Z0-9_-]{1,58}$/.test(k)) continue;
+    const clean = v.trim();
+    if (!clean || clean.length > 120) continue;
+    if (/url\(|expression\(|[;{}<>\r\n]/i.test(clean)) continue;
+    safe[k] = clean;
+  }
+  return safe;
+}
+
+export function formatShortTime(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 5);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+

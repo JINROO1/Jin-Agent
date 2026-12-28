@@ -2,7 +2,7 @@
 name = "jin-desktop"
 version = "1.0.2"
 edition = "2021"
-description = "Installable Tauri v2 desktop workbench for Jin Agent sharing jin-core, jin-security, jin-subagent, and target-separated jin-ext."
+description = "Installable Tauri v2 desktop workbench for Jin Agent powered by jin-desktop-host (sharing jin-core, jin-security, jin-subagent, and target-separated jin-ext)."
 license = "Apache-2.0"
 repository = "https://github.com/JINROO1/Jin-Agent"
 
@@ -21,11 +21,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "fs"] }
-jin-core = { path = "../../jin-core" }
-jin-ext = { path = "../../jin-ext" }
-jin-security = { path = "../../jin-security" }
-jin-subagent = { path = "../../jin-subagent" }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync"] }
+jin-desktop-host = { path = "../../jin-desktop-host" }
 
 [profile.release]
 opt-level = 3

@@ -1,20 +1,19 @@
-import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
+import http from 'node:http';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const REAL_ROOT = fs.realpathSync(ROOT);
 const DIST_DIR = path.join(ROOT, 'jin-desktop', 'dist');
 const ASSETS_DIR = path.join(ROOT, 'docs', 'assets');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 
-const ALLOWED_TEXT_EXTS = new Set([
-  '.rs', '.toml', '.md', '.txt', '.sh', '.ps1', '.json', '.ts', '.tsx', '.js', '.css', '.html', '.yml', '.yaml',
-]);
-const SKIP_DIRS = new Set(['target', 'node_modules', '.git', 'dist']);
+const BRIDGE_PORT = Number(process.env.JIN_BRIDGE_PORT || 3089);
+const BRIDGE_HOST = '127.0.0.1';
+const BRIDGE_TOKEN = crypto.randomBytes(32).toString('hex');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -30,121 +29,72 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
-const DOC_REGISTRY = [
-  { path: 'docs/ARCHITECTURE.md', alias: 'architecture', title: 'Dual-Host Architecture (Desktop & Terminal)' },
-  { path: 'docs/DESKTOP_DESIGN.md', alias: 'desktop', title: 'Jin Desktop Design (Tauri v2 & Live Preview)' },
-  { path: 'docs/EXTENSION_GUIDE.md', alias: 'extension', title: 'Extension, WASM, Theme, Panel, Skill & MCP Guide' },
-  { path: 'docs/TUI_DESIGN.md', alias: 'tui', title: 'Neo-Terminal TUI Design (Themes, 23 Modals, i18n)' },
-  { path: 'docs/USER_GUIDE.md', alias: 'user', title: 'User Guide (CLI, TUI, Providers, Agents, Termux)' },
-  { path: 'README.md', alias: 'readme', title: 'Jin Agent Overview' },
-];
+let bridgeChild = null;
+let bridgeReady = false;
 
-function listWorkspaceFiles(dir = ROOT, out = []) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  entries.sort((a, b) => {
-    if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      listWorkspaceFiles(full, out);
-    } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
-      if (!ALLOWED_TEXT_EXTS.has(ext) && entry.name !== 'Cargo.toml') continue;
-      if (entry.name === 'server.mjs' || entry.name === 'package-lock.json') continue;
-      const stat = fs.statSync(full);
-      const rel = path.relative(ROOT, full).replace(/\\/g, '/');
-      out.push({ path: rel, bytes: stat.size });
-    }
-  }
-  return out;
+function findBridgeBinary() {
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const candidates = [
+    path.join(ROOT, 'target', 'release', `jin-desktop-bridge${ext}`),
+    path.join(ROOT, 'target', 'debug', `jin-desktop-bridge${ext}`),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
-function readWorkspaceSummary() {
-  const files = listWorkspaceFiles();
-  const cargoPath = path.join(ROOT, 'Cargo.toml');
-  let version = '1.0.2';
-  const crateNames = [];
-  if (fs.existsSync(cargoPath)) {
-    const raw = fs.readFileSync(cargoPath, 'utf8');
-    const verMatch = raw.match(/^\s*version\s*=\s*"([^"]+)"/m);
-    if (verMatch) version = verMatch[1];
-    const membersMatch = raw.match(/members\s*=\s*\[([\s\S]*?)\]/);
-    if (membersMatch) {
-      for (const m of membersMatch[1].matchAll(/"([^"]+)"/g)) {
-        crateNames.push(m[1]);
-      }
-    }
+function startBridgeIfAvailable() {
+  const bin = findBridgeBinary();
+  if (!bin) {
+    console.warn('jin-desktop-bridge binary not built; /api/* requires cargo build -p jin-desktop-host --bin jin-desktop-bridge');
+    return;
   }
-  if (fs.existsSync(path.join(ROOT, 'jin-desktop'))) {
-    crateNames.push('jin-desktop');
-  }
-  const crates = crateNames.map((name) => {
-    const crateFiles = files.filter((f) => f.path.startsWith(`${name}/`));
-    return {
-      name,
-      files: crateFiles.length,
-      rsFiles: crateFiles.filter((f) => f.path.endsWith('.rs')).length,
-      bytes: crateFiles.reduce((acc, f) => acc + f.bytes, 0),
-    };
+  bridgeChild = spawn(bin, [], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      JIN_BRIDGE_PORT: String(BRIDGE_PORT),
+      JIN_BRIDGE_TOKEN: BRIDGE_TOKEN,
+      JIN_WORKSPACE_ROOT: ROOT,
+    },
   });
-  return {
-    name: 'Jin Agent',
-    version,
-    crates,
-    totalFiles: files.length,
-    rustFiles: files.filter((f) => f.path.endsWith('.rs')).length,
-    files,
-  };
+  bridgeChild.stdout.on('data', (d) => process.stdout.write(`[bridge] ${d}`));
+  bridgeChild.stderr.on('data', (d) => process.stderr.write(`[bridge] ${d}`));
+  bridgeChild.on('exit', (code) => {
+    bridgeReady = false;
+    bridgeChild = null;
+    console.warn(`jin-desktop-bridge exited with code ${code}`);
+  });
+  bridgeReady = true;
 }
 
-function safeReadTextFile(baseDir, realBaseDir, relPath) {
-  if (!relPath || typeof relPath !== 'string' || relPath.includes('\0')) {
-    return { status: 400, error: 'Invalid path' };
+function cleanupBridge() {
+  if (bridgeChild) {
+    try {
+      bridgeChild.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    bridgeChild = null;
   }
-  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const parts = normalized.split('/');
-  if (parts.some((p) => !p || p === '.' || p === '..' || p.startsWith('.') || SKIP_DIRS.has(p))) {
-    return { status: 403, error: 'Path not allowed' };
-  }
-  const ext = path.extname(normalized).toLowerCase();
-  if (!ALLOWED_TEXT_EXTS.has(ext)) {
-    return { status: 403, error: 'File type not allowed' };
-  }
-  const resolved = path.resolve(baseDir, normalized);
-  if (!resolved.startsWith(realBaseDir + path.sep)) {
-    return { status: 403, error: 'Path outside workspace' };
-  }
-  let stat;
-  try {
-    stat = fs.lstatSync(resolved);
-  } catch {
-    return { status: 404, error: 'File not found' };
-  }
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    return { status: 403, error: 'Not a regular file' };
-  }
-  let real;
-  try {
-    real = fs.realpathSync(resolved);
-  } catch {
-    return { status: 404, error: 'File not found' };
-  }
-  if (!real.startsWith(realBaseDir + path.sep)) {
-    return { status: 403, error: 'Path outside workspace' };
-  }
-  if (stat.size > 512 * 1024) {
-    return { status: 413, error: 'File too large to preview' };
-  }
-  return { status: 200, path: normalized, bytes: stat.size, content: fs.readFileSync(real, 'utf8') };
+}
+
+process.on('SIGINT', () => {
+  cleanupBridge();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  cleanupBridge();
+  process.exit(0);
+});
+process.on('exit', cleanupBridge);
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
 }
 
 function serveStaticConfined(res, method, baseDir, reqRelPath) {
@@ -154,7 +104,12 @@ function serveStaticConfined(res, method, baseDir, reqRelPath) {
   } catch {
     return false;
   }
-  const cleanRel = decodeURIComponent(reqRelPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  let cleanRel;
+  try {
+    cleanRel = decodeURIComponent(reqRelPath).replace(/\\/g, '/').replace(/^\/+/, '');
+  } catch {
+    return false;
+  }
   if (cleanRel.includes('\0')) return false;
   const parts = cleanRel.split('/').filter(Boolean);
   if (parts.some((p) => p === '.' || p === '..' || p.startsWith('.'))) return false;
@@ -184,124 +139,118 @@ function serveStaticConfined(res, method, baseDir, reqRelPath) {
   return true;
 }
 
-function scanExtensionsDir(dir, hostTarget) {
-  const results = [];
-  if (!fs.existsSync(dir)) return results;
-  let entries = [];
+function isMutationMethod(method) {
+  return method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+}
+
+function checkSameOriginOrHeader(req) {
+  if (req.headers['x-jin-client'] === 'desktop') return true;
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (!origin || !host) return false;
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    const parsed = new URL(origin);
+    return parsed.host === host;
   } catch {
-    return results;
+    return false;
   }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const manifestPath = path.join(dir, entry.name, 'extension.toml');
-    if (!fs.existsSync(manifestPath)) continue;
-    try {
-      const raw = fs.readFileSync(manifestPath, 'utf8');
-      const name = raw.match(/^\s*name\s*=\s*"([^"]+)"/m)?.[1] || entry.name;
-      const version = raw.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1] || '0.0.0';
-      const description = raw.match(/^\s*description\s*=\s*"([^"]*)"/m)?.[1] || '';
-      const explicitTarget = raw.match(/^\s*target\s*=\s*"(tui|desktop|both)"/m)?.[1];
-      const hasDesktopUi = /^\s*\[desktop\]/m.test(raw);
-      const hasTuiUi = /^\s*(\[ui\]|\[\[(widgets|touch_buttons|panels|commands|keybindings|themes)\]\])/m.test(raw);
-      const toolsCount = (raw.match(/^\s*\[\[tools\]\]/gm) || []).length;
-      const providersCount = (raw.match(/^\s*\[\[providers\]\]/gm) || []).length;
-      const effective =
-        explicitTarget ||
-        (hasTuiUi && !hasDesktopUi ? 'tui' : hasDesktopUi && !hasTuiUi ? 'desktop' : 'both');
-      if (effective !== 'both' && effective !== hostTarget) continue;
-      results.push({
-        name,
-        version,
-        description,
-        target: effective,
-        trustState: 'pending',
-        capabilities: [],
-        toolsCount,
-        providersCount,
-        hasDesktopUi,
-        hasTuiUi,
-        sourceDir: dir,
-      });
-    } catch {
-      // ignore malformed manifests
-    }
-  }
-  return results;
 }
 
-function readSeparatedExtensions() {
-  const jinHome = path.join(os.homedir(), '.jin', 'agent');
-  const desktopDir = path.join(jinHome, 'desktop-extensions');
-  const terminalDir = path.join(jinHome, 'extensions');
-  const deskFound = scanExtensionsDir(desktopDir, 'desktop');
-  const tuiFound = scanExtensionsDir(terminalDir, 'tui');
-
-  const desktopExtensions = deskFound.filter((e) => e.target === 'desktop' || e.hasDesktopUi);
-  const terminalExtensions = tuiFound.filter((e) => e.target === 'tui' || e.hasTuiUi);
-  const sharedMap = new Map();
-  for (const e of [...deskFound, ...tuiFound]) {
-    if (e.target === 'both' && !e.hasDesktopUi && !e.hasTuiUi) {
-      sharedMap.set(e.name, e);
-    }
+function proxyToBridge(req, res, targetPath, isSse = false, attempt = 0) {
+  if (!bridgeReady && !bridgeChild) {
+    return sendJson(res, 503, {
+      error: 'Jin Rust bridge daemon is not running. Build it with: cargo build -p jin-desktop-host --bin jin-desktop-bridge',
+    });
   }
-  return {
-    desktopDir,
-    terminalDir,
-    desktopExtensions,
-    terminalExtensions,
-    sharedFunctional: Array.from(sharedMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+  const headers = {
+    Authorization: `Bearer ${BRIDGE_TOKEN}`,
   };
-}
+  if (req.headers['content-type']) {
+    headers['Content-Type'] = req.headers['content-type'];
+  }
+  if (req.headers['content-length']) {
+    headers['Content-Length'] = req.headers['content-length'];
+  }
 
-function sendJson(res, status, payload) {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
+  const upstream = http.request(
+    {
+      hostname: BRIDGE_HOST,
+      port: BRIDGE_PORT,
+      path: targetPath,
+      method: req.method,
+      headers,
+      timeout: isSse ? 0 : 120_000,
+    },
+    (upRes) => {
+      const outHeaders = {
+        'Content-Type': upRes.headers['content-type'] || (isSse ? 'text/event-stream' : 'application/json; charset=utf-8'),
+        'Cache-Control': isSse ? 'no-cache' : 'no-store',
+      };
+      if (isSse) {
+        outHeaders.Connection = 'keep-alive';
+        outHeaders['X-Accel-Buffering'] = 'no';
+      }
+      res.writeHead(upRes.statusCode || 502, outHeaders);
+      upRes.pipe(res);
+    },
+  );
+
+  upstream.on('error', (err) => {
+    if (err.code === 'ECONNREFUSED' && attempt < 15 && req.method === 'GET') {
+      setTimeout(() => proxyToBridge(req, res, targetPath, isSse, attempt + 1), 150);
+      return;
+    }
+    if (!res.headersSent) {
+      sendJson(res, 502, { error: `Bridge connection failed: ${err.message}` });
+    } else {
+      res.end();
+    }
   });
-  res.end(body);
+
+  req.on('close', () => {
+    if (isSse) upstream.destroy();
+  });
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    upstream.end();
+  } else {
+    req.pipe(upstream);
+  }
 }
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+
+  if (url.pathname === '/healthz') {
+    return sendJson(res, 200, { ok: true, bridge: bridgeReady });
+  }
+
+  // Real SSE stream from jin-desktop-bridge (jin-core AgentEvent + Approvals + PreviewReload).
+  if (url.pathname === '/api/events') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
+    return proxyToBridge(req, res, '/events', true);
+  }
+
+  // Confined preview asset route served through the Rust DesktopHost.
+  if (url.pathname.startsWith('/preview-fs/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+    const rel = url.pathname.slice('/preview-fs/'.length);
+    return proxyToBridge(req, res, `/preview/asset?path=${encodeURIComponent(rel)}`, false);
+  }
+
+  // All real /api/* endpoints proxy directly to the pure-Rust jin-desktop-bridge.
+  if (url.pathname.startsWith('/api/')) {
+    if (isMutationMethod(req.method) && !checkSameOriginOrHeader(req)) {
+      return sendJson(res, 403, { error: 'Missing required X-Jin-Client header or matching origin.' });
+    }
+    const bridgePath = url.pathname.slice('/api'.length) + url.search;
+    return proxyToBridge(req, res, bridgePath, false);
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return sendJson(res, 405, { error: 'Method not allowed' });
-  }
-  if (url.pathname === '/healthz') {
-    return sendJson(res, 200, { ok: true });
-  }
-  if (url.pathname === '/api/workspace') {
-    return sendJson(res, 200, readWorkspaceSummary());
-  }
-  if (url.pathname === '/api/file') {
-    const result = safeReadTextFile(ROOT, REAL_ROOT, url.searchParams.get('path') || '');
-    if (result.status !== 200) return sendJson(res, result.status, { error: result.error });
-    return sendJson(res, 200, result);
-  }
-  if (url.pathname === '/api/docs') {
-    const list = DOC_REGISTRY.filter((d) => fs.existsSync(path.join(ROOT, d.path))).map((d) => ({
-      ...d,
-      bytes: fs.statSync(path.join(ROOT, d.path)).size,
-    }));
-    return sendJson(res, 200, list);
-  }
-  if (url.pathname === '/api/doc') {
-    const key = (url.searchParams.get('key') || '').trim().toLowerCase();
-    const doc = DOC_REGISTRY.find((d) => d.alias === key || d.path.toLowerCase() === key);
-    if (!doc) return sendJson(res, 404, { error: `Unknown doc '${key}'` });
-    const full = path.join(ROOT, doc.path);
-    if (!fs.existsSync(full)) return sendJson(res, 404, { error: 'Doc file missing' });
-    return sendJson(res, 200, {
-      path: doc.path,
-      alias: doc.alias,
-      title: doc.title,
-      content: fs.readFileSync(full, 'utf8'),
-    });
-  }
-  if (url.pathname === '/api/extensions') {
-    return sendJson(res, 200, readSeparatedExtensions());
   }
 
   // Local documentation mockup assets (strictly confined under docs/assets/).
@@ -323,6 +272,8 @@ const server = http.createServer((req, res) => {
     error: 'Jin Desktop frontend not built yet. Run npm run build.',
   });
 });
+
+startBridgeIfAvailable();
 
 server.listen(PORT, HOST, () => {
   console.log(`Jin Desktop workspace server listening on http://${HOST}:${PORT}`);

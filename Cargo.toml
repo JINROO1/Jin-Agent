@@ -8,6 +8,7 @@ members = [
     "jin-sdk",
     "jin-tui",
     "jin-cli",
+    "jin-desktop-host",
 ]
 resolver = "2"
 

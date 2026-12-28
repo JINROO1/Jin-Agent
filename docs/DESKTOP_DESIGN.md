@@ -31,54 +31,39 @@ This document is **embedded inside the Jin Agent binary** via `self_docs` (`alia
 
 | Zone | Width / Behavior | Purpose |
 | --- | --- | --- |
-| **Left Navigation Rail** | `244px` fixed (`lg+`), slide-over drawer on narrow widths | Navigation across `Workbench`, `Files`, `Docs`, `Desktop Extensions`, `Terminal Extensions`, and `Architecture`, plus Appearance switcher and runtime version (`Tauri v2` / `Web Preview`). |
-| **Workbench (Center)** | Flexible (`min-w-0 flex-1`), collapses to `310px` rail when Live Preview is expanded | Agent transcript, crisp unified diffs, file lists, `"Preview"` / `"Open full canvas"` triggers, and bottom prompt composer. |
-| **Live Preview (Right)** | `400px–460px` docked in `split` mode; expands to full main canvas in `expanded` mode; toggleable via `hidden` mode or `Ctrl+Shift+P` | Renders generated project UIs, editable live HTML source, or validated `localhost` dev servers with `Desktop (Fluid)`, `Tablet (768px)`, and `Mobile (390px)` presets. |
+| **Left Navigation Rail** | `244px` fixed (`lg+`), slide-over drawer on narrow widths | Navigation across `Workbench`, `Files`, `Docs`, `Providers`, `Desktop Extensions`, `Terminal Extensions`, and `Architecture`, plus Appearance switcher and runtime label (`Tauri v2` / `Web Preview`). |
+| **Workbench (Center)** | Flexible (`min-w-0 flex-1`), collapses to `310px` rail when Live Preview is expanded | Real streaming `jin-core` transcript, collapsible reasoning & tool execution cards, compact unified diffs, interactive permission approval banner (`Allow once` / `Allow session` / `Always allow` / `Deny`), persistent **Sessions** drawer (new, open, rename, fork, delete, Markdown export, compact, checkpoint undo), trusted extension toolbar actions, and prompt composer with live Stop/Cancel. |
+| **Live Preview (Right)** | `400px–460px` docked in `split` mode; expands to full main canvas in `expanded` mode; toggleable via `hidden` mode or `Ctrl+Shift+P` | Renders workspace HTML files (via confined `/preview-fs/`), supervised local dev servers (`npm run dev|preview|start|serve`), editable live HTML buffer, or optional sandbox samples across `Desktop (Fluid)`, `Tablet (768px)`, and `Mobile (390px)` presets. Automatically reloads when the agent emits `FileChanged`. |
 
 ## 4. Expandable Live Preview Contract
 
 - **Modes**: `split` (mini docked pane), `expanded` (dominant preview canvas with slim session rail), `hidden`.
 - **Keyboard Shortcut**: `Ctrl+Shift+P` / `Cmd+Shift+P` toggles `split` ↔ `expanded`.
 - **Sources**:
-  - Generated HTML project templates (sandboxed `srcDoc`).
-  - Live inline HTML buffer editor (`Code2` / `Eye` toggle).
-  - Local dev server URL (`http://localhost:*` or `http://127.0.0.1:*` by default; explicit opt-in checkbox for remote `https://`).
-- **Reload**: Clean iframe remount preserving active viewport width.
+  - Detected workspace `.html` files served safely through `DesktopHost::read_preview_asset`.
+  - Supervised allowlisted local dev server scripts (`dev`, `preview`, `start`, `serve`) or discovered localhost ports (`http://localhost:*` / `http://127.0.0.1:*` by default; explicit opt-in checkbox for remote `https://`).
+  - Live inline HTML buffer editor (`Code2` / `Eye` toggle) and optional sandbox sample previews.
+- **Auto-Reload**: Subscribes to `HostEvent::PreviewReload` emitted by `jin-desktop-host` whenever an agent tool writes, edits, or rolls back a file.
 
 ## 5. Desktop Extensions (`~/.jin/agent/desktop-extensions/`)
 
-Desktop extensions use `target = "desktop"` and the `[desktop]` section in `extension.toml`:
+Desktop extensions use `target = "desktop"` and the `[desktop]` section in `extension.toml`. Once trusted in **Desktop Extensions** (persisted in `~/.jin/agent/extensions_trust.toml`), `jin-desktop-host` safely loads:
 
-```toml
-name = "design-tokens"
-version = "0.1.0"
-target = "desktop"
-description = "Inspect active CSS variables beside the preview"
-
-[desktop]
-accent_color = "#2dd4bf"
-preview_layout = "split"
-
-[desktop.css_vars]
---jin-accent = "#2dd4bf"
-
-[[desktop.dock_panels]]
-id = "tokens"
-title = "Design Tokens"
-zone = "inspector"
-description = "Inspect active palette variables"
-
-[[desktop.toolbar_actions]]
-label = "Audit"
-action = "tokens"
-tooltip = "Open Design Tokens panel"
-```
+- Validated `accent_color` hex tokens and allowlisted `--jin-*` CSS custom properties (`url(...)`, braces, and semicolons are blocked).
+- Toolbar action buttons (`panel:<id>`, `preview:expand`, `preview:split`).
+- Confined HTML dock panels (`entry = "panel.html"`) rendered inside a sandboxed iframe modal.
 
 Terminal UI extensions (`[ui]`, `[[widgets]]`, `[[touch_buttons]]`, `[[commands]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`) are never loaded into Jin Desktop. Shared functional extensions (`[[tools]]`, `[[providers]]`) work on both hosts.
 
 ## 6. Local Development & Verification
 
 ```bash
+# Run pure-Rust desktop host unit tests (real Agent loop, approvals, sessions, extensions, preview)
+cargo test -p jin-desktop-host --lib
+
+# Build the loopback Rust bridge daemon used by the browser workbench
+npm run build:bridge
+
 # Run unit tests for decoupled frontend logic
 npm run test:desktop
 

@@ -5,6 +5,7 @@ import {
   Layers,
   MessageSquareCode,
   PanelLeftClose,
+  SlidersHorizontal,
   TerminalSquare,
 } from 'lucide-react';
 import type { NavView, ThemeId } from '../types';
@@ -24,6 +25,7 @@ const NAV_ITEMS: { id: NavView; label: string; icon: typeof MessageSquareCode }[
   { id: 'workbench', label: 'Workbench', icon: MessageSquareCode },
   { id: 'files', label: 'Files', icon: FolderCode },
   { id: 'docs', label: 'Docs', icon: BookOpen },
+  { id: 'providers', label: 'Providers', icon: SlidersHorizontal },
   { id: 'desktop-ext', label: 'Desktop Extensions', icon: Blocks },
   { id: 'terminal-ext', label: 'Terminal Extensions', icon: TerminalSquare },
   { id: 'architecture', label: 'Architecture', icon: Layers },

@@ -8,6 +8,7 @@
     "start": "node server.mjs",
     "build": "vite build --config jin-desktop/vite.config.ts && node --check server.mjs",
     "build:desktop": "vite build --config jin-desktop/vite.config.ts",
+    "build:bridge": "cargo build -p jin-desktop-host --bin jin-desktop-bridge",
     "test:desktop": "npx --yes tsx --test jin-desktop/src/utils/workbench.test.ts",
     "lint": "node --check server.mjs && tsc --noEmit -p jin-desktop/tsconfig.json"
   },

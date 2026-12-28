@@ -1,20 +1,31 @@
 import { useEffect, useState } from 'react';
 import { Blocks, ShieldCheck, TerminalSquare } from 'lucide-react';
-import type { ExtensionSummary, SeparatedExtensionsReport } from '../types';
-import { fetchSeparatedExtensions } from '../utils/bridge';
+import type {
+  DesktopPanelRuntime,
+  ExtensionSummary,
+  ExtensionTrustAction,
+  SeparatedExtensionsReport,
+} from '../types';
+import { fetchSeparatedExtensions, setExtensionTrust } from '../utils/bridge';
 
 interface ExtensionsViewProps {
   mode: 'desktop' | 'terminal';
+  onReportUpdated?: (report: SeparatedExtensionsReport) => void;
+  onOpenPanel?: (panel: DesktopPanelRuntime) => void;
 }
 
 function ExtensionTable({
   rows,
   emptyTitle,
   emptyBody,
+  busyName,
+  onTrustAction,
 }: {
   rows: ExtensionSummary[];
   emptyTitle: string;
   emptyBody: string;
+  busyName: string | null;
+  onTrustAction: (name: string, action: ExtensionTrustAction) => void;
 }) {
   if (rows.length === 0) {
     return (
@@ -56,51 +67,98 @@ function ExtensionTable({
             <th className="px-4 py-2.5 font-medium">Target</th>
             <th className="px-4 py-2.5 font-medium">Trust</th>
             <th className="px-4 py-2.5 font-medium">Description</th>
-            <th className="px-4 py-2.5 text-right font-medium">Tools</th>
+            <th className="px-4 py-2.5 text-right font-medium">Actions</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((ext) => (
-            <tr
-              key={`${ext.target}-${ext.name}`}
-              className="border-b last:border-b-0"
-              style={{ borderColor: 'var(--jin-border)' }}
-            >
-              <td className="px-4 py-3 font-medium" style={{ color: 'var(--jin-fg)' }}>
-                {ext.name}
-                <span className="ml-2 font-mono text-[12px]" style={{ color: 'var(--jin-subtle)' }}>
-                  v{ext.version}
-                </span>
-              </td>
-              <td className="px-4 py-3 font-mono text-[12px]" style={{ color: 'var(--jin-accent)' }}>
-                {ext.target}
-              </td>
-              <td className="px-4 py-3 font-mono text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-                {ext.trustState}
-              </td>
-              <td className="px-4 py-3" style={{ color: 'var(--jin-muted)' }}>
-                {ext.description || 'No description'}
-              </td>
-              <td className="px-4 py-3 text-right font-mono text-[12px]" style={{ color: 'var(--jin-fg)' }}>
-                {ext.toolsCount}
-              </td>
-            </tr>
-          ))}
+          {rows.map((ext) => {
+            const busy = busyName === ext.name;
+            const isTrusted = ext.trustState === 'trusted';
+            const isKilled = ext.trustState === 'killed';
+            return (
+              <tr
+                key={`${ext.target}-${ext.name}`}
+                className="border-b last:border-b-0"
+                style={{ borderColor: 'var(--jin-border)' }}
+              >
+                <td className="px-4 py-3 font-medium" style={{ color: 'var(--jin-fg)' }}>
+                  {ext.name}
+                  <span className="ml-2 font-mono text-[12px]" style={{ color: 'var(--jin-subtle)' }}>
+                    v{ext.version}
+                  </span>
+                </td>
+                <td className="px-4 py-3 font-mono text-[12px]" style={{ color: 'var(--jin-accent)' }}>
+                  {ext.target}
+                </td>
+                <td
+                  className="px-4 py-3 font-mono text-[12px]"
+                  style={{
+                    color: isTrusted
+                      ? 'var(--jin-ok)'
+                      : isKilled
+                        ? 'var(--jin-err)'
+                        : 'var(--jin-muted)',
+                  }}
+                >
+                  {ext.trustState}
+                </td>
+                <td className="px-4 py-3" style={{ color: 'var(--jin-muted)' }}>
+                  {ext.description || 'No description'}
+                </td>
+                <td className="px-4 py-3 text-right">
+                  <div className="inline-flex items-center gap-1.5">
+                    {!isTrusted && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onTrustAction(ext.name, 'trust')}
+                        className="rounded border px-2.5 py-1 text-[12px] font-medium whitespace-nowrap disabled:opacity-40"
+                        style={{
+                          borderColor: 'var(--jin-accent)',
+                          color: 'var(--jin-accent)',
+                        }}
+                      >
+                        Trust
+                      </button>
+                    )}
+                    {!isKilled && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onTrustAction(ext.name, 'kill')}
+                        className="rounded border px-2.5 py-1 text-[12px] font-medium whitespace-nowrap disabled:opacity-40"
+                        style={{
+                          borderColor: 'var(--jin-border)',
+                          color: 'var(--jin-muted)',
+                        }}
+                      >
+                        Disable
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
 }
 
-export function ExtensionsView({ mode }: ExtensionsViewProps) {
+export function ExtensionsView({ mode, onReportUpdated, onOpenPanel }: ExtensionsViewProps) {
   const [report, setReport] = useState<SeparatedExtensionsReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busyName, setBusyName] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     fetchSeparatedExtensions()
       .then((res) => {
-        if (!cancelled) setReport(res);
+        if (!cancelled) {
+          setReport(res);
+          onReportUpdated?.(res);
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(String(err));
@@ -108,13 +166,28 @@ export function ExtensionsView({ mode }: ExtensionsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [mode, onReportUpdated]);
+
+  const handleTrustAction = async (name: string, action: ExtensionTrustAction) => {
+    setBusyName(name);
+    setError(null);
+    try {
+      const updated = await setExtensionTrust(name, action);
+      setReport(updated);
+      onReportUpdated?.(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyName(null);
+    }
+  };
 
   const isDesktop = mode === 'desktop';
   const rows = isDesktop
     ? report?.desktopExtensions ?? []
     : report?.terminalExtensions ?? [];
   const sharedRows = report?.sharedFunctional ?? [];
+  const dockPanels = report?.desktopUi?.dockPanels ?? [];
 
   return (
     <section
@@ -156,7 +229,7 @@ export function ExtensionsView({ mode }: ExtensionsViewProps) {
               </h2>
               <p className="mt-1 text-[13px] leading-relaxed" style={{ color: 'var(--jin-muted)' }}>
                 {isDesktop
-                  ? 'Desktop extensions declare [desktop] (accent tokens, CSS custom properties, dockable inspector panels, toolbar actions, and preview layout). Terminal widgets, touch buttons, and ratatui chrome never load here.'
+                  ? 'Trusted desktop extensions apply safe --jin-* CSS tokens, register toolbar actions, and open sandboxed dock panels. Trust state persists in ~/.jin/agent/extensions_trust.toml.'
                   : 'Terminal extensions declare [ui], [[widgets]], [[commands]], [[touch_buttons]], [[keybindings]], [[themes]], and [[panels]] for jin-tui. Desktop [desktop] panels never load in the terminal.'}
               </p>
             </div>
@@ -174,6 +247,8 @@ export function ExtensionsView({ mode }: ExtensionsViewProps) {
             </h3>
             <ExtensionTable
               rows={rows}
+              busyName={busyName}
+              onTrustAction={handleTrustAction}
               emptyTitle={
                 isDesktop
                   ? 'No desktop UI extensions installed yet'
@@ -187,6 +262,40 @@ export function ExtensionsView({ mode }: ExtensionsViewProps) {
             />
           </div>
 
+          {isDesktop && dockPanels.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="text-[13px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
+                Active desktop dock panels
+              </h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {dockPanels.map((panel) => (
+                  <button
+                    key={`${panel.extensionName}-${panel.id}`}
+                    type="button"
+                    onClick={() => onOpenPanel?.(panel)}
+                    className="rounded-lg border p-4 text-left transition-colors"
+                    style={{
+                      backgroundColor: 'var(--jin-surface)',
+                      borderColor: 'var(--jin-border)',
+                    }}
+                  >
+                    <div className="text-[13px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
+                      {panel.title}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[12px]" style={{ color: 'var(--jin-subtle)' }}>
+                      {panel.extensionName} · {panel.zone}
+                    </div>
+                    {panel.description && (
+                      <p className="mt-2 text-[12px]" style={{ color: 'var(--jin-muted)' }}>
+                        {panel.description}
+                      </p>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4" style={{ color: 'var(--jin-muted)' }} />
@@ -199,51 +308,11 @@ export function ExtensionsView({ mode }: ExtensionsViewProps) {
             </p>
             <ExtensionTable
               rows={sharedRows}
+              busyName={busyName}
+              onTrustAction={handleTrustAction}
               emptyTitle="No shared functional extensions discovered"
               emptyBody="Tools, custom LLM providers, MCP servers, and SKILL.md workflows work identically on both Terminal and Desktop once trusted."
             />
-          </div>
-
-          <div
-            className="rounded-lg border p-4 font-mono text-[12px] leading-6"
-            style={{
-              backgroundColor: 'var(--jin-surface)',
-              borderColor: 'var(--jin-border)',
-              color: 'var(--jin-fg)',
-            }}
-          >
-            <div className="mb-2 text-[12px] font-semibold" style={{ color: 'var(--jin-muted)' }}>
-              {isDesktop
-                ? 'Sample ~/.jin/agent/desktop-extensions/my-panel/extension.toml'
-                : 'Sample ~/.jin/agent/extensions/my-widget/extension.toml'}
-            </div>
-            <pre className="overflow-x-auto whitespace-pre jin-scroll">
-              {isDesktop
-                ? `name = "design-tokens"
-version = "0.1.0"
-target = "desktop"
-description = "Inspect live CSS tokens beside the preview"
-
-[desktop]
-accent_color = "#2dd4bf"
-preview_layout = "split"
-
-[[desktop.dock_panels]]
-id = "tokens"
-title = "Design Tokens"
-zone = "inspector"
-description = "Inspect active palette variables"`
-                : `name = "git-status-bar"
-version = "0.1.0"
-target = "tui"
-description = "Show active branch inside terminal status bar"
-
-[[widgets]]
-id = "branch"
-slot = "status_bar"
-text = "branch:{branch}"
-order = 10`}
-            </pre>
           </div>
         </div>
       </div>

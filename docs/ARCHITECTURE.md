@@ -49,9 +49,10 @@ flowchart TB
 | `jin-sdk` | `jin-sdk/` | Embeddable Rust SDK for external integrations. |
 | `jin-tui` | `jin-tui/` | Terminal UI built with `ratatui` + `crossterm`, 29+ themes, AMOLED mode, Termux compact layout, EN/ES i18n. |
 | `jin-cli` | `jin-cli/` | Single CLI binary (`jin`) for headless prompts, diagnostics, MCP serving, and launching `jin-tui`. |
-| `jin-desktop` | `jin-desktop/` | Standalone Tauri v2 desktop app (React frontend + `src-tauri/` Rust shell) reusing the shared crates without adding GTK/WebKit requirements to headless CLI/Termux builds. |
+| `jin-desktop-host` | `jin-desktop-host/` | Pure-Rust desktop runtime engine (`DesktopHost`) with zero GTK/WebKit dependency: wraps `jin-core::Agent` streaming, `ApprovalBroker`, `SessionManager`, `JinConfig` / keyring vault, live `/models` discovery, `ExtensionTrustStore` + sanitized `[desktop]` UI loader, and `PreviewProcessSupervisor`. Also ships the loopback `jin-desktop-bridge` HTTP/SSE daemon. |
+| `jin-desktop` | `jin-desktop/` | Standalone Tauri v2 desktop app (React frontend + thin `src-tauri/` adapter delegating every IPC command to `jin-desktop-host`) for Windows, macOS, and Linux installers. |
 
-> **Why `jin-desktop/src-tauri` is standalone (outside root `Cargo.toml` `members`):** headless Linux containers and Termux/Android environments do not ship GTK/WebKit2GTK development headers. Keeping `src-tauri` as a standalone crate referencing `../../jin-core`, `../../jin-ext`, `../../jin-security`, and `../../jin-subagent` by path guarantees `cargo check --workspace` and static musl CLI builds continue working everywhere while `.github/workflows/desktop-release.yml` builds native installers on Windows, macOS, and Ubuntu.
+> **Why `jin-desktop-host` is separate from `jin-desktop/src-tauri`:** headless Linux containers and Termux/Android environments do not ship GTK/WebKit2GTK development headers. Keeping all real desktop backend logic inside `jin-desktop-host` lets `cargo test -p jin-desktop-host`, `cargo check --workspace`, and the live browser bridge (`jin-desktop-bridge`) compile and run everywhere, while `jin-desktop/src-tauri` remains a thin native Tauri v2 wrapper built by `.github/workflows/desktop-release.yml`.
 
 ## 3. Extension Target Separation (`jin-ext`)
 

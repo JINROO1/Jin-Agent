@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectFileLanguage,
+  filterSafeDesktopCssVars,
   filterWorkspaceFiles,
   formatBytes,
   getPreviewDeviceWidth,
+  hydrateSessionTurns,
   isSafeRelativePath,
   parseUnifiedDiff,
   partitionExtensions,
@@ -112,3 +114,46 @@ test('isSafeRelativePath rejects traversal and hidden paths', () => {
   assert.equal(isSafeRelativePath('node_modules/pkg/index.js'), false);
   assert.equal(detectFileLanguage('docs/ARCHITECTURE.md'), 'Markdown');
 });
+
+test('hydrateSessionTurns pairs tool outputs onto assistant tool call cards', () => {
+  const turns = hydrateSessionTurns([
+    {
+      id: 'u1',
+      role: 'user',
+      content: 'List files',
+      timestamp: '2026-12-28T10:00:00Z',
+    },
+    {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Checking workspace...',
+      tool_calls: [{ id: 'c1', name: 'ls', arguments: '{}' }],
+      timestamp: '2026-12-28T10:00:01Z',
+    },
+    {
+      id: 't1',
+      role: 'tool',
+      content: 'Cargo.toml\njin-core/',
+      tool_name: 'ls',
+      tool_call_id: 'c1',
+      tool_success: true,
+      timestamp: '2026-12-28T10:00:02Z',
+    },
+  ]);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].toolCalls.length, 1);
+  assert.equal(turns[1].toolCalls[0].tool, 'ls');
+  assert.equal(turns[1].toolCalls[0].output, 'Cargo.toml\njin-core/');
+  assert.equal(turns[1].toolCalls[0].status, 'ok');
+});
+
+test('filterSafeDesktopCssVars allows only safe --jin-* custom properties', () => {
+  const out = filterSafeDesktopCssVars({
+    '--jin-accent': '#2dd4bf',
+    '--bad-var': '#fff',
+    '--jin-evil': 'url(https://evil.example/a)',
+    '--jin-semi': '#fff; color: red',
+  });
+  assert.deepEqual(out, { '--jin-accent': '#2dd4bf' });
+});
+
