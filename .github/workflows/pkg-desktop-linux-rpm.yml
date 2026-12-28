@@ -33,7 +33,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -62,7 +61,7 @@ jobs:
 
       - name: Install Node deps & build Tauri .rpm bundle
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
           cd jin-desktop
           npx --yes @tauri-apps/cli@2 build --ci --bundles rpm
 
