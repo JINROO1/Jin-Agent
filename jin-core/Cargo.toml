@@ -5,7 +5,6 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Core agent loop, 40+ LLM providers, built-in/extended/memory tools, sessions, config, and context compaction for Jin Agent."
 
 [dependencies]
