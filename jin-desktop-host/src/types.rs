@@ -1,4 +1,4 @@
-//! Serializable DTOs shared by `jin-desktop-host`, the Tauri v2 adapter, and the loopback bridge.
+//! Serializable DTOs shared by `jin-desktop-host`, the Pure-Rust `jin-desktop` binary, and the loopback bridge.
 
 use jin_core::{AgentEvent, Message, ThinkingLevel};
 use serde::{Deserialize, Serialize};

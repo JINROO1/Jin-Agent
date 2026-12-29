@@ -2,7 +2,7 @@
 
 Lista viva de evolución UX/UI para **Jin Terminal (`jin-tui`)** en PC y **Termux (Android)**. Marca cada casilla (`[x]`) al completarla y verificarla.
 
-> Para la interfaz gráfica instalable en escritorio (**Jin Desktop**, Tauri v2 + Live Preview + extensiones `[desktop]`), consulta [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md) y [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
+> Para la interfaz gráfica instalable en escritorio (**Jin Desktop**, Rust puro + Live Preview + extensiones `[desktop]`), consulta [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md) y [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ## 1. Comodidad al escribir y controlar el flujo
 

@@ -1,6 +1,6 @@
 //! Shared pure-Rust backend runtime for Jin Desktop.
 //!
-//! Reused directly by both the Tauri v2 desktop binary (`jin-desktop/src-tauri`)
+//! Reused directly by both the Pure-Rust `jin-desktop` binary (`jin-desktop/`)
 //! and the loopback bridge daemon (`jin-desktop-bridge`) so the workbench runs the
 //! real `jin-core` Agent loop, tools, sessions, approvals, config vault, and
 //! target-separated extensions with zero simulated logic.

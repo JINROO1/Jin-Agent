@@ -41,36 +41,53 @@ jobs:
       - name: Cache Rust desktop build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: jin-desktop/src-tauri
           key: pkg-desktop-linux-appimage
 
-      - name: Install Linux WebKit2GTK and AppImage deps
+      - name: Install AppImage tooling deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            patchelf \
-            libfuse2 \
-            squashfs-tools \
-            file \
-            desktop-file-utils \
-            xdg-utils
+          sudo apt-get install -y libfuse2 squashfs-tools file curl
 
-      - name: Install Node deps & build Tauri .AppImage bundle
+      - name: Build Pure-Rust Jin Desktop binary
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-          cd jin-desktop
-          npx --yes @tauri-apps/cli@2 build --ci --bundles appimage
+          npm run build:desktop
+          cargo build --release --locked -p jin-desktop
 
-      - name: Collect and checksum .AppImage package
+      - name: Assemble and checksum .AppImage bundle
         shell: bash
         run: |
-          mkdir -p dist
-          find jin-desktop/src-tauri/target -type f -name '*.AppImage' -exec cp -v {} dist/ \;
+          VERSION="$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)"
+          rm -rf JinDesktop.AppDir dist
+          mkdir -p JinDesktop.AppDir/usr/bin dist
+
+          install -Dm755 target/release/jin-desktop JinDesktop.AppDir/usr/bin/jin-desktop
+          cp jin-desktop/icons/128x128@2x.png JinDesktop.AppDir/jin-desktop.png
+          cp jin-desktop/icons/128x128@2x.png JinDesktop.AppDir/.DirIcon
+
+          cat > JinDesktop.AppDir/jin-desktop.desktop <<'EOF'
+          [Desktop Entry]
+          Name=Jin Desktop
+          Comment=Pure-Rust autonomous coding workbench with Live Preview
+          Exec=jin-desktop
+          Icon=jin-desktop
+          Terminal=false
+          Type=Application
+          Categories=Development;IDE;
+          EOF
+
+          cat > JinDesktop.AppDir/AppRun <<'EOF'
+          #!/usr/bin/env sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "${HERE}/usr/bin/jin-desktop" "$@"
+          EOF
+          chmod +x JinDesktop.AppDir/AppRun
+
+          curl -fsSL -o appimagetool.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --no-appstream JinDesktop.AppDir "dist/Jin-Desktop_${VERSION}_amd64.AppImage"
+
           shopt -s nullglob
           FILES=(dist/*.AppImage)
           if [ "${#FILES[@]}" -eq 0 ]; then

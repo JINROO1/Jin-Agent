@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/JINROO1/Jin-Agent/releases"><img src="docs/assets/badges/version.svg" alt="Version v1.0.2" height="24" /></a>
-  <a href="Cargo.toml"><img src="docs/assets/badges/rust.svg" alt="Pure Rust workspace (9+1 crates)" height="24" /></a>
+  <a href="Cargo.toml"><img src="docs/assets/badges/rust.svg" alt="Pure Rust workspace (10 crates)" height="24" /></a>
   <a href="docs/RELEASE_CI.md"><img src="docs/assets/badges/platforms.svg" alt="Linux, macOS, Windows, Termux" height="24" /></a>
   <a href="Cargo.toml"><img src="docs/assets/badges/license.svg" alt="Apache-2.0 License" height="24" /></a>
   <a href="docs/EXTENSION_GUIDE.md"><img src="docs/assets/badges/ext.svg" alt="WASM and MCP Extensions" height="24" /></a>
@@ -24,7 +24,7 @@
 
 ## ✨ Animated Interface Previews (Terminal TUI vs. Desktop)
 
-> **Strict Separation:** Jin Agent ships two **distinct, purpose-built interfaces** sharing the same pure-Rust engine (`jin-core`, `jin-security`, `jin-subagent`, `jin-ext`). Animated vector mockups and UI extensions are **strictly separated** between **Jin Terminal (`jin-tui`)** and **Jin Desktop (`jin-desktop`, Tauri v2)**. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Strict Separation:** Jin Agent ships two **distinct, purpose-built interfaces** sharing the same pure-Rust engine (`jin-core`, `jin-security`, `jin-subagent`, `jin-ext`). Animated vector mockups and UI extensions are **strictly separated** between **Jin Terminal (`jin-tui`)** and **Jin Desktop (`jin-desktop`, Pure Rust)**. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ### 1. Jin Terminal (Neo-Terminal TUI — `jin-tui`)
 
@@ -38,9 +38,9 @@ Single static Rust binary (`ratatui 0.29` + `crossterm 0.28`) for Linux, macOS, 
   <img src="docs/assets/mockups/terminal-tui.svg" alt="Animated Jin Terminal TUI mockup faithful to ratatui rounded borders, Transcript, Inspector, Prompt quick buttons, and Termux touch bar" width="100%" />
 </p>
 
-### 2. Jin Desktop (Tauri v2 — `jin-desktop`)
+### 2. Jin Desktop (Pure Rust — `jin-desktop`)
 
-Installable native desktop application (Linux `.deb` / `.rpm` / `.AppImage`, macOS Universal `.dmg`, Windows `.msi` / NSIS `.exe`) powered by `jin-desktop-host` with an expandable **Live Preview** (`split` ↔ `expanded` via `Ctrl+Shift+P` across `Fluid` / `768px` / `390px`). Loads desktop UI extensions exclusively from `~/.jin/agent/desktop-extensions/` (`target = "desktop"`). Read [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md).
+Installable native Pure-Rust desktop application (Linux `.deb` / `.rpm` / `.AppImage`, macOS Universal `.dmg`, Windows `.msi` / NSIS `.exe`) powered by `jin-desktop-host` with zero GTK/WebKit dependency and an expandable **Live Preview** (`split` ↔ `expanded` via `Ctrl+Shift+P` across `Fluid` / `768px` / `390px`). Loads desktop UI extensions exclusively from `~/.jin/agent/desktop-extensions/` (`target = "desktop"`). Read [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md).
 
 <p align="center">
   <img src="docs/assets/mockups/desktop-workbench.svg" alt="Animated Jin Desktop split workbench mockup faithful to Sidebar, AgentWorkbench, ApprovalBanner, and docked LivePreviewPane" width="49%" />
@@ -106,7 +106,7 @@ Includes classic palettes (`neo-terminal`, `tokyo-night`, `catppuccin`, `gruvbox
 
 | Capability | What's Included |
 | :--- | :--- |
-| **Pure, Portable Rust** | **9-crate** workspace (+ `jin-desktop` Tauri v2 app) compiled to native binaries across Linux, macOS, Windows, and `aarch64-unknown-linux-musl` (**Termux/Android**). |
+| **Pure, Portable Rust** | **10-crate** workspace compiled cleanly to native binaries across Linux, macOS, Windows, and `aarch64-unknown-linux-musl` (**Termux/Android**). |
 | **44+ Providers + Custom** | Ready presets for Anthropic, OpenAI, Gemini, DeepSeek, Ollama, and more. Press `Enter` in **`/provider`** to open `/login` and fetch live `/models`, press **`Ctrl+N`** for custom providers, or ship `[[providers]]` inside extensions. |
 | **Agents & Subagents (`/agent`)** | Create primary agents and link specialized subagents from the TUI or `config.toml`, with a **multiline editor** supporting typing, copy (`Ctrl+Y`), paste (`Ctrl+V` / bracketed paste), and save (`Ctrl+S`). |
 | **41 Built-in Tools** | Atomic file edits, `hashline_edit`, `multi_edit`, `ast_grep`, `symbol_outline`, `run_tests`, Git tools, persistent memory, `termux_api`, embedded **`self_docs`**, and 9 `subagent*` orchestration tools. |
@@ -143,7 +143,7 @@ cargo install --git https://github.com/JINROO1/Jin-Agent.git --locked jin-cli
 <details>
 <summary><b>Package Managers (<code>packaging/</code>) &amp; Self-Update</b></summary>
 
-- **Jin Desktop Installers**: Linux `.rpm` / `.deb` / `.AppImage`, macOS Universal `.dmg`, and Windows `.msi` / NSIS `.exe` via the sequential per-package CI workflows (`pkg-desktop-*.yml`) or local `cd jin-desktop && npx @tauri-apps/cli build --bundles deb,rpm`
+- **Jin Desktop Installers**: Linux `.rpm` / `.deb` / `.AppImage`, macOS Universal `.dmg`, and Windows `.msi` / NSIS `.exe` via the sequential per-package CI workflows (`pkg-desktop-*.yml`) or local `npm run build:desktop && cargo build --release -p jin-desktop`
 - **Homebrew**: `packaging/homebrew/jin.rb`
 - **Scoop**: `packaging/scoop/jin.json`
 - **AUR**: `packaging/aur/PKGBUILD`
@@ -211,7 +211,7 @@ jin --provider bansos --model kilo-auto/free
 
 ---
 
-## 🏗 Workspace Architecture (9+1 Crates)
+## 🏗 Workspace Architecture (10 Crates)
 
 | Crate | Responsibility |
 | --- | --- |
@@ -223,14 +223,14 @@ jin --provider bansos --model kilo-auto/free
 | `jin-sdk` | Embeddable Rust SDK (`AgentBuilder`, `run_once`, sessions, security, subagents). |
 | `jin-tui` | Elm-architecture UI (`ratatui` + `crossterm`) with **29+ themes** (7 AMOLED `#000000` + extension themes), dynamic layout rearrangement, extension widgets/commands/touch buttons/keybindings, `/create extension <prompt>` guided authoring, UTF-8 multiline editor, dirty-flag rendering for Termux, compact `< 60`-col mode, Markdown, colored diffs, **23 modals** (incl. `ExtensionPanel` + modal overrides), **58+ slash commands**, and **full EN/ES i18n**. |
 | `jin-cli` | Single `jin` binary: `docs`, `bansos`, `server`, `client`, `sessions`, `tools`, `providers`, `extensions`, `skills`, `login`, `auth`, `doctor`, `stats`, `commit`, `review`, `mcp`, `watch`, `repo-map`, `remote`, `self-update`, and `completions`. |
-| `jin-desktop-host` | Pure-Rust desktop runtime engine (`DesktopHost`) powering Tauri IPC and the `jin-desktop-bridge` HTTP/SSE daemon: real `jin-core::Agent` streaming, `ApprovalBroker`, session management, keyring vault, live `/models`, sanitized `[desktop]` extension loader, and `PreviewProcessSupervisor`. |
-| `jin-desktop` | Cross-platform **Tauri v2** desktop application (`React 19 + TypeScript + Tailwind v4`) with thin native adapter (`src-tauri/`) and expandable Live Preview, packaged for `.rpm`, `.deb`, `.AppImage`, `.dmg`, and `.msi`/NSIS. |
+| `jin-desktop-host` | Pure-Rust desktop runtime engine (`DesktopHost`) powering `jin-desktop` and the `jin-desktop-bridge` HTTP/SSE daemon: real `jin-core::Agent` streaming, `ApprovalBroker`, session management, keyring vault, live `/models`, sanitized `[desktop]` extension loader, and `PreviewProcessSupervisor`. |
+| `jin-desktop` | Cross-platform **Pure-Rust** desktop application (`jin-desktop` Rust binary embedding the compiled `React 19 + TypeScript + Tailwind v4` bundle and `DesktopHost`) with expandable Live Preview and zero WebKit2GTK dependency, packaged for `.rpm`, `.deb`, `.AppImage`, `.dmg`, and `.msi`/NSIS. |
 
 ---
 
 ## 📚 Documentation (Also Embedded in Binary)
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Dual-host architecture separating the shared Rust engine from Terminal (`jin-tui`) and Desktop (`jin-desktop`, Tauri v2) UI layers and extension directories.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Dual-host architecture separating the shared Rust engine from Terminal (`jin-tui`) and Desktop (`jin-desktop`, Pure Rust) UI layers and extension directories.
 - [`docs/DESKTOP_DESIGN.md`](docs/DESKTOP_DESIGN.md) — Jin Desktop visual system, expandable Live Preview contract, separated animated Desktop SVG mockups, and `[desktop]` extensions.
 - [`docs/EXTENSION_GUIDE.md`](docs/EXTENSION_GUIDE.md) — Complete guide for authoring `tui`, `desktop`, and `both` extensions, sandboxed WASM plugins, custom themes, UI panels, providers, MCP servers, `SKILL.md`, and `codemode`.
 - [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — Detailed CLI, `config.toml`, `/provider`, `/agent`, `/lang`, `/ext`, hooks, MCP, RPC, and Termux reference.

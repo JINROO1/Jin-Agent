@@ -57,7 +57,7 @@ pub const EMBEDDED_DOCS: &[EmbeddedDoc] = &[
     EmbeddedDoc {
         path: "docs/DESKTOP_DESIGN.md",
         alias: "desktop",
-        title: "Jin Desktop Design (Tauri v2, Live Preview, Desktop Extensions)",
+        title: "Jin Desktop Design (Pure Rust, Live Preview, Desktop Extensions)",
         content: include_str!("../../docs/DESKTOP_DESIGN.md"),
     },
 ];

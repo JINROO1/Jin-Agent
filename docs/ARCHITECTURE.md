@@ -1,6 +1,6 @@
 # Jin Agent Dual-Host Architecture
 
-This document is **embedded inside the Jin Agent binary** via `self_docs` (`alias: architecture`). It defines the boundary between the shared pure-Rust agent engine and its two independent user interfaces: **Jin Terminal (`jin-tui`)** and **Jin Desktop (`jin-desktop`, Tauri v2)**.
+This document is **embedded inside the Jin Agent binary** via `self_docs` (`alias: architecture`). It defines the boundary between the shared pure-Rust agent engine and its two independent user interfaces: **Jin Terminal (`jin-tui`)** and **Jin Desktop (`jin-desktop`, Pure Rust)**.
 
 ## 1. Core Principle
 
@@ -21,7 +21,7 @@ flowchart TB
         TUI_EXT["~/.jin/agent/extensions/<br/>target = \"tui\"<br/>[ui], [[widgets]], [[commands]], [[themes]], [[panels]]"]
     end
 
-    subgraph DesktopHost["Desktop Host (jin-desktop, Tauri v2)"]
+    subgraph DesktopHost["Desktop Host (jin-desktop, Pure Rust)"]
         DESK["React + Vite + TypeScript + Tailwind v4<br/>Windows · macOS · Linux installers"]
         PREV["Expandable Live Project Preview<br/>Split ↔ Full Canvas · 1440 / 768 / 390 · Sandboxed iframe"]
         DESK_EXT["~/.jin/agent/desktop-extensions/<br/>target = \"desktop\"<br/>[desktop], CSS vars, dock_panels, toolbar_actions"]
@@ -50,9 +50,9 @@ flowchart TB
 | `jin-tui` | `jin-tui/` | Terminal UI built with `ratatui` + `crossterm`, 29+ themes, AMOLED mode, Termux compact layout, EN/ES i18n. |
 | `jin-cli` | `jin-cli/` | Single CLI binary (`jin`) for headless prompts, diagnostics, MCP serving, and launching `jin-tui`. |
 | `jin-desktop-host` | `jin-desktop-host/` | Pure-Rust desktop runtime engine (`DesktopHost`) with zero GTK/WebKit dependency: wraps `jin-core::Agent` streaming, `ApprovalBroker`, `SessionManager`, `JinConfig` / keyring vault, live `/models` discovery, `ExtensionTrustStore` + sanitized `[desktop]` UI loader, and `PreviewProcessSupervisor`. Also ships the loopback `jin-desktop-bridge` HTTP/SSE daemon. |
-| `jin-desktop` | `jin-desktop/` | Standalone Tauri v2 desktop app (React frontend + thin `src-tauri/` adapter delegating every IPC command to `jin-desktop-host`) for Windows, macOS, and Linux installers. |
+| `jin-desktop` | `jin-desktop/` | Standalone Pure-Rust desktop workspace crate & binary embedding the compiled React 19 UI (`dist/` + `docs/assets/`) via `build.rs`, wired in-process to `jin-desktop-host` over authenticated `127.0.0.1` HTTP + SSE, launching a dedicated app window on Windows, macOS, and Linux with zero GTK/WebKit dependency. |
 
-> **Why `jin-desktop-host` is separate from `jin-desktop/src-tauri`:** headless Linux containers and Termux/Android environments do not ship GTK/WebKit2GTK development headers. Keeping all real desktop backend logic inside `jin-desktop-host` lets `cargo test -p jin-desktop-host`, `cargo check --workspace`, and the live browser bridge (`jin-desktop-bridge`) compile and run everywhere, while `jin-desktop/src-tauri` remains a thin native Tauri v2 wrapper packaged sequentially by `.github/workflows/pkg-desktop-*.yml`.
+> **Why `jin-desktop-host` stays cleanly separated from `jin-desktop`:** keeping all agent loop, approval, session, vault, and preview process logic inside `jin-desktop-host` lets both the standalone `jin-desktop` app binary and `jin-desktop-bridge` (`server.mjs` dev preview) share identical pure-Rust engine execution across every target including headless Linux and Termux/Android, while `.github/workflows/pkg-desktop-*.yml` compiles native installers (`.deb`, `.rpm`, `.AppImage`, `.dmg`, `.msi`/NSIS) directly from the single `jin-desktop` workspace crate.
 
 ## 3. Extension Target Separation (`jin-ext`)
 
@@ -93,5 +93,5 @@ Jin Desktop's docked/expandable **Live Preview** enforces three safeguards:
 ## 6. Cross-Platform Packaging, Icons & Bridge
 
 - **Sequential Package CI (Steps 01→13, [`docs/RELEASE_CI.md`](./RELEASE_CI.md))**: `.github/workflows/ci.yml` runs workspace verification first, then each CLI/TUI target (`pkg-cli-*.yml`) and each **Jin Desktop** installer (`pkg-desktop-linux-deb.yml`, `pkg-desktop-linux-rpm.yml`, `pkg-desktop-linux-appimage.yml`, `pkg-desktop-macos-dmg.yml`, `pkg-desktop-windows-installer.yml`) executes sequentially (`workflow_run`), followed by `release-publish.yml` generating `SHA256SUMS.txt` and `sbom-spdx.json`.
-- **Desktop Icons**: Full cross-platform icon set lives in `jin-desktop/src-tauri/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`).
+- **Desktop Icons**: Full cross-platform icon set lives in `jin-desktop/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`, `app-icon.svg`).
 - **Web Preview Bridge (`server.mjs`)**: Serves `jin-desktop/dist/` on port `3000` and proxies `/api/*` + SSE events to `jin-desktop-bridge` (`jin-desktop-host`) over loopback.

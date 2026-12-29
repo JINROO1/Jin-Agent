@@ -16,7 +16,6 @@ interface SidebarProps {
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
   version: string;
-  isTauri: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -44,7 +43,6 @@ export function Sidebar({
   theme,
   onChangeTheme,
   version,
-  isTauri,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -165,7 +163,7 @@ export function Sidebar({
             style={{ color: 'var(--jin-subtle)' }}
           >
             <span>v{version}</span>
-            <span>{isTauri ? 'Tauri v2' : 'Web Preview'}</span>
+            <span>Pure Rust</span>
           </div>
         </div>
       </aside>

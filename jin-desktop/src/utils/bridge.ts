@@ -19,29 +19,6 @@ import type {
   WorkspaceSummary,
 } from '../types';
 
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: {
-      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-    };
-    __TAURI__?: {
-      event?: {
-        listen?: <T>(event: string, handler: (ev: { payload: T }) => void) => Promise<() => void>;
-      };
-    };
-  }
-}
-
-export function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__?.invoke === 'function';
-}
-
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const fn = window.__TAURI_INTERNALS__?.invoke;
-  if (!fn) throw new Error('Tauri runtime not available');
-  return (await fn(cmd, args)) as T;
-}
-
 async function apiJson<T>(
   path: string,
   init?: RequestInit,
@@ -54,6 +31,7 @@ async function apiJson<T>(
     headers['Content-Type'] = 'application/json';
   }
   const r = await fetch(path, {
+    credentials: 'same-origin',
     ...init,
     method,
     headers: {
@@ -273,16 +251,11 @@ function mapPreviewDetection(r: Record<string, unknown>): PreviewDetectionReport
 }
 
 export async function fetchWorkspaceSummary(): Promise<WorkspaceSummary> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('get_workspace_summary')
-    : await apiJson<Record<string, unknown>>('/api/workspace');
+  const raw = await apiJson<Record<string, unknown>>('/api/workspace');
   return mapWorkspace(raw);
 }
 
 export async function setWorkspaceRoot(path: string): Promise<string> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<string>('set_workspace_root', { path });
-  }
   const res = await apiJson<{ root: string }>('/api/workspace/root', {
     method: 'POST',
     body: JSON.stringify({ path }),
@@ -291,31 +264,20 @@ export async function setWorkspaceRoot(path: string): Promise<string> {
 }
 
 export async function fetchWorkspaceFile(path: string): Promise<FileContentResponse> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<FileContentResponse>('read_workspace_file', { path });
-  }
   return apiJson<FileContentResponse>(`/api/file?path=${encodeURIComponent(path)}`);
 }
 
 export async function fetchDocsList(): Promise<DocMeta[]> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<DocMeta[]>('list_docs');
-  }
   return apiJson<DocMeta[]>('/api/docs');
 }
 
 export async function fetchDocContent(key: string): Promise<string> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<string>('read_doc', { key });
-  }
   const data = await apiJson<{ content: string }>(`/api/doc?key=${encodeURIComponent(key)}`);
   return data.content || '';
 }
 
 export async function fetchConfig(): Promise<DesktopConfigView> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('get_config')
-    : await apiJson<Record<string, unknown>>('/api/config');
+  const raw = await apiJson<Record<string, unknown>>('/api/config');
   return mapConfig(raw);
 }
 
@@ -329,19 +291,15 @@ export async function updateConfig(patch: DesktopConfigPatch): Promise<DesktopCo
     system_prompt: patch.systemPrompt,
     auto_verify: patch.autoVerify,
   };
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('update_config', { patch: snakePatch })
-    : await apiJson<Record<string, unknown>>('/api/config', {
-        method: 'PUT',
-        body: JSON.stringify(snakePatch),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/config', {
+    method: 'PUT',
+    body: JSON.stringify(snakePatch),
+  });
   return mapConfig(raw);
 }
 
 export async function fetchProviders(): Promise<ProviderSummary[]> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>[]>('list_providers')
-    : await apiJson<Record<string, unknown>[]>('/api/providers');
+  const raw = await apiJson<Record<string, unknown>[]>('/api/providers');
   return raw.map(mapProvider);
 }
 
@@ -349,25 +307,18 @@ export async function saveProviderApiKey(
   providerId: string,
   apiKey: string,
 ): Promise<ProviderSummary> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('set_provider_api_key', {
-        providerId,
-        apiKey,
-      })
-    : await apiJson<Record<string, unknown>>('/api/providers/key', {
-        method: 'POST',
-        body: JSON.stringify({ providerId, apiKey }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/providers/key', {
+    method: 'POST',
+    body: JSON.stringify({ providerId, apiKey }),
+  });
   return mapProvider(raw);
 }
 
 export async function deleteProviderApiKey(providerId: string): Promise<ProviderSummary> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('remove_provider_api_key', { providerId })
-    : await apiJson<Record<string, unknown>>(
-        `/api/providers/key?providerId=${encodeURIComponent(providerId)}`,
-        { method: 'DELETE' },
-      );
+  const raw = await apiJson<Record<string, unknown>>(
+    `/api/providers/key?providerId=${encodeURIComponent(providerId)}`,
+    { method: 'DELETE' },
+  );
   return mapProvider(raw);
 }
 
@@ -375,66 +326,48 @@ export async function discoverProviderModels(
   providerId: string,
   apiKey?: string,
 ): Promise<string[]> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<{ models: string[] }>('discover_provider_models', {
-        providerId,
-        apiKey: apiKey || null,
-      })
-    : await apiJson<{ models: string[] }>('/api/providers/models', {
-        method: 'POST',
-        body: JSON.stringify({ providerId, apiKey: apiKey || undefined }),
-      });
+  const raw = await apiJson<{ models: string[] }>('/api/providers/models', {
+    method: 'POST',
+    body: JSON.stringify({ providerId, apiKey: apiKey || undefined }),
+  });
   return Array.isArray(raw.models) ? raw.models : [];
 }
 
 export async function fetchSessions(): Promise<SessionSummary[]> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>[]>('list_sessions')
-    : await apiJson<Record<string, unknown>[]>('/api/sessions');
+  const raw = await apiJson<Record<string, unknown>[]>('/api/sessions');
   return raw.map(mapSessionSummary);
 }
 
 export async function fetchActiveSession(): Promise<SessionDetail> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('active_session')
-    : await apiJson<Record<string, unknown>>('/api/sessions/active');
+  const raw = await apiJson<Record<string, unknown>>('/api/sessions/active');
   return mapSessionDetail(raw);
 }
 
 export async function createSession(name?: string): Promise<SessionDetail> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('create_session', { name: name || null })
-    : await apiJson<Record<string, unknown>>('/api/sessions', {
-        method: 'POST',
-        body: JSON.stringify({ name }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/sessions', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
   return mapSessionDetail(raw);
 }
 
 export async function openSession(id: string): Promise<SessionDetail> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('open_session', { id })
-    : await apiJson<Record<string, unknown>>('/api/sessions/open', {
-        method: 'POST',
-        body: JSON.stringify({ id }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/sessions/open', {
+    method: 'POST',
+    body: JSON.stringify({ id }),
+  });
   return mapSessionDetail(raw);
 }
 
 export async function renameSession(id: string, name: string): Promise<SessionSummary> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('rename_session', { id, name })
-    : await apiJson<Record<string, unknown>>('/api/sessions', {
-        method: 'PATCH',
-        body: JSON.stringify({ id, name }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/sessions', {
+    method: 'PATCH',
+    body: JSON.stringify({ id, name }),
+  });
   return mapSessionSummary(raw);
 }
 
 export async function deleteSession(id: string): Promise<boolean> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<boolean>('delete_session', { id });
-  }
   const res = await apiJson<{ deleted: boolean }>(
     `/api/sessions?id=${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -443,19 +376,14 @@ export async function deleteSession(id: string): Promise<boolean> {
 }
 
 export async function forkSession(id: string, name?: string): Promise<SessionDetail> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('fork_session', { id, name: name || null })
-    : await apiJson<Record<string, unknown>>('/api/sessions/fork', {
-        method: 'POST',
-        body: JSON.stringify({ id, name }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/sessions/fork', {
+    method: 'POST',
+    body: JSON.stringify({ id, name }),
+  });
   return mapSessionDetail(raw);
 }
 
 export async function exportSessionMarkdown(id: string): Promise<string> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<string>('export_session_markdown', { id });
-  }
   const res = await apiJson<{ markdown: string }>(
     `/api/sessions/export?id=${encodeURIComponent(id)}`,
   );
@@ -463,10 +391,6 @@ export async function exportSessionMarkdown(id: string): Promise<string> {
 }
 
 export async function sendAgentPrompt(prompt: string): Promise<void> {
-  if (isTauriRuntime()) {
-    await tauriInvoke('send_prompt', { prompt });
-    return;
-  }
   await apiJson('/api/agent/prompt', {
     method: 'POST',
     body: JSON.stringify({ prompt }),
@@ -474,10 +398,6 @@ export async function sendAgentPrompt(prompt: string): Promise<void> {
 }
 
 export async function cancelAgentTurn(): Promise<void> {
-  if (isTauriRuntime()) {
-    await tauriInvoke('cancel_turn');
-    return;
-  }
   await apiJson('/api/agent/cancel', { method: 'POST', body: '{}' });
 }
 
@@ -485,9 +405,6 @@ export async function resolveApprovalRequest(
   id: string,
   decision: ApprovalDecision,
 ): Promise<boolean> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<boolean>('resolve_approval', { id, decision });
-  }
   const res = await apiJson<{ resolved: boolean }>('/api/agent/approval', {
     method: 'POST',
     body: JSON.stringify({ id, decision }),
@@ -496,10 +413,6 @@ export async function resolveApprovalRequest(
 }
 
 export async function compactActiveSession(): Promise<{ originalTokens: number; compactedTokens: number }> {
-  if (isTauriRuntime()) {
-    const [originalTokens, compactedTokens] = await tauriInvoke<[number, number]>('compact_session');
-    return { originalTokens, compactedTokens };
-  }
   return apiJson<{ originalTokens: number; compactedTokens: number }>('/api/agent/compact', {
     method: 'POST',
     body: '{}',
@@ -507,9 +420,6 @@ export async function compactActiveSession(): Promise<{ originalTokens: number; 
 }
 
 export async function rollbackLastCheckpoint(): Promise<CheckpointSummary | null> {
-  if (isTauriRuntime()) {
-    return tauriInvoke<CheckpointSummary | null>('rollback_last_checkpoint');
-  }
   return apiJson<CheckpointSummary | null>('/api/checkpoints/rollback', {
     method: 'POST',
     body: '{}',
@@ -517,9 +427,7 @@ export async function rollbackLastCheckpoint(): Promise<CheckpointSummary | null
 }
 
 export async function fetchSeparatedExtensions(): Promise<SeparatedExtensionsReport> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('list_extensions_separated')
-    : await apiJson<Record<string, unknown>>('/api/extensions');
+  const raw = await apiJson<Record<string, unknown>>('/api/extensions');
   return mapExtensionsReport(raw);
 }
 
@@ -527,26 +435,20 @@ export async function setExtensionTrust(
   name: string,
   action: ExtensionTrustAction,
 ): Promise<SeparatedExtensionsReport> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('set_extension_trust', { name, action })
-    : await apiJson<Record<string, unknown>>('/api/extensions/trust', {
-        method: 'POST',
-        body: JSON.stringify({ name, action }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/extensions/trust', {
+    method: 'POST',
+    body: JSON.stringify({ name, action }),
+  });
   return mapExtensionsReport(raw);
 }
 
 export async function fetchPreviewDetection(): Promise<PreviewDetectionReport> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('detect_preview_targets')
-    : await apiJson<Record<string, unknown>>('/api/preview/detect');
+  const raw = await apiJson<Record<string, unknown>>('/api/preview/detect');
   return mapPreviewDetection(raw);
 }
 
 export async function fetchPreviewStatus(): Promise<PreviewServerStatus> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('preview_status')
-    : await apiJson<Record<string, unknown>>('/api/preview/status');
+  const raw = await apiJson<Record<string, unknown>>('/api/preview/status');
   return mapPreviewStatus(raw);
 }
 
@@ -554,22 +456,18 @@ export async function startPreviewServer(
   dir: string,
   script: string,
 ): Promise<PreviewServerStatus> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('start_preview_server', { dir, script })
-    : await apiJson<Record<string, unknown>>('/api/preview/start', {
-        method: 'POST',
-        body: JSON.stringify({ dir, script }),
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/preview/start', {
+    method: 'POST',
+    body: JSON.stringify({ dir, script }),
+  });
   return mapPreviewStatus(raw);
 }
 
 export async function stopPreviewServer(): Promise<PreviewServerStatus> {
-  const raw = isTauriRuntime()
-    ? await tauriInvoke<Record<string, unknown>>('stop_preview_server')
-    : await apiJson<Record<string, unknown>>('/api/preview/stop', {
-        method: 'POST',
-        body: '{}',
-      });
+  const raw = await apiJson<Record<string, unknown>>('/api/preview/stop', {
+    method: 'POST',
+    body: '{}',
+  });
   return mapPreviewStatus(raw);
 }
 
@@ -577,22 +475,6 @@ export function subscribeHostEvents(
   onEvent: (env: HostEventEnvelope) => void,
   onStatus?: (connected: boolean) => void,
 ): () => void {
-  if (isTauriRuntime() && window.__TAURI__?.event?.listen) {
-    let unlisten: (() => void) | null = null;
-    window.__TAURI__.event
-      .listen<HostEventEnvelope>('jin://host-event', (ev) => {
-        if (ev?.payload) onEvent(ev.payload);
-      })
-      .then((fn) => {
-        unlisten = fn;
-        onStatus?.(true);
-      })
-      .catch(() => onStatus?.(false));
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }
-
   const es = new EventSource('/api/events');
   es.onopen = () => onStatus?.(true);
   es.onerror = () => onStatus?.(false);

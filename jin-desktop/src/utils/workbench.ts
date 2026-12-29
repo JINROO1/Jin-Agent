@@ -4,6 +4,7 @@ import type {
   PreviewDevice,
   WorkspaceFileEntry,
 } from '../types';
+import { SLASH_COMMANDS, type SlashCommand } from '../data/commands';
 
 export interface PreviewValidationResult {
   ok: boolean;
@@ -284,4 +285,82 @@ export function formatShortTime(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso.slice(0, 5);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+
+/**
+ * Filters the catalog of slash commands based on a user's partial query.
+ */
+export function filterSlashCommands(query: string, maxResults = 8): SlashCommand[] {
+  const clean = query.trim().toLowerCase().replace(/^\//, '');
+  if (!clean) return SLASH_COMMANDS.slice(0, maxResults);
+  const prefixHits: SlashCommand[] = [];
+  const keywordHits: SlashCommand[] = [];
+  for (const cmd of SLASH_COMMANDS) {
+    const raw = cmd.name.replace(/^\//, '').toLowerCase();
+    if (raw.startsWith(clean)) {
+      prefixHits.push(cmd);
+    } else if (raw.includes(clean) || cmd.description.toLowerCase().includes(clean)) {
+      keywordHits.push(cmd);
+    }
+  }
+  return [...prefixHits, ...keywordHits].slice(0, maxResults);
+}
+
+/**
+ * Extracts any active slash command or @file mention token at the end of the composer text.
+ */
+export function parseComposerSpecialInput(text: string): {
+  type: 'slash' | 'mention' | 'none';
+  token: string;
+} {
+  const trimmedLeading = text.trimStart();
+  if (trimmedLeading.startsWith('/') && !trimmedLeading.includes(' ')) {
+    return { type: 'slash', token: trimmedLeading };
+  }
+  const match = /(?:^|\s)@([a-zA-Z0-9_\-./]*)$/.exec(text);
+  if (match) {
+    return { type: 'mention', token: match[1] };
+  }
+  return { type: 'none', token: '' };
+}
+
+/**
+ * Filters workspace files for the @file mention autocomplete dropdown.
+ */
+export function filterFileMentions(
+  query: string,
+  files: WorkspaceFileEntry[],
+  maxResults = 7,
+): WorkspaceFileEntry[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return files.slice(0, maxResults);
+  return files
+    .filter((f) => f.path.toLowerCase().includes(q))
+    .slice(0, maxResults);
+}
+
+/**
+ * Estimates USD cost based on accumulated token count and model family.
+ */
+export function estimateSessionCostUsd(tokens: number, model = ''): number {
+  if (!Number.isFinite(tokens) || tokens <= 0) return 0;
+  const m = model.toLowerCase();
+  // Standard tiered pricing estimate per 1M tokens:
+  let ratePerMillion = 3.0; // default medium model (e.g. Claude 3.5 Sonnet / GPT-4o)
+  if (m.includes('haiku') || m.includes('flash') || m.includes('mini')) {
+    ratePerMillion = 0.5;
+  } else if (m.includes('opus') || m.includes('o1') || m.includes('o3')) {
+    ratePerMillion = 15.0;
+  }
+  return (tokens / 1_000_000) * ratePerMillion;
+}
+
+/**
+ * Formats estimated USD cost into a crisp string for the HUD.
+ */
+export function formatUsdCost(cost: number): string {
+  if (cost <= 0) return '$0.00';
+  if (cost < 0.01) return `<$0.01`;
+  return `$${cost.toFixed(2)}`;
+}
+
 

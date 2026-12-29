@@ -13,22 +13,22 @@ const MOCKUPS: MockupItem[] = [
   {
     id: 'desktop-workbench',
     title: 'Jin Desktop — Split Workbench',
-    caption: 'Three-pane Tauri v2 layout pairing the agent conversation with the docked mini Live Preview.',
-    src: '/docs/assets/mockups/desktop-workbench.jpg',
+    caption: 'Three-pane Pure-Rust layout pairing the agent conversation with the docked mini Live Preview.',
+    src: '/docs/assets/mockups/desktop-workbench.svg',
     group: 'desktop',
   },
   {
     id: 'desktop-expanded',
     title: 'Jin Desktop — Expanded Live Preview',
     caption: 'Full-canvas preview mode with device presets (Desktop, Tablet, Mobile) and compact prompt rail.',
-    src: '/docs/assets/mockups/desktop-preview-expanded.jpg',
+    src: '/docs/assets/mockups/desktop-preview-expanded.svg',
     group: 'desktop',
   },
   {
     id: 'terminal-tui',
     title: 'Jin Terminal — Neo-Terminal TUI',
     caption: 'Standalone Rust ratatui terminal interface with monospace diff rendering and Inspector sidebar.',
-    src: '/docs/assets/mockups/terminal-tui-mockup.jpg',
+    src: '/docs/assets/mockups/terminal-tui.svg',
     group: 'terminal',
   },
   {
@@ -60,14 +60,13 @@ export function ArchitectureView() {
             Dual-Host Architecture &amp; Visual Mockups
           </h1>
           <p className="truncate text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-            One shared Rust core · Separate Desktop (Tauri v2) and Terminal (ratatui) UI layers
+            One shared Rust core · Separate Desktop (Pure Rust) and Terminal (ratatui) UI layers
           </p>
         </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-6 jin-scroll" style={{ backgroundColor: 'var(--jin-bg)' }}>
         <div className="mx-auto max-w-5xl space-y-10">
-          {/* Architecture separation summary */}
           <div className="grid gap-6 md:grid-cols-3">
             <div
               className="rounded-lg border p-5"
@@ -98,10 +97,10 @@ export function ArchitectureView() {
                 target = &quot;desktop&quot;
               </div>
               <h2 className="mt-1.5 text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-                Jin Desktop (Tauri v2)
+                Jin Desktop (Pure Rust)
               </h2>
               <p className="mt-2 text-[13px] leading-relaxed" style={{ color: 'var(--jin-muted)' }}>
-                Installable Windows, macOS, and Linux workbench with an expandable Live Preview and extensions in ~/.jin/agent/desktop-extensions.
+                Installable Windows, macOS, and Linux pure-Rust binary embedding the workbench UI, expandable Live Preview, and extensions in ~/.jin/agent/desktop-extensions.
               </p>
             </div>
 
@@ -124,12 +123,11 @@ export function ArchitectureView() {
             </div>
           </div>
 
-          {/* Desktop mockups (explicitly separated) */}
           <div className="space-y-4">
             <div className="flex items-center gap-2 border-b pb-2.5" style={{ borderColor: 'var(--jin-border)' }}>
               <Monitor className="h-4 w-4" style={{ color: 'var(--jin-accent)' }} />
               <h2 className="text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-                Desktop Version Mockups (Tauri v2)
+                Desktop Version Mockups (Pure Rust)
               </h2>
             </div>
 
@@ -166,7 +164,6 @@ export function ArchitectureView() {
             </div>
           </div>
 
-          {/* Terminal mockups (explicitly separated) */}
           <div className="space-y-4">
             <div className="flex items-center gap-2 border-b pb-2.5" style={{ borderColor: 'var(--jin-border)' }}>
               <TerminalSquare className="h-4 w-4" style={{ color: 'var(--jin-accent)' }} />

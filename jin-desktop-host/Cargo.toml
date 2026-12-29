@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Pure-Rust desktop runtime engine powering Jin Desktop (Tauri v2 and headless loopback bridge) with no GTK/WebKit dependency."
+description = "Pure-Rust desktop runtime engine powering Jin Desktop (`jin-desktop` binary and headless loopback bridge) with zero GTK/WebKit dependency."
 
 [lib]
 name = "jin_desktop_host"

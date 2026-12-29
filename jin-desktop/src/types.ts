@@ -113,12 +113,16 @@ export interface LiveToolCall {
   progressLines: string[];
 }
 
-export interface FileChangeRecord {
+export interface FileChangeSummary {
   path: string;
-  tool: string;
+  tool?: string;
   additions: number;
   deletions: number;
   diff: string;
+}
+
+export interface FileChangeRecord extends FileChangeSummary {
+  tool: string;
 }
 
 export interface AgentTurn {

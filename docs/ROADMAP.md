@@ -40,7 +40,7 @@ Lista viva de evolución técnica para **Jin Agent** (`jin-core`, `jin-subagent`
 - [x] **Integración nativa con Termux**: `termux_api`, portapapeles, notificaciones, `aarch64-unknown-linux-musl` y modo compacto.
 - [x] **Gestión de MCP desde CLI**: subcomandos `jin mcp add|remove|test|list|serve`.
 - [x] **Perfiles de configuración**: `jin --profile ...` para alternar rápido entre APIs y modelos locales (`ollama`, `local-echo`, `jin-bansos`).
-- [x] **Versión de escritorio multiplataforma (Tauri v2 + `jin-desktop-host`)**: workbench instalable (`.rpm`, `.deb`, `.AppImage`, `.dmg`, `.msi`) con Live Preview acoplado y ampliable, compartiendo motor/sesiones y aislando extensiones de UI (`target = "desktop"` vs `"tui"`).
+- [x] **Versión de escritorio multiplataforma (Rust puro `jin-desktop` + `jin-desktop-host`)**: workbench instalable (`.rpm`, `.deb`, `.AppImage`, `.dmg`, `.msi`, `-setup.exe`) con Live Preview acoplado y ampliable, compartiendo motor/sesiones y aislando extensiones de UI (`target = "desktop"` vs `"tui"`).
 
 ## 6. Observabilidad local y pruebas
 

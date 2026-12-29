@@ -42,30 +42,54 @@ jobs:
       - name: Cache Rust desktop build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: jin-desktop/src-tauri
           key: pkg-desktop-macos-dmg
 
-      - name: Install Node deps & build Tauri Universal .dmg + .app
-        run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-          cd jin-desktop
-          npx --yes @tauri-apps/cli@2 build --ci --target universal-apple-darwin --bundles dmg,app
-
-      - name: Collect and checksum macOS bundles
+      - name: Build Universal Pure-Rust Jin Desktop .app & .dmg
         shell: bash
         run: |
-          mkdir -p dist
-          find jin-desktop/src-tauri/target -type f -name '*.dmg' -exec cp -v {} dist/ \;
-          while IFS= read -r -d '' appdir; do
-            appbase="$(basename "$appdir" .app | tr ' ' '-')"
-            tar -C "$(dirname "$appdir")" -czf "dist/${appbase}-macos-universal.app.tar.gz" "$(basename "$appdir")"
-          done < <(find jin-desktop/src-tauri/target -type d -name '*.app' -print0)
-          shopt -s nullglob
-          FILES=(dist/*.dmg dist/*.app.tar.gz)
-          if [ "${#FILES[@]}" -eq 0 ]; then
-            echo "Error: no macOS Desktop bundle produced." >&2
-            exit 1
-          fi
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npm run build:desktop
+          cargo build --release --locked --target aarch64-apple-darwin -p jin-desktop
+          cargo build --release --locked --target x86_64-apple-darwin -p jin-desktop
+
+          VERSION="$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)"
+          rm -rf dmg-staging dist
+          APP_DIR="dmg-staging/Jin Desktop.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" dist
+
+          lipo -create \
+            target/aarch64-apple-darwin/release/jin-desktop \
+            target/x86_64-apple-darwin/release/jin-desktop \
+            -output "${APP_DIR}/Contents/MacOS/jin-desktop"
+          chmod +x "${APP_DIR}/Contents/MacOS/jin-desktop"
+          cp jin-desktop/icons/icon.icns "${APP_DIR}/Contents/Resources/icon.icns"
+          printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
+
+          cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleDisplayName</key><string>Jin Desktop</string>
+            <key>CFBundleExecutable</key><string>jin-desktop</string>
+            <key>CFBundleIconFile</key><string>icon.icns</string>
+            <key>CFBundleIdentifier</key><string>dev.jin-agent.desktop</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>Jin Desktop</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "Jin Desktop" -srcfolder dmg-staging -ov -format UDZO "dist/Jin-Desktop_${VERSION}_universal.dmg"
+          tar -C dmg-staging -czf "dist/Jin-Desktop_${VERSION}_macos-universal.app.tar.gz" "Jin Desktop.app"
+
           (cd dist && for f in *.dmg *.app.tar.gz; do [ -f "$f" ] && shasum -a 256 "$f" > "$f.sha256"; done)
 
       - name: Upload package artifact

@@ -9,8 +9,8 @@ members = [
     "jin-tui",
     "jin-cli",
     "jin-desktop-host",
+    "jin-desktop",
 ]
-exclude = ["jin-desktop/src-tauri"]
 resolver = "2"
 
 [workspace.package]

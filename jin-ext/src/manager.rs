@@ -51,7 +51,7 @@ pub struct ExtensionProviderSpec {
 /// when `target` is omitted. Extensions that declare terminal UI surfaces
 /// (`[ui]`, `[[widgets]]`, `[[touch_buttons]]`, `[[panels]]`, `[[commands]]`,
 /// `[[keybindings]]`, `[[themes]]`) default to `Tui` so they never leak into
-/// Jin Desktop (Tauri v2).
+/// Jin Desktop (Pure Rust).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExtensionTarget {
@@ -174,7 +174,7 @@ pub struct ExtensionManifest {
     /// Optional TUI chrome, layout, and modal overrides (`[ui]`, TUI only).
     #[serde(default)]
     pub ui: Option<ExtensionUiConfigSpec>,
-    /// Optional Desktop UI extension settings (`[desktop]`, Jin Desktop / Tauri v2 only).
+    /// Optional Desktop UI extension settings (`[desktop]`, Jin Desktop only).
     #[serde(default)]
     pub desktop: Option<DesktopUiExtensionSpec>,
 }

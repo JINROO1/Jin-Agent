@@ -40,7 +40,6 @@ import {
   fetchSessions,
   fetchWorkspaceSummary,
   forkSession,
-  isTauriRuntime,
   openSession,
   renameSession,
   resolveApprovalRequest,
@@ -97,8 +96,6 @@ export function App() {
   const [openPanel, setOpenPanel] = useState<DesktopPanelRuntime | null>(null);
   const appliedCssKeysRef = useRef<string[]>([]);
   const streamingTurnIdRef = useRef<string | null>(null);
-
-  const tauri = isTauriRuntime();
 
   useEffect(() => {
     const html = document.documentElement;
@@ -544,7 +541,6 @@ export function App() {
         theme={theme}
         onChangeTheme={setTheme}
         version={workspace?.version || '1.0.2'}
-        isTauri={tauri}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />

@@ -224,7 +224,7 @@ export function ExtensionsView({ mode, onReportUpdated, onOpenPanel }: Extension
             <div>
               <h2 className="text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
                 {isDesktop
-                  ? 'Isolated to Jin Desktop (Tauri v2)'
+                  ? 'Isolated to Jin Desktop (Pure Rust)'
                   : 'Isolated to Jin Terminal (ratatui TUI)'}
               </h2>
               <p className="mt-1 text-[13px] leading-relaxed" style={{ color: 'var(--jin-muted)' }}>

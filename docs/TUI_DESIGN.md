@@ -1,6 +1,6 @@
 # Neo-Terminal TUI Design (`jin-tui`)
 
-> This guide covers the **terminal UI (`jin-tui`)** only. For the **Jin Desktop (Tauri v2)** workbench, expandable Live Preview, and desktop-only extensions, see [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md) and [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
+> This guide covers the **terminal UI (`jin-tui`)** only. For the **Jin Desktop (Pure Rust)** workbench, expandable Live Preview, and desktop-only extensions, see [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md) and [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ![Animated Jin Terminal TUI mockup faithful to ratatui 0.29 rounded borders, Transcript, Inspector sidebar, and Termux touch bar](assets/mockups/terminal-tui.svg)
 

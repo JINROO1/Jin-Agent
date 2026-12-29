@@ -88,8 +88,10 @@ jobs:
       - name: Run workspace unit and async tests
         run: cargo test --workspace --locked
 
-      - name: Run jin-desktop-host library tests
-        run: cargo test --locked -p jin-desktop-host --lib
+      - name: Run jin-desktop-host and jin-desktop library tests
+        run: |
+          cargo test --locked -p jin-desktop-host --lib
+          cargo test --locked -p jin-desktop --lib
 
       - name: Build jin binary
         run: cargo build --locked -p jin-cli

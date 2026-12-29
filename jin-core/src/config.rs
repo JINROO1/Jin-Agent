@@ -360,7 +360,7 @@ impl JinConfig {
     pub fn default_skills_dir() -> PathBuf { Self::default_home_dir().join("skills") }
     /// Returns `~/.jin/agent/extensions`.
     pub fn default_extensions_dir() -> PathBuf { Self::default_home_dir().join("extensions") }
-    /// Separate directory for Jin Desktop (Tauri v2) UI extensions so they never collide with terminal TUI extensions.
+    /// Separate directory for Jin Desktop (Pure-Rust) UI extensions so they never collide with terminal TUI extensions.
     pub fn default_desktop_extensions_dir() -> PathBuf { Self::default_home_dir().join("desktop-extensions") }
     /// Returns `~/.jin/agent/config.toml`.
     pub fn default_config_path() -> PathBuf { Self::default_home_dir().join("config.toml") }

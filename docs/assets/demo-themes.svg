@@ -27,7 +27,7 @@
   <rect x="1" y="1" width="1198" height="498" rx="16" fill="none" stroke="#1e293b" stroke-width="1.2"/>
 
   <!-- Section 1: Jin Desktop Themes -->
-  <text x="26" y="36" class="sans" font-size="16" font-weight="700" fill="#e2e8f0">Jin Desktop (Tauri v2) — 4 Appearance Tokens + [desktop.css_vars]</text>
+  <text x="26" y="36" class="sans" font-size="16" font-weight="700" fill="#e2e8f0">Jin Desktop (Pure Rust) — 4 Appearance Tokens + [desktop.css_vars]</text>
   <rect x="974" y="16" width="200" height="26" rx="6" fill="#102522" stroke="#2dd4bf" stroke-opacity="0.55"/>
   <text x="1074" y="33" text-anchor="middle" class="mono" font-size="10.8" font-weight="700" fill="#2dd4bf">target = "desktop" isolated</text>
 

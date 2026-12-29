@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectFileLanguage,
+  estimateSessionCostUsd,
+  filterFileMentions,
   filterSafeDesktopCssVars,
+  filterSlashCommands,
   filterWorkspaceFiles,
   formatBytes,
+  formatUsdCost,
   getPreviewDeviceWidth,
   hydrateSessionTurns,
   isSafeRelativePath,
+  parseComposerSpecialInput,
   parseUnifiedDiff,
   partitionExtensions,
   validatePreviewUrl,
@@ -156,4 +161,44 @@ test('filterSafeDesktopCssVars allows only safe --jin-* custom properties', () =
   });
   assert.deepEqual(out, { '--jin-accent': '#2dd4bf' });
 });
+
+test('filterSlashCommands matches commands by prefix and keywords', () => {
+  const diffHits = filterSlashCommands('diff');
+  assert.equal(diffHits[0].name, '/diff');
+  const emptyHits = filterSlashCommands('');
+  assert.ok(emptyHits.length >= 5);
+  const helpHits = filterSlashCommands('/he');
+  assert.equal(helpHits[0].name, '/help');
+});
+
+test('parseComposerSpecialInput detects slash command and @file tokens', () => {
+  assert.deepEqual(parseComposerSpecialInput('/diff'), { type: 'slash', token: '/diff' });
+  assert.deepEqual(parseComposerSpecialInput('/doctor'), { type: 'slash', token: '/doctor' });
+  assert.deepEqual(parseComposerSpecialInput('Check @src/App.tsx'), {
+    type: 'mention',
+    token: 'src/App.tsx',
+  });
+  assert.deepEqual(parseComposerSpecialInput('Normal prompt'), { type: 'none', token: '' });
+});
+
+test('filterFileMentions filters files by path substring', () => {
+  const files = [
+    { path: 'src/App.tsx', bytes: 100 },
+    { path: 'src/components/Sidebar.tsx', bytes: 200 },
+    { path: 'docs/ARCHITECTURE.md', bytes: 300 },
+  ];
+  const hits = filterFileMentions('side', files);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].path, 'src/components/Sidebar.tsx');
+});
+
+test('estimateSessionCostUsd and formatUsdCost calculate tiered pricing accurately', () => {
+  assert.equal(estimateSessionCostUsd(0), 0);
+  assert.equal(formatUsdCost(0), '$0.00');
+  const cost = estimateSessionCostUsd(100_000, 'claude-3-5-sonnet');
+  assert.equal(Number(cost.toFixed(2)), 0.3);
+  assert.equal(formatUsdCost(cost), '$0.30');
+  assert.equal(formatUsdCost(0.002), '<$0.01');
+});
+
 

@@ -42,27 +42,89 @@ jobs:
       - name: Cache Rust desktop build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: jin-desktop/src-tauri
           key: pkg-desktop-windows-installer
 
-      - name: Install Node deps & build Tauri Windows installers
+      - name: Build Pure-Rust Jin Desktop Windows binary
         shell: pwsh
         run: |
           if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
-          Set-Location jin-desktop
-          npx --yes @tauri-apps/cli@2 build --ci --bundles msi,nsis
+          npm run build:desktop
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p jin-desktop
 
-      - name: Collect and checksum Windows installers
+      - name: Build Windows .msi (WiX v4) and -setup.exe (NSIS)
         shell: pwsh
         run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Get-ChildItem -Path jin-desktop\src-tauri\target -Recurse -Include *.msi, *-setup.exe | Where-Object { $_.FullName -match '\\bundle\\' } | ForEach-Object {
-            Copy-Item $_.FullName -Destination dist\
+
+          dotnet tool install --global wix --version 4.* | Out-Null
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+
+          @"
+          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+            <Package Name="Jin Desktop" Manufacturer="Jin Agent Contributors" Version="$ver.0" UpgradeCode="{8b9f3c70-5b8d-4f66-9f6a-2c4e8f9b7a11}" Scope="perUser">
+              <MajorUpgrade DowngradeErrorMessage="A newer version of Jin Desktop is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+              <Icon Id="AppIcon.ico" SourceFile="jin-desktop\icons\icon.ico" />
+              <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+              <StandardDirectory Id="LocalAppDataFolder">
+                <Directory Id="INSTALLFOLDER" Name="Jin Desktop">
+                  <Component Id="MainExecutable" Guid="*">
+                    <File Source="target\x86_64-pc-windows-msvc\release\jin-desktop.exe" KeyPath="yes" />
+                  </Component>
+                </Directory>
+              </StandardDirectory>
+              <StandardDirectory Id="ProgramMenuFolder">
+                <Component Id="StartMenuShortcut" Guid="*">
+                  <Shortcut Id="JinDesktopShortcut" Name="Jin Desktop" Target="[INSTALLFOLDER]jin-desktop.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.ico" />
+                  <RegistryValue Root="HKCU" Key="Software\JinAgent\JinDesktop" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+                </Component>
+              </StandardDirectory>
+              <Feature Id="MainFeature" Title="Jin Desktop" Level="1">
+                <ComponentRef Id="MainExecutable" />
+                <ComponentRef Id="StartMenuShortcut" />
+              </Feature>
+            </Package>
+          </Wix>
+          "@ | Out-File -Encoding utf8 jin-desktop.wxs
+          wix build jin-desktop.wxs -arch x64 -o "dist\Jin-Desktop_${ver}_x64-en-US.msi"
+
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            } else {
+              choco install nsis -y
+              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            }
           }
+
+          @"
+          Name "Jin Desktop"
+          OutFile "dist\Jin-Desktop_${ver}_x64-setup.exe"
+          InstallDir "`$LOCALAPPDATA\Programs\Jin Desktop"
+          Icon "jin-desktop\icons\icon.ico"
+          RequestExecutionLevel user
+          Section "Install"
+            SetOutPath "`$INSTDIR"
+            File "target\x86_64-pc-windows-msvc\release\jin-desktop.exe"
+            CreateDirectory "`$SMPROGRAMS\Jin Desktop"
+            CreateShortCut "`$SMPROGRAMS\Jin Desktop\Jin Desktop.lnk" "`$INSTDIR\jin-desktop.exe" "" "`$INSTDIR\jin-desktop.exe" 0
+            WriteUninstaller "`$INSTDIR\Uninstall.exe"
+          SectionEnd
+          Section "Uninstall"
+            Delete "`$SMPROGRAMS\Jin Desktop\Jin Desktop.lnk"
+            RMDir "`$SMPROGRAMS\Jin Desktop"
+            Delete "`$INSTDIR\jin-desktop.exe"
+            Delete "`$INSTDIR\Uninstall.exe"
+            RMDir "`$INSTDIR"
+          SectionEnd
+          "@ | Out-File -Encoding ascii jin-desktop.nsi
+          makensis jin-desktop.nsi
+
           $files = Get-ChildItem -Path dist -File
-          if ($files.Count -eq 0) {
-            Write-Error "No Windows installers (.msi / -setup.exe) produced."
+          if ($files.Count -lt 2) {
+            Write-Error "Expected both .msi and -setup.exe Windows installers."
             exit 1
           }
           foreach ($f in $files) {

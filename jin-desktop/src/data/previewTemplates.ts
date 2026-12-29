@@ -176,17 +176,17 @@ export const PREVIEW_TEMPLATES: PreviewTemplate[] = [
 </head>
 <body>
   <h2>Jin Agent Workspace</h2>
-  <p class="sub">Shared Rust core · Terminal TUI + Desktop Tauri v2</p>
+  <p class="sub">Shared Rust core · Terminal TUI + Pure-Rust Desktop</p>
   <div class="stats">
     <div class="stat"><div class="label">Shared Crates</div><div class="val">6</div></div>
     <div class="stat"><div class="label">TUI Host</div><div class="val">jin-tui</div></div>
-    <div class="stat"><div class="label">Desktop Host</div><div class="val">Tauri v2</div></div>
+    <div class="stat"><div class="label">Desktop Host</div><div class="val">Pure Rust</div></div>
   </div>
   <table>
     <thead><tr><th>Surface</th><th>Extensions Dir</th><th class="num">Target</th></tr></thead>
     <tbody>
       <tr><td>Terminal (ratatui)</td><td>~/.jin/agent/extensions</td><td class="num">tui</td></tr>
-      <tr><td>Desktop (Tauri v2)</td><td>~/.jin/agent/desktop-extensions</td><td class="num">desktop</td></tr>
+      <tr><td>Desktop (Pure Rust)</td><td>~/.jin/agent/desktop-extensions</td><td class="num">desktop</td></tr>
       <tr><td>Tools &amp; Providers</td><td>Both directories</td><td class="num">both</td></tr>
     </tbody>
   </table>

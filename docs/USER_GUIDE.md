@@ -33,11 +33,11 @@ jin self-update --check
 jin self-update
 ```
 
-### Jin Desktop (Tauri v2 Installers)
+### Jin Desktop (Pure Rust Installers)
 
 Native installers for **Jin Desktop** (`jin-desktop`) share `~/.jin/agent/` with the terminal binary (`config.toml`, `sessions/`, `secrets.json`, `extensions_trust.toml`, `skills/`, and functional `[[tools]]`/`[[providers]]`):
 
-- **Linux**: `.rpm` (`rpm -i jin-desktop-*.rpm`), `.deb` (`dpkg -i`), or `.AppImage` (built with `cd jin-desktop && npx @tauri-apps/cli build --bundles deb,rpm`)
+- **Linux**: `.rpm` (`rpm -i jin-desktop-*.rpm`), `.deb` (`dpkg -i`), or portable `.AppImage` (built from source via `npm run build:desktop && cargo build --release -p jin-desktop`)
 - **macOS**: Universal `.dmg` / `.app`
 - **Windows**: `.msi` / NSIS `.exe`
 
@@ -141,13 +141,13 @@ Trusted extensions can customize every TUI surface safely:
 - **Commands, Touch Bar & Shortcuts** — Register custom `/` slash commands (`[[commands]]` with `note|toast|panel|prompt` output modes), colored touch-bar buttons (`[[touch_buttons]]`), and global shortcuts (`[[keybindings]]`).
 
 Inside the TUI:
-- `/create extension <prompt>` — Have Jin consult all relevant embedded docs (`self_docs`) and generate a compliant extension under `~/.jin/agent/extensions/<slug>/` (for terminal UI) or `~/.jin/agent/desktop-extensions/<slug>/` (for Jin Desktop Tauri v2).
+- `/create extension <prompt>` — Have Jin consult all relevant embedded docs (`self_docs`) and generate a compliant extension under `~/.jin/agent/extensions/<slug>/` (for terminal UI) or `~/.jin/agent/desktop-extensions/<slug>/` (for Jin Desktop).
 - `/ext` — Manage discovered extensions, trust/kill state (auto-reloads UI live), tools, and MCP servers.
 - `/ext refresh` — Hot-reload all trusted extension UI overrides, widgets, commands, touch buttons, and keybindings without restarting.
 - `/ext panel <id>` — Open a trusted extension UI modal backed by a shell command or sandboxed `.wasm` module.
 - `/theme <name>` — Apply any of the 29 built-in themes, 7 AMOLED `#000000` palettes, or a trusted extension `[[themes]]` entry.
 
-> **Jin Desktop (Tauri v2):** Installable desktop builds share the exact same Rust core, sessions, API keys, and functional `[[tools]]`/`[[providers]]` extensions, while keeping desktop UI extensions (`[desktop]`, `target = "desktop"`) isolated in `~/.jin/agent/desktop-extensions/`. See [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/DESKTOP_DESIGN.md`](DESKTOP_DESIGN.md).
+> **Jin Desktop (Pure Rust):** Installable desktop builds share the exact same Rust core, sessions, API keys, and functional `[[tools]]`/`[[providers]]` extensions, while keeping desktop UI extensions (`[desktop]`, `target = "desktop"`) isolated in `~/.jin/agent/desktop-extensions/`. See [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/DESKTOP_DESIGN.md`](DESKTOP_DESIGN.md).
 
 ---
 

@@ -6,10 +6,10 @@ This document is **embedded directly inside the Jin Agent binary** via `self_doc
 
 Jin Agent (`jin-ext`) supports seven complementary extension mechanisms, with **strict separation between Terminal (`tui`) and Desktop (`desktop`) UI extensions**:
 
-1. **Manifest Extensions (`extension.toml`)** — Declare tools (shell or sandboxed WASM), LLM providers, and target-specific UI extensions (`target = "tui"` for terminal UI, `target = "desktop"` for Tauri v2 desktop UI, or `target = "both"` for functional-only tools/providers).
+1. **Manifest Extensions (`extension.toml`)** — Declare tools (shell or sandboxed WASM), LLM providers, and target-specific UI extensions (`target = "tui"` for terminal UI, `target = "desktop"` for Pure-Rust desktop UI, or `target = "both"` for functional-only tools/providers).
 2. **Sandboxed WebAssembly Plugins (`.wasm`)** — Executed by Jin's built-in pure-Rust WASM MVP runtime (`jin-ext/src/wasm_runtime.rs`) with bounded memory (4 MiB max), fuel quotas, and import rejection. Zero native dependencies; works on Linux, macOS, Windows, and Termux.
 3. **Terminal UI Customization (`target = "tui"`, `[ui]`, `[[widgets]]`, `[[commands]]`, `[[touch_buttons]]`, `[[keybindings]]`, `[[themes]]`, `[[panels]]`)** — Loaded exclusively by `jin-tui`. Customize branding, layout slots, live template variables, custom `/` commands, touch-bar buttons, global shortcuts, hex palettes (`/theme`), scrollable modals (`/ext panel`), and all **23 native modals**.
-4. **Desktop UI Customization (`target = "desktop"`, `[desktop]`)** — Loaded exclusively by `jin-desktop` (Tauri v2). Customize accent colors, `--jin-*` CSS variables, dockable inspector/preview panels (`[[desktop.dock_panels]]`), toolbar actions (`[[desktop.toolbar_actions]]`), and preferred preview layout (`split|expanded|hidden`). See [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md).
+4. **Desktop UI Customization (`target = "desktop"`, `[desktop]`)** — Loaded exclusively by `jin-desktop` (Pure Rust). Customize accent colors, `--jin-*` CSS variables, dockable inspector/preview panels (`[[desktop.dock_panels]]`), toolbar actions (`[[desktop.toolbar_actions]]`), and preferred preview layout (`split|expanded|hidden`). See [`docs/DESKTOP_DESIGN.md`](./DESKTOP_DESIGN.md).
 5. **Custom LLM Providers (`[[providers]]`)** — Register OpenAI/Anthropic/Gemini-compatible endpoints directly from `extension.toml` (shared across both hosts).
 6. **Skills (`SKILL.md`) & MCP** — Reusable prompt instruction packages loaded on demand or globally (`tags: [global]`), plus JSON-RPC 2.0 MCP client/server (`jin mcp serve`).
 7. **Live Trust & Hot-Reload (`/ext refresh`)** — Persist trust state with optional SHA-256 directory pins, enforce a live kill-switch, and reload UI extensions instantaneously without restarting Jin.
@@ -28,7 +28,7 @@ Terminal and Desktop UI extensions live in **separate directories** so neither i
 ├── ocean.toml           # Optional standalone theme file (if using theme = "ocean.toml")
 └── SKILL.md             # Optional companion skill
 
-# Desktop UI (jin-desktop, Tauri v2):
+# Desktop UI (jin-desktop, Pure Rust):
 ~/.jin/agent/desktop-extensions/my-desktop-ext/
 └── extension.toml       # target = "desktop" (auto-inferred when [desktop] is present)
 ```
@@ -392,7 +392,7 @@ jin mcp serve
 
 ## Desktop-Only Extensions (`target = "desktop"`)
 
-Desktop UI extensions live in **`~/.jin/agent/desktop-extensions/<slug>/extension.toml`** and are loaded exclusively by `jin-desktop-host` (`jin-desktop`, Tauri v2)—never by `jin-tui`.
+Desktop UI extensions live in **`~/.jin/agent/desktop-extensions/<slug>/extension.toml`** and are loaded exclusively by `jin-desktop-host` (`jin-desktop`, Pure Rust)—never by `jin-tui`.
 
 Once trusted in **Desktop Extensions** (persisted with SHA-256 pinning in `~/.jin/agent/extensions_trust.toml`), Jin Desktop applies:
 

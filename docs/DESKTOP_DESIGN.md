@@ -1,4 +1,4 @@
-# Jin Desktop Design Guide (Tauri v2)
+# Jin Desktop Design Guide (Pure Rust)
 
 This document is **embedded inside the Jin Agent binary** via `self_docs` (`alias: desktop`). It describes the visual system, layout hierarchy, expandable Live Preview contract, and desktop-only extension model for **Jin Desktop**.
 
@@ -33,7 +33,7 @@ All Jin Desktop mockups are **animated vector SVGs** strictly separated from Ter
 
 | Zone | Width / Behavior | Purpose |
 | --- | --- | --- |
-| **Left Navigation Rail** | `244px` fixed (`lg+`), slide-over drawer on narrow widths | Navigation across `Workbench`, `Files`, `Docs`, `Providers`, `Desktop Extensions`, `Terminal Extensions`, and `Architecture`, plus Appearance switcher and runtime label (`Tauri v2` / `Web Preview`). |
+| **Left Navigation Rail** | `244px` fixed (`lg+`), slide-over drawer on narrow widths | Navigation across `Workbench`, `Files`, `Docs`, `Providers`, `Desktop Extensions`, `Terminal Extensions`, and `Architecture`, plus Appearance switcher and `Pure Rust` runtime label. |
 | **Workbench (Center)** | Flexible (`min-w-0 flex-1`), collapses to `310px` rail when Live Preview is expanded | Real streaming `jin-core` transcript, collapsible reasoning & tool execution cards, compact unified diffs, interactive permission approval banner (`Allow once` / `Allow session` / `Always allow` / `Deny`), persistent **Sessions** drawer (new, open, rename, fork, delete, Markdown export, compact, checkpoint undo), trusted extension toolbar actions, and prompt composer with live Stop/Cancel. |
 | **Live Preview (Right)** | `400px–460px` docked in `split` mode; expands to full main canvas in `expanded` mode; toggleable via `hidden` mode or `Ctrl+Shift+P` | Renders workspace HTML files (via confined `/preview-fs/`), supervised local dev servers (`npm run dev|preview|start|serve`), editable live HTML buffer, or optional sandbox samples across `Desktop (Fluid)`, `Tablet (768px)`, and `Mobile (390px)` presets. Automatically reloads when the agent emits `FileChanged`. |
 
@@ -59,23 +59,18 @@ Terminal UI extensions (`[ui]`, `[[widgets]]`, `[[touch_buttons]]`, `[[commands]
 
 ## 6. Cross-Platform Icons, Packaging & Verification
 
-App icons live in `jin-desktop/src-tauri/icons/` (`app-icon.svg`, `32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.icns`, `icon.ico`, Microsoft Store logos, `ios/`, and `android/`), wired in `jin-desktop/src-tauri/tauri.conf.json` for `.rpm`, `.deb`, `.AppImage`, `.dmg`, and `.msi`/NSIS installers.
+App icons live in `jin-desktop/icons/` (`app-icon.svg`, `32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.icns`, `icon.ico`, Microsoft Store logos, `ios/`, and `android/`), packaged cleanly by `.github/workflows/pkg-desktop-*.yml` for `.rpm`, `.deb`, `.AppImage`, `.dmg`, and `.msi`/NSIS installers.
 
 ```bash
-# Run pure-Rust desktop host unit tests (real Agent loop, approvals, sessions, extensions, preview)
+# Run pure-Rust desktop host and desktop server unit tests
 cargo test -p jin-desktop-host --lib
+cargo test -p jin-desktop --lib
 
-# Build the loopback Rust bridge daemon used by the browser workbench
-npm run build:bridge
-
-# Run unit tests for decoupled frontend logic
-npm run test:desktop
-
-# Type-check & build the React + Tailwind v4 bundle
+# Type-check, unit test, and build the React + Tailwind v4 frontend bundle
 npm run lint
-npm run build
+npm run test:desktop
+npm run build:desktop
 
-# Run native Tauri v2 desktop dev/build (requires GTK3, WebKit2GTK 4.1, and rpm/dpkg on Linux)
-cd jin-desktop && npx @tauri-apps/cli dev
-cd jin-desktop && npx @tauri-apps/cli build --bundles deb,rpm
+# Compile and run Pure-Rust Jin Desktop directly (embeds jin-desktop/dist & docs/assets)
+cargo run --release -p jin-desktop -- --workdir .
 ```

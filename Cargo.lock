@@ -969,6 +969,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jin-desktop"
+version = "1.0.2"
+dependencies = [
+ "clap",
+ "jin-desktop-host",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "jin-desktop-host"
 version = "1.0.2"
 dependencies = [
