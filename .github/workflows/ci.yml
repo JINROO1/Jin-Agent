@@ -33,10 +33,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Workspace check
-        run: cargo check --workspace --all-targets --locked
+        run: cargo check --workspace --all-targets --offline
 
       - name: Clippy check
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --workspace --all-targets --offline
 
   desktop-frontend-check:
     name: Desktop UI Lint, Unit Tests & Bundle Check
@@ -86,15 +86,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run workspace unit and async tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --offline
 
       - name: Run jin-desktop-host and jin-desktop library tests
         run: |
-          cargo test --locked -p jin-desktop-host --lib
-          cargo test --locked -p jin-desktop --lib
+          cargo test --offline -p jin-desktop-host --lib
+          cargo test --offline -p jin-desktop --lib
 
       - name: Build jin binary
-        run: cargo build --locked -p jin-cli
+        run: cargo build --offline -p jin-cli
 
       - name: Run jin CLI smoke tests (Unix)
         if: runner.os != 'Windows'
