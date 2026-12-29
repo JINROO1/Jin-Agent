@@ -96,6 +96,42 @@ pub fn resolve_confined_file(root: &Path, rel_path: &str) -> Result<(PathBuf, u6
     Ok((canonical_file, meta.len()))
 }
 
+/// Resolves a workspace attachment path safely inside `root` up to 10 MiB (supporting multimodal images).
+pub fn resolve_confined_attachment(root: &Path, rel_path: &str) -> Result<(PathBuf, u64), String> {
+    if rel_path.trim().is_empty() || rel_path.contains('\0') {
+        return Err("Invalid file path.".into());
+    }
+    let normalized = rel_path.replace('\\', "/");
+    let candidate = Path::new(&normalized);
+    for comp in candidate.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.starts_with('.') || matches!(s.as_ref(), "target" | "node_modules") {
+                    return Err("Path is restricted.".into());
+                }
+            }
+            _ => return Err("Path traversal is not allowed.".into()),
+        }
+    }
+    let full = root.join(candidate);
+    let meta = std::fs::symlink_metadata(&full).map_err(|_| "File not found.".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Only regular files may be attached.".into());
+    }
+    if meta.len() > 10 * 1024 * 1024 {
+        return Err("Attachment exceeds 10 MiB limit.".into());
+    }
+    let canonical_root =
+        std::fs::canonicalize(root).map_err(|_| "Invalid workspace root.".to_string())?;
+    let canonical_file =
+        std::fs::canonicalize(&full).map_err(|_| "File not found.".to_string())?;
+    if !canonical_file.starts_with(&canonical_root) {
+        return Err("Resolved path escapes workspace root.".into());
+    }
+    Ok((canonical_file, meta.len()))
+}
+
 /// Resolves a static preview file inside `root` (allows `dist/` assets so built web projects
 /// can be previewed cleanly while still blocking traversal, symlinks, dotfiles, and `node_modules`).
 pub fn resolve_confined_preview_asset(root: &Path, rel_path: &str) -> Result<(PathBuf, &'static str), String> {

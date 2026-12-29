@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { SessionSummary } from '../types';
+import type { Language } from '../utils/i18n';
 
 interface SessionsDrawerProps {
   open: boolean;
@@ -27,6 +28,7 @@ interface SessionsDrawerProps {
   onExport: (id: string) => void;
   onCompact: () => void;
   onRollback: () => void;
+  language?: Language;
 }
 
 export function SessionsDrawer({
@@ -43,7 +45,9 @@ export function SessionsDrawer({
   onExport,
   onCompact,
   onRollback,
+  language = 'en',
 }: SessionsDrawerProps) {
+  const es = language === 'es';
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
 
@@ -52,7 +56,7 @@ export function SessionsDrawer({
   return (
     <div
       role="dialog"
-      aria-label="Session Manager"
+      aria-label={es ? 'Gestor de sesiones' : 'Session Manager'}
       className="border-b px-5 py-4"
       style={{
         backgroundColor: 'var(--jin-surface)',
@@ -63,7 +67,7 @@ export function SessionsDrawer({
         <div className="flex items-center gap-2">
           <History className="h-4 w-4" style={{ color: 'var(--jin-accent)' }} />
           <h2 className="text-[13px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-            Sessions ({sessions.length})
+            {es ? `Sesiones (${sessions.length})` : `Sessions (${sessions.length})`}
           </h2>
         </div>
 
@@ -78,7 +82,7 @@ export function SessionsDrawer({
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>New</span>
+            <span>{es ? 'Nueva' : 'New'}</span>
           </button>
           <button
             type="button"
@@ -91,7 +95,7 @@ export function SessionsDrawer({
             }}
           >
             <Minimize2 className="h-3.5 w-3.5" />
-            <span>Compact</span>
+            <span>{es ? 'Compactar' : 'Compact'}</span>
           </button>
           <button
             type="button"
@@ -105,12 +109,12 @@ export function SessionsDrawer({
             }}
           >
             <Undo2 className="h-3.5 w-3.5" />
-            <span>Undo ({checkpointCount})</span>
+            <span>{es ? `Deshacer (${checkpointCount})` : `Undo (${checkpointCount})`}</span>
           </button>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close session manager"
+            aria-label={es ? 'Cerrar gestor de sesiones' : 'Close session manager'}
             className="rounded-md p-1"
             style={{ color: 'var(--jin-muted)' }}
           >
@@ -121,7 +125,9 @@ export function SessionsDrawer({
 
       {sessions.length === 0 ? (
         <p className="text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-          No persisted sessions yet for this workspace. Send a prompt or click New to start.
+          {es
+            ? 'Aún no hay sesiones guardadas en este espacio de trabajo. Envía un prompt o pulsa Nueva.'
+            : 'No persisted sessions yet for this workspace. Send a prompt or click New to start.'}
         </p>
       ) : (
         <div className="max-h-56 space-y-1 overflow-y-auto jin-scroll">

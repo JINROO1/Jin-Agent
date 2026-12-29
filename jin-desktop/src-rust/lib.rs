@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const SESSION_COOKIE_NAME: &str = "jin_desktop_token";
 
 #[derive(Debug, Clone)]
@@ -454,6 +454,11 @@ async fn handle_connection(
                 host.read_workspace_file(p)
                     .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
             }
+            ("GET", "/file/attachment") => {
+                let p = query_param(&params, "path").unwrap_or("");
+                host.read_workspace_attachment(p)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+            }
             ("GET", "/docs") => serde_json::to_value(host.list_docs()).map_err(|e| e.to_string()),
             ("GET", "/doc") => {
                 let key = query_param(&params, "key").unwrap_or("");
@@ -551,28 +556,64 @@ async fn handle_connection(
             },
             ("GET", "/sessions/export") => {
                 let id = query_param(&params, "id").unwrap_or("");
-                host.export_session_markdown(id)
-                    .map(|md| json!({ "markdown": md }))
+                let fmt = query_param(&params, "format").unwrap_or("md");
+                if fmt.eq_ignore_ascii_case("json") {
+                    host.export_session_json(id)
+                        .map(|json_text| json!({ "json": json_text }))
+                } else {
+                    host.export_session_markdown(id)
+                        .map(|md| json!({ "markdown": md }))
+                }
+            }
+            ("POST", "/sessions/pin") => {
+                match serde_json::from_slice::<jin_desktop_host::SessionPinRequest>(&body) {
+                    Ok(req) => host
+                        .toggle_session_pin(req.message_id.as_deref())
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid session pin request: {e}")),
+                }
+            }
+            ("GET", "/templates") => {
+                serde_json::to_value(host.list_custom_templates()).map_err(|e| e.to_string())
+            }
+            ("GET", "/history") => {
+                serde_json::to_value(host.get_prompt_history()).map_err(|e| e.to_string())
+            }
+            ("POST", "/history") => {
+                match serde_json::from_slice::<jin_desktop_host::AppendHistoryRequest>(&body) {
+                    Ok(req) => serde_json::to_value(host.append_prompt_history(req))
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(format!("Invalid history request: {e}")),
+                }
             }
             ("GET", "/checkpoints") => {
                 serde_json::to_value(host.list_checkpoints().await).map_err(|e| e.to_string())
             }
-            ("POST", "/checkpoints/rollback") => host
-                .rollback_last_checkpoint()
-                .await
-                .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
+            ("POST", "/checkpoints/rollback") => {
+                let steps = query_param(&params, "steps")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1);
+                if steps > 1 {
+                    host.rollback_checkpoints(steps)
+                        .await
+                        .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+                } else {
+                    host.rollback_last_checkpoint()
+                        .await
+                        .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+                }
+            }
             ("POST", "/agent/compact") => host
                 .compact_session()
                 .await
                 .map(|(before, after)| json!({ "originalTokens": before, "compactedTokens": after })),
-            ("POST", "/agent/prompt") => match parse_json(&body) {
-                Ok(v) => {
-                    let prompt = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-                    host.send_prompt(prompt.to_string())
-                        .await
-                        .map(|_| json!({ "ok": true }))
-                }
-                Err(e) => Err(e),
+            ("POST", "/agent/prompt") => match serde_json::from_slice::<jin_desktop_host::SendPromptRequest>(&body) {
+                Ok(req) => host
+                    .send_prompt_with_attachments(req.prompt, req.attachments)
+                    .await
+                    .map(|_| json!({ "ok": true })),
+                Err(e) => Err(format!("Invalid prompt request: {e}")),
             },
             ("POST", "/agent/cancel") => {
                 host.cancel_turn();
@@ -586,6 +627,18 @@ async fn handle_connection(
                     )
                     .unwrap_or(ApprovalDecisionDto::Deny);
                     Ok(json!({ "resolved": host.resolve_approval(id, dec) }))
+                }
+                Err(e) => Err(e),
+            },
+            ("POST", "/agent/ask") => match parse_json(&body) {
+                Ok(v) => {
+                    let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                    let answer = v
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Ok(json!({ "resolved": host.resolve_ask(id, answer) }))
                 }
                 Err(e) => Err(e),
             },
@@ -636,6 +689,191 @@ async fn handle_connection(
                 }
                 Err(e) => Err(e),
             },
+            ("GET", "/git/status") => {
+                serde_json::to_value(host.git_status()).map_err(|e| e.to_string())
+            }
+            ("GET", "/git/diff") => {
+                serde_json::to_value(host.git_diff()).map_err(|e| e.to_string())
+            }
+            ("GET", "/git/review") => {
+                serde_json::to_value(host.git_review()).map_err(|e| e.to_string())
+            }
+            ("POST", "/git/commit") => {
+                match serde_json::from_slice::<jin_desktop_host::GitCommitRequest>(&body) {
+                    Ok(req) => host
+                        .git_commit(req)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid git commit request: {e}")),
+                }
+            }
+            ("POST", "/git/revert") => {
+                match serde_json::from_slice::<jin_desktop_host::GitRevertRequest>(&body) {
+                    Ok(req) => host
+                        .git_revert_file(&req.path)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid git revert request: {e}")),
+                }
+            }
+            ("POST", "/shell/run") => {
+                match serde_json::from_slice::<jin_desktop_host::ShellRunRequest>(&body) {
+                    Ok(req) => host
+                        .run_shell_command(&req.command)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid shell request: {e}")),
+                }
+            }
+            ("GET", "/memories") => {
+                let q = query_param(&params, "q");
+                host.list_memories(q)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+            }
+            ("POST", "/memories") => {
+                match serde_json::from_slice::<jin_desktop_host::MemoryCreateRequest>(&body) {
+                    Ok(req) => host
+                        .add_memory(req)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid memory request: {e}")),
+                }
+            }
+            ("DELETE", "/memories") => {
+                let id = query_param(&params, "id").unwrap_or("");
+                host.delete_memory(id).map(|deleted| json!({ "deleted": deleted }))
+            }
+            ("GET", "/stats") => {
+                serde_json::to_value(host.get_stats().await).map_err(|e| e.to_string())
+            }
+            ("GET", "/logs") => {
+                let limit = query_param(&params, "n")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(100);
+                serde_json::to_value(host.list_logs(limit)).map_err(|e| e.to_string())
+            }
+            ("GET", "/agents/profiles") => {
+                serde_json::to_value(host.list_agent_profiles()).map_err(|e| e.to_string())
+            }
+            ("POST", "/agents/profiles") => {
+                match serde_json::from_slice::<jin_desktop_host::AgentProfileDto>(&body) {
+                    Ok(req) => host
+                        .upsert_agent_profile(req)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid agent profile: {e}")),
+                }
+            }
+            ("DELETE", "/agents/profiles") => {
+                let id = query_param(&params, "id").unwrap_or("");
+                host.delete_agent_profile(id)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+            }
+            ("POST", "/providers/custom") => {
+                match serde_json::from_slice::<jin_desktop_host::CustomProviderRequest>(&body) {
+                    Ok(req) => host
+                        .add_custom_provider(req)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid custom provider request: {e}")),
+                }
+            }
+            ("GET", "/mcp") => host
+                .list_mcp_servers()
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            ("POST", "/mcp") => {
+                match serde_json::from_slice::<jin_desktop_host::McpAddRequest>(&body) {
+                    Ok(req) => host
+                        .add_mcp_server(req)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid MCP request: {e}")),
+                }
+            }
+            ("DELETE", "/mcp") => {
+                let id = query_param(&params, "id").unwrap_or("");
+                host.remove_mcp_server(id)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+            }
+            ("POST", "/mcp/test") => host
+                .test_mcp_servers()
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            ("GET", "/tools") => {
+                serde_json::to_value(host.list_tools_status()).map_err(|e| e.to_string())
+            }
+            ("POST", "/tools/toggle") => {
+                match serde_json::from_slice::<jin_desktop_host::ToolToggleRequest>(&body) {
+                    Ok(req) => host
+                        .toggle_tool(&req.name, req.active)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid tool toggle request: {e}")),
+                }
+            }
+            ("GET", "/subagents") => {
+                let profiles = host.list_subagent_profiles();
+                host.list_subagents()
+                    .await
+                    .map(|items| json!({ "profiles": profiles, "subagents": items }))
+            }
+            ("POST", "/subagents") => {
+                match serde_json::from_slice::<jin_desktop_host::SubagentSpawnRequest>(&body) {
+                    Ok(req) => host
+                        .spawn_subagent(req)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid subagent spawn request: {e}")),
+                }
+            }
+            ("POST", "/subagents/stop") => match parse_json(&body) {
+                Ok(v) => {
+                    let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                    host.stop_subagent(id)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+                }
+                Err(e) => Err(e),
+            },
+            ("POST", "/subagents/steer") => {
+                match serde_json::from_slice::<jin_desktop_host::SubagentSteerRequest>(&body) {
+                    Ok(req) => host
+                        .steer_subagent(req)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid subagent steer request: {e}")),
+                }
+            }
+            ("GET", "/doctor") => {
+                serde_json::to_value(host.run_doctor()).map_err(|e| e.to_string())
+            }
+            ("POST", "/agent/undo") => host
+                .undo_last_turn()
+                .await
+                .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+            ("POST", "/extensions/create") => {
+                match serde_json::from_slice::<jin_desktop_host::ExtensionCreateRequest>(&body) {
+                    Ok(req) => host
+                        .create_extension_scaffold(req)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid extension create request: {e}")),
+                }
+            }
+            ("POST", "/extensions/create-prompt") => {
+                match serde_json::from_slice::<jin_desktop_host::CreateExtensionPromptRequest>(&body) {
+                    Ok(req) => host
+                        .create_extension_prompt(req)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid extension prompt request: {e}")),
+                }
+            }
+            ("GET", "/bansos/status") => {
+                serde_json::to_value(host.get_bansos_status().await).map_err(|e| e.to_string())
+            }
+            ("POST", "/bansos/action") => {
+                match serde_json::from_slice::<jin_desktop_host::BansosActionRequest>(&body) {
+                    Ok(req) => host
+                        .run_bansos_action(req)
+                        .await
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                    Err(e) => Err(format!("Invalid bansos action request: {e}")),
+                }
+            }
             _ => {
                 write_json(
                     &mut stream,

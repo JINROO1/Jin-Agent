@@ -1,16 +1,19 @@
 import { X } from 'lucide-react';
 import type { DesktopPanelRuntime } from '../types';
+import type { Language } from '../utils/i18n';
 
 interface DesktopPanelModalProps {
   panel: DesktopPanelRuntime;
   onClose: () => void;
+  language?: Language;
 }
 
-export function DesktopPanelModal({ panel, onClose }: DesktopPanelModalProps) {
+export function DesktopPanelModal({ panel, onClose, language = 'en' }: DesktopPanelModalProps) {
+  const es = language === 'es';
   return (
     <div
       role="dialog"
-      aria-label={`Extension panel: ${panel.title}`}
+      aria-label={es ? `Panel de extensión: ${panel.title}` : `Extension panel: ${panel.title}`}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     >
       <div
@@ -35,7 +38,7 @@ export function DesktopPanelModal({ panel, onClose }: DesktopPanelModalProps) {
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close extension panel"
+            aria-label={es ? 'Cerrar panel de extensión' : 'Close extension panel'}
             className="rounded-md p-1.5"
             style={{ color: 'var(--jin-muted)' }}
           >
@@ -53,9 +56,16 @@ export function DesktopPanelModal({ panel, onClose }: DesktopPanelModalProps) {
             />
           ) : (
             <div className="space-y-2 text-[13px]" style={{ color: 'var(--jin-muted)' }}>
-              <p>{panel.description || 'Desktop dock panel registered without an HTML entry.'}</p>
+              <p>
+                {panel.description ||
+                  (es
+                    ? 'Panel acoplable de escritorio registrado sin archivo de entrada HTML.'
+                    : 'Desktop dock panel registered without an HTML entry.')}
+              </p>
               {panel.entryPath && (
-                <p className="font-mono text-[12px]">Entry: {panel.entryPath}</p>
+                <p className="font-mono text-[12px]">
+                  {es ? 'Entrada' : 'Entry'}: {panel.entryPath}
+                </p>
               )}
             </div>
           )}

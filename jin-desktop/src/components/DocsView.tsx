@@ -2,9 +2,15 @@ import { useEffect, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import type { DocMeta } from '../types';
 import { fetchDocContent, fetchDocsList } from '../utils/bridge';
+import type { Language } from '../utils/i18n';
 import { formatBytes } from '../utils/workbench';
 
-export function DocsView() {
+interface DocsViewProps {
+  language?: Language;
+}
+
+export function DocsView({ language = 'en' }: DocsViewProps) {
+  const es = language === 'es';
   const [docs, setDocs] = useState<DocMeta[]>([]);
   const [activeKey, setActiveKey] = useState('');
   const [content, setContent] = useState('');
@@ -60,10 +66,12 @@ export function DocsView() {
       >
         <div className="min-w-0">
           <h1 className="truncate text-[14px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-            Documentation
+            {es ? 'Documentación' : 'Documentation'}
           </h1>
           <p className="truncate text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-            Compiled into the Jin binary for both users and the agent&apos;s self_docs tool
+            {es
+              ? 'Compilada en el binario de Jin para usuarios y la herramienta self_docs del agente'
+              : "Compiled into the Jin binary for both users and the agent's self_docs tool"}
           </p>
         </div>
       </div>
@@ -78,7 +86,7 @@ export function DocsView() {
         >
           {loading ? (
             <p className="p-2 text-[12px]" style={{ color: 'var(--jin-subtle)' }}>
-              Loading docs...
+              {es ? 'Cargando documentación...' : 'Loading docs...'}
             </p>
           ) : (
             docs.map((d) => {

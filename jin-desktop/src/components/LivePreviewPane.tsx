@@ -25,6 +25,7 @@ import {
   startPreviewServer,
   stopPreviewServer,
 } from '../utils/bridge';
+import type { Language } from '../utils/i18n';
 import { getPreviewDeviceWidth, validatePreviewUrl } from '../utils/workbench';
 
 interface LivePreviewPaneProps {
@@ -40,6 +41,10 @@ interface LivePreviewPaneProps {
   sourceKind: PreviewSourceKind;
   onChangeSourceKind: (kind: PreviewSourceKind) => void;
   reloadSignal: number;
+  isDarkTheme?: boolean;
+  themeId?: string;
+  connected?: boolean;
+  language?: Language;
 }
 
 export function LivePreviewPane({
@@ -55,7 +60,12 @@ export function LivePreviewPane({
   sourceKind,
   onChangeSourceKind,
   reloadSignal,
+  isDarkTheme = true,
+  themeId = 'obsidian',
+  connected = false,
+  language = 'en',
 }: LivePreviewPaneProps) {
+  const es = language === 'es';
   const [reloadTick, setReloadTick] = useState(0);
   const [showSource, setShowSource] = useState(false);
   const [urlInput, setUrlInput] = useState('http://localhost:5173');
@@ -72,6 +82,7 @@ export function LivePreviewPane({
   );
 
   const refreshDetection = () => {
+    if (!connected) return;
     fetchPreviewDetection()
       .then((res) => {
         setDetection(res);
@@ -90,7 +101,7 @@ export function LivePreviewPane({
 
   useEffect(() => {
     refreshDetection();
-  }, [reloadSignal]);
+  }, [reloadSignal, connected]);
 
   // Poll preview dev-server status while running so discovered localhost URL loads automatically.
   useEffect(() => {
@@ -116,7 +127,7 @@ export function LivePreviewPane({
   const handleApplyUrl = () => {
     const check = validatePreviewUrl(urlInput, allowRemote);
     if (!check.ok || !check.url) {
-      setUrlError(check.error || 'Invalid URL.');
+      setUrlError(check.error || (es ? 'URL no válida.' : 'Invalid URL.'));
       return;
     }
     setUrlError(null);
@@ -153,8 +164,35 @@ export function LivePreviewPane({
     ? `/preview-fs/${selectedProjectFile.split('/').map(encodeURIComponent).join('/')}`
     : '';
 
-  const iframeSrcDoc =
-    sourceKind === 'custom' ? customHtml : activeTemplate ? activeTemplate.html : '';
+  const iframeSrcDoc = useMemo(() => {
+    const raw = sourceKind === 'custom' ? customHtml : activeTemplate ? activeTemplate.html : '';
+    if (sourceKind !== 'template' || !raw) return raw;
+    const isAmoled = themeId.startsWith('amoled') || themeId === 'oxocarbon';
+    const overrideCss = isDarkTheme
+      ? `<style data-jin-theme>
+          :root { color-scheme: dark; }
+          html, body { background: ${isAmoled ? '#000000' : '#0d1218'} !important; color: #e7edf4 !important; }
+          header, nav, .list, .col, .stat, table { background: ${isAmoled ? '#090c10' : '#131a23'} !important; border-color: ${isAmoled ? '#1b2430' : '#243040'} !important; color: #e7edf4 !important; }
+          .item, th, td { border-color: ${isAmoled ? '#151c25' : '#1f2a38'} !important; }
+          th { background: ${isAmoled ? '#0d1218' : '#17202b'} !important; color: #94a3b8 !important; }
+          .tabs { background: ${isAmoled ? '#0f141c' : '#1a2330'} !important; }
+          .tab { color: #94a3b8 !important; }
+          .tab.active { background: ${isAmoled ? '#1a2430' : '#263447'} !important; color: #f1f5f9 !important; box-shadow: none !important; }
+          input { background: ${isAmoled ? '#070a0e' : '#0f151d'} !important; border-color: #263344 !important; color: #f1f5f9 !important; }
+          .cta { background: #2dd4bf !important; color: #06211e !important; }
+          .meta, .summary, p.lead, .col p, nav .links, .sub, .label { color: #8b98a8 !important; }
+          .done { color: #5f6d7f !important; }
+        </style>`
+      : `<style data-jin-theme>
+          :root { color-scheme: light; }
+          html, body { background: #f6f7f9 !important; color: #0f172a !important; }
+          header, nav, .list, .col, .stat, table { background: #ffffff !important; border-color: #e1e6ed !important; color: #0f172a !important; }
+          .item, th, td { border-color: #eef1f5 !important; }
+          th { background: #f8fafc !important; color: #475569 !important; }
+          .meta, .summary, p.lead, .col p, nav .links, .sub, .label { color: #526074 !important; }
+        </style>`;
+    return raw.includes('</head>') ? raw.replace('</head>', `${overrideCss}</head>`) : `${overrideCss}${raw}`;
+  }, [sourceKind, customHtml, activeTemplate, isDarkTheme, themeId]);
 
   const addressLabel =
     sourceKind === 'url' && appliedUrl
@@ -189,13 +227,13 @@ export function LivePreviewPane({
       >
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-[13px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-            Live Preview
+            {es ? 'Vista previa en vivo' : 'Live Preview'}
           </h2>
           <span
             className="hidden truncate font-mono text-[12px] sm:inline"
             style={{ color: 'var(--jin-subtle)' }}
           >
-            {deviceWidth ? `${deviceWidth}px` : 'Fluid'}
+            {deviceWidth ? `${deviceWidth}px` : es ? 'Fluido' : 'Fluid'}
           </span>
         </div>
 
@@ -207,13 +245,13 @@ export function LivePreviewPane({
               borderColor: 'var(--jin-border)',
             }}
             role="group"
-            aria-label="Preview viewport size"
+            aria-label={es ? 'Tamaño de vista previa' : 'Preview viewport size'}
           >
             {(
               [
-                { id: 'desktop', icon: Monitor, label: 'Desktop viewport' },
-                { id: 'tablet', icon: Tablet, label: 'Tablet viewport (768px)' },
-                { id: 'mobile', icon: Smartphone, label: 'Mobile viewport (390px)' },
+                { id: 'desktop', icon: Monitor, label: es ? 'Vista escritorio' : 'Desktop viewport' },
+                { id: 'tablet', icon: Tablet, label: es ? 'Vista tableta (768px)' : 'Tablet viewport (768px)' },
+                { id: 'mobile', icon: Smartphone, label: es ? 'Vista móvil (390px)' : 'Mobile viewport (390px)' },
               ] as const
             ).map(({ id, icon: Icon, label }) => {
               const active = device === id;
@@ -239,7 +277,15 @@ export function LivePreviewPane({
           <button
             type="button"
             onClick={() => setShowSource((v) => !v)}
-            aria-label={showSource ? 'Show rendered preview' : 'Edit preview HTML source'}
+            aria-label={
+              showSource
+                ? es
+                  ? 'Mostrar vista renderizada'
+                  : 'Show rendered preview'
+                : es
+                  ? 'Editar código HTML de vista previa'
+                  : 'Edit preview HTML source'
+            }
             aria-pressed={showSource}
             className="rounded-md p-1.5 transition-colors"
             style={{
@@ -256,7 +302,7 @@ export function LivePreviewPane({
               setReloadTick((n) => n + 1);
               refreshDetection();
             }}
-            aria-label="Reload preview"
+            aria-label={es ? 'Recargar vista previa' : 'Reload preview'}
             className="rounded-md p-1.5 transition-colors"
             style={{ color: 'var(--jin-muted)' }}
           >
@@ -266,7 +312,15 @@ export function LivePreviewPane({
           <button
             type="button"
             onClick={() => onChangeMode(isExpanded ? 'split' : 'expanded')}
-            aria-label={isExpanded ? 'Restore split view' : 'Expand live preview'}
+            aria-label={
+              isExpanded
+                ? es
+                  ? 'Restaurar vista dividida'
+                  : 'Restore split view'
+                : es
+                  ? 'Expandir vista previa'
+                  : 'Expand live preview'
+            }
             className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-colors"
             style={{
               backgroundColor: isExpanded ? 'var(--jin-accent)' : 'var(--jin-bg)',
@@ -277,12 +331,12 @@ export function LivePreviewPane({
             {isExpanded ? (
               <>
                 <Minimize2 className="h-3.5 w-3.5" />
-                <span>Restore</span>
+                <span>{es ? 'Restaurar' : 'Restore'}</span>
               </>
             ) : (
               <>
                 <Maximize2 className="h-3.5 w-3.5" />
-                <span>Expand</span>
+                <span>{es ? 'Expandir' : 'Expand'}</span>
               </>
             )}
           </button>
@@ -291,7 +345,7 @@ export function LivePreviewPane({
             <button
               type="button"
               onClick={() => onChangeMode('hidden')}
-              aria-label="Hide live preview"
+              aria-label={es ? 'Ocultar vista previa' : 'Hide live preview'}
               className="rounded-md p-1.5 transition-colors"
               style={{ color: 'var(--jin-muted)' }}
             >
@@ -346,7 +400,7 @@ export function LivePreviewPane({
           }}
         >
           {detection && detection.staticFiles.length > 0 && (
-            <optgroup label="Workspace HTML">
+            <optgroup label={es ? 'HTML del espacio de trabajo' : 'Workspace HTML'}>
               {detection.staticFiles.map((f) => (
                 <option key={f} value={`proj:${f}`}>
                   {f}
@@ -354,11 +408,15 @@ export function LivePreviewPane({
               ))}
             </optgroup>
           )}
-          <optgroup label="Local Server / Buffer">
-            <option value="__url__">Local Dev Server URL</option>
-            <option value="__custom__">Custom HTML Buffer</option>
+          <optgroup label={es ? 'Servidor local / Búfer' : 'Local Server / Buffer'}>
+            <option value="__url__">
+              {es ? 'URL de servidor de desarrollo' : 'Local Dev Server URL'}
+            </option>
+            <option value="__custom__">
+              {es ? 'Búfer HTML personalizado' : 'Custom HTML Buffer'}
+            </option>
           </optgroup>
-          <optgroup label="Sandbox Samples">
+          <optgroup label={es ? 'Ejemplos de sandbox' : 'Sandbox Samples'}>
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.label}
@@ -379,7 +437,7 @@ export function LivePreviewPane({
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              aria-label="Preview server URL"
+              aria-label={es ? 'URL del servidor de vista previa' : 'Preview server URL'}
               placeholder="http://localhost:5173"
               className="min-w-0 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-[12px] focus:outline-none"
               style={{
@@ -397,7 +455,7 @@ export function LivePreviewPane({
                 color: 'var(--jin-fg)',
               }}
             >
-              Load
+              {es ? 'Cargar' : 'Load'}
             </button>
           </form>
         ) : (
@@ -435,7 +493,7 @@ export function LivePreviewPane({
                 style={{ borderColor: 'var(--jin-err)', color: 'var(--jin-err)' }}
               >
                 <Square className="h-3 w-3 fill-current" />
-                <span>Stop ({detection.serverStatus.script})</span>
+                <span>{es ? 'Detener' : 'Stop'} ({detection.serverStatus.script})</span>
               </button>
             ) : (
               detection?.devScripts.slice(0, 2).map((cand) => (
@@ -465,7 +523,7 @@ export function LivePreviewPane({
               onChange={(e) => setAllowRemote(e.target.checked)}
               className="h-3.5 w-3.5 accent-teal-500"
             />
-            <span style={{ color: 'var(--jin-muted)' }}>Remote HTTPS</span>
+            <span style={{ color: 'var(--jin-muted)' }}>{es ? 'HTTPS remoto' : 'Remote HTTPS'}</span>
           </label>
         </div>
       )}
@@ -478,18 +536,20 @@ export function LivePreviewPane({
         {showSource ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-              <span>Live HTML buffer (sandboxed iframe)</span>
+              <span>
+                {es ? 'Búfer HTML en vivo (iframe aislado)' : 'Live HTML buffer (sandboxed iframe)'}
+              </span>
               <button
                 type="button"
                 onClick={() => setShowSource(false)}
                 className="font-medium"
                 style={{ color: 'var(--jin-accent)' }}
               >
-                Apply &amp; view
+                {es ? 'Aplicar y ver' : 'Apply & view'}
               </button>
             </div>
             <textarea
-              aria-label="Custom preview HTML source"
+              aria-label={es ? 'Código HTML personalizado' : 'Custom preview HTML source'}
               value={sourceKind === 'custom' ? customHtml : activeTemplate.html}
               onChange={(e) => {
                 onChangeSourceKind('custom');
@@ -512,10 +572,14 @@ export function LivePreviewPane({
             }}
           >
             <p className="text-[14px] font-medium" style={{ color: 'var(--jin-fg)' }}>
-              Connect or start a local dev server
+              {es
+                ? 'Conecta o inicia un servidor de desarrollo local'
+                : 'Connect or start a local dev server'}
             </p>
             <p className="mt-1.5 max-w-xs text-[13px]" style={{ color: 'var(--jin-muted)' }}>
-              Start one of the detected workspace scripts above or enter a localhost URL.
+              {es
+                ? 'Inicia uno de los scripts detectados arriba o introduce una URL localhost.'
+                : 'Start one of the detected workspace scripts above or enter a localhost URL.'}
             </p>
             {detection && detection.activeLocalUrls.length > 0 && (
               <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -559,7 +623,7 @@ export function LivePreviewPane({
               style={{
                 maxWidth: deviceWidth ? `${deviceWidth}px` : '100%',
                 borderColor: 'var(--jin-border-strong)',
-                backgroundColor: '#ffffff',
+                backgroundColor: sourceKind === 'template' ? 'var(--jin-bg)' : '#ffffff',
               }}
             >
               {sourceKind === 'url' ? (
@@ -581,11 +645,12 @@ export function LivePreviewPane({
                 />
               ) : (
                 <iframe
-                  key={`doc-${combinedTick}-${sourceKind}-${activeTemplateId}`}
+                  key={`doc-${combinedTick}-${sourceKind}-${activeTemplateId}-${themeId}`}
                   title="Live Project HTML Preview"
                   srcDoc={iframeSrcDoc}
                   sandbox="allow-scripts allow-forms"
-                  className="h-full min-h-[360px] w-full flex-1 border-0 bg-white"
+                  className="h-full min-h-[360px] w-full flex-1 border-0"
+                  style={{ backgroundColor: 'var(--jin-bg)' }}
                 />
               )}
             </div>

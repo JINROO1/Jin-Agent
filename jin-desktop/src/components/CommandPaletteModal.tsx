@@ -5,61 +5,73 @@ import {
   FileCode2,
   FileText,
   GitCompare,
+  Globe,
   HelpCircle,
   Layout,
   Maximize2,
-  Moon,
+  Network,
   Palette,
+  Pin,
   RotateCcw,
   Search,
   Sliders,
   Sparkles,
-  Sun,
   Trash2,
   Users,
   X,
   Zap,
 } from 'lucide-react';
-import { SLASH_COMMANDS, type SlashCommand } from '../data/commands';
+import { SLASH_COMMANDS } from '../data/commands';
 import type { NavView, ThemeId } from '../types';
+import { THEME_REGISTRY } from '../utils/themes';
+import type { Language } from '../utils/i18n';
 
 export interface CommandPaletteModalProps {
+  open: boolean;
   onClose: () => void;
   onSelectCommand: (cmdId: string) => void;
   onNavigate: (view: NavView) => void;
   onSelectTheme: (theme: ThemeId) => void;
   onTogglePreview: () => void;
+  language: Language;
+  onToggleLanguage: () => void;
 }
 
 interface PaletteItem {
   id: string;
   title: string;
   description: string;
-  category: 'Commands' | 'Navigation' | 'Appearance' | 'Actions';
+  category: 'Commands' | 'Navigation' | 'Themes' | 'Actions';
   shortcut?: string;
   icon: typeof Search;
   action: () => void;
 }
 
 export function CommandPaletteModal({
+  open,
   onClose,
   onSelectCommand,
   onNavigate,
   onSelectTheme,
   onTogglePreview,
+  language,
+  onToggleLanguage,
 }: CommandPaletteModalProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    if (open) {
+      setQuery('');
+      setSelectedIndex(0);
+      setTimeout(() => inputRef.current?.focus(), 20);
+    }
+  }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const list: PaletteItem[] = [];
 
-    // 1. Slash commands
     for (const cmd of SLASH_COMMANDS) {
       let icon = Code2;
       if (cmd.id === 'diff') icon = GitCompare;
@@ -70,6 +82,11 @@ export function CommandPaletteModal({
       else if (cmd.id === 'clear') icon = Trash2;
       else if (cmd.id === 'rollback') icon = RotateCcw;
       else if (cmd.id === 'preview') icon = Maximize2;
+      else if (cmd.id === 'theme') icon = Palette;
+      else if (cmd.id === 'mcp') icon = Network;
+      else if (cmd.id === 'pins') icon = Pin;
+      else if (cmd.id === 'search') icon = Search;
+      else if (cmd.id === 'lang') icon = Globe;
 
       list.push({
         id: `cmd-${cmd.id}`,
@@ -85,14 +102,14 @@ export function CommandPaletteModal({
       });
     }
 
-    // 2. Navigation items
     const navs: Array<{ view: NavView; label: string; desc: string; icon: typeof Layout }> = [
-      { view: 'workbench', label: 'Go to Workbench', desc: 'Main agent interactive coding workspace', icon: Layout },
+      { view: 'workbench', label: 'Go to Workbench', desc: 'Main coding chat and live preview workspace', icon: Layout },
       { view: 'files', label: 'Go to Files Explorer', desc: 'Inspect crate structure and source files', icon: FileCode2 },
-      { view: 'docs', label: 'Go to Documentation', desc: 'Embedded Jin Architecture and Extension guides', icon: FileText },
-      { view: 'providers', label: 'Go to Providers & Vault', desc: 'Manage LLM credentials and live models', icon: Sliders },
+      { view: 'docs', label: 'Go to Documentation', desc: 'Embedded Jin architecture and extension guides', icon: FileText },
+      { view: 'providers', label: 'Go to Providers & Vault', desc: 'Manage LLM credentials and models', icon: Sliders },
       { view: 'desktop-ext', label: 'Go to Desktop Extensions', desc: 'target="desktop" panels and UI manifests', icon: Sparkles },
       { view: 'terminal-ext', label: 'Go to Terminal Extensions', desc: 'target="tui" ratatui extensions', icon: Code2 },
+      { view: 'architecture', label: 'Go to Architecture', desc: 'Inspect workspace crate topology', icon: Layout },
     ];
     for (const nav of navs) {
       list.push({
@@ -108,32 +125,24 @@ export function CommandPaletteModal({
       });
     }
 
-    // 3. Theme switchers
-    const themes: Array<{ theme: ThemeId; label: string; icon: typeof Sun }> = [
-      { theme: 'obsidian', label: 'Theme: Obsidian (Teal dark default)', icon: Moon },
-      { theme: 'paper', label: 'Theme: Paper (Crisp high-contrast light)', icon: Sun },
-      { theme: 'graphite', label: 'Theme: Graphite (Balanced slate dark)', icon: Palette },
-      { theme: 'amoled', label: 'Theme: AMOLED (#000000 pure black)', icon: Moon },
-    ];
-    for (const th of themes) {
+    for (const th of THEME_REGISTRY) {
       list.push({
-        id: `theme-${th.theme}`,
-        title: th.label,
-        description: `Set active application palette to ${th.theme}`,
-        category: 'Appearance',
-        icon: th.icon,
+        id: `theme-${th.id}`,
+        title: `Theme: ${th.label}`,
+        description: `${th.group} palette (${th.swatch.toUpperCase()})`,
+        category: 'Themes',
+        icon: Palette,
         action: () => {
-          onSelectTheme(th.theme);
+          onSelectTheme(th.id);
           onClose();
         },
       });
     }
 
-    // 4. Quick Actions
     list.push({
       id: 'action-toggle-preview',
-      title: 'Toggle Live Preview (Split / Expanded / Hidden)',
-      description: 'Switch preview mode layout',
+      title: 'Toggle Live Preview',
+      description: 'Switch preview layout between split and expanded',
       category: 'Actions',
       shortcut: 'Ctrl+Shift+P',
       icon: Maximize2,
@@ -142,9 +151,20 @@ export function CommandPaletteModal({
         onClose();
       },
     });
+    list.push({
+      id: 'action-toggle-lang',
+      title: language === 'es' ? 'Switch Language to English' : 'Cambiar idioma a Español',
+      description: 'Toggle interface strings between English and Spanish',
+      category: 'Actions',
+      icon: Globe,
+      action: () => {
+        onToggleLanguage();
+        onClose();
+      },
+    });
 
     return list;
-  }, [onSelectCommand, onNavigate, onSelectTheme, onTogglePreview, onClose]);
+  }, [onSelectCommand, onNavigate, onSelectTheme, onTogglePreview, onClose, language, onToggleLanguage]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase().replace(/^\//, '');
@@ -160,6 +180,8 @@ export function CommandPaletteModal({
   useEffect(() => {
     setSelectedIndex(0);
   }, [query]);
+
+  if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
@@ -192,25 +214,24 @@ export function CommandPaletteModal({
       }}
     >
       <div
-        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
+        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border shadow-2xl"
         style={{
           backgroundColor: 'var(--jin-surface)',
           borderColor: 'var(--jin-border-strong)',
         }}
         onKeyDown={handleKeyDown}
       >
-        {/* Search header */}
         <div
           className="flex items-center gap-3 border-b px-4 py-3.5"
           style={{ borderColor: 'var(--jin-border)' }}
         >
-          <Search className="h-5 w-5 shrink-0" style={{ color: 'var(--jin-accent)' }} />
+          <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--jin-accent)' }} />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command (/diff, /doctor, /templates), navigation, or theme..."
+            placeholder="Type a command, view, or theme..."
             className="flex-1 bg-transparent text-[14px] outline-none"
             style={{ color: 'var(--jin-fg)' }}
           />
@@ -225,15 +246,14 @@ export function CommandPaletteModal({
           </button>
         </div>
 
-        {/* Results list */}
         <div className="flex-1 overflow-y-auto p-2 jin-scroll">
           {filtered.length === 0 ? (
             <div className="py-10 text-center" style={{ color: 'var(--jin-muted)' }}>
-              <HelpCircle className="mx-auto mb-2 h-7 w-7 opacity-50" />
-              <p className="text-[13px]">No matching commands found for &ldquo;{query}&rdquo;</p>
+              <HelpCircle className="mx-auto mb-2 h-6 w-6 opacity-50" />
+              <p className="text-[13px]">No commands match &ldquo;{query}&rdquo;</p>
             </div>
           ) : (
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {filtered.map((item, idx) => {
                 const active = idx === selectedIndex;
                 const Icon = item.icon;
@@ -243,32 +263,23 @@ export function CommandPaletteModal({
                     type="button"
                     onClick={item.action}
                     onMouseEnter={() => setSelectedIndex(idx)}
-                    className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] transition-colors"
+                    className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-[13px] transition-colors"
                     style={{
                       backgroundColor: active ? 'var(--jin-hover)' : 'transparent',
-                      color: active ? 'var(--jin-fg)' : 'var(--jin-fg)',
+                      color: 'var(--jin-fg)',
                     }}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <div
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border"
-                        style={{
-                          backgroundColor: 'var(--jin-bg)',
-                          borderColor: active ? 'var(--jin-accent)' : 'var(--jin-border)',
-                          color: active ? 'var(--jin-accent)' : 'var(--jin-muted)',
-                        }}
-                      >
-                        <Icon className="h-4 w-4" />
-                      </div>
+                      <Icon
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: active ? 'var(--jin-accent)' : 'var(--jin-muted)' }}
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium">{item.title}</span>
+                          <span className="truncate font-medium">{item.title}</span>
                           <span
-                            className="rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase"
-                            style={{
-                              backgroundColor: 'var(--jin-bg)',
-                              color: 'var(--jin-muted)',
-                            }}
+                            className="shrink-0 text-[11px]"
+                            style={{ color: 'var(--jin-subtle)' }}
                           >
                             {item.category}
                           </span>
@@ -280,7 +291,7 @@ export function CommandPaletteModal({
                     </div>
                     {item.shortcut && (
                       <kbd
-                        className="shrink-0 rounded border px-2 py-0.5 font-mono text-[11px]"
+                        className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px]"
                         style={{
                           backgroundColor: 'var(--jin-bg)',
                           borderColor: 'var(--jin-border)',
@@ -297,7 +308,6 @@ export function CommandPaletteModal({
           )}
         </div>
 
-        {/* Footer hints */}
         <div
           className="flex items-center justify-between border-t px-4 py-2 font-mono text-[11px]"
           style={{
@@ -307,7 +317,7 @@ export function CommandPaletteModal({
           }}
         >
           <span>↑↓ Navigate · ↵ Select · Esc Close</span>
-          <span>58 slash commands</span>
+          <span>{SLASH_COMMANDS.length} commands · {THEME_REGISTRY.length} themes</span>
         </div>
       </div>
     </div>

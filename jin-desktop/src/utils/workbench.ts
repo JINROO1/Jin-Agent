@@ -1,6 +1,7 @@
 import type {
   DiffLine,
   ExtensionSummary,
+  ImageAttachmentPayload,
   PreviewDevice,
   WorkspaceFileEntry,
 } from '../types';
@@ -176,6 +177,8 @@ export function hydrateSessionTurns(
     tool_name?: string;
     tool_call_id?: string;
     tool_success?: boolean;
+    pinned?: boolean;
+    attachments?: Array<{ path: string; mime: string; base64?: string; bytes?: number }>;
     timestamp: string;
   }>,
 ): Array<{
@@ -184,6 +187,8 @@ export function hydrateSessionTurns(
   text: string;
   thinking?: string;
   timestamp: string;
+  pinned?: boolean;
+  attachments?: ImageAttachmentPayload[];
   toolCalls: Array<{
     callId: string;
     tool: string;
@@ -199,6 +204,8 @@ export function hydrateSessionTurns(
     text: string;
     thinking?: string;
     timestamp: string;
+    pinned?: boolean;
+    attachments?: ImageAttachmentPayload[];
     toolCalls: Array<{
       callId: string;
       tool: string;
@@ -229,6 +236,7 @@ export function hydrateSessionTurns(
           role: 'assistant',
           text: '',
           timestamp: timeLabel,
+          pinned: Boolean(msg.pinned),
           toolCalls: [
             {
               callId: targetCallId || msg.id,
@@ -244,12 +252,26 @@ export function hydrateSessionTurns(
       continue;
     }
 
+    const mappedAttachments: ImageAttachmentPayload[] | undefined =
+      Array.isArray(msg.attachments) && msg.attachments.length > 0
+        ? msg.attachments
+            .filter((a) => typeof a.base64 === 'string' && a.base64.length > 0)
+            .map((a) => ({
+              name: a.path || 'image.png',
+              mime: a.mime || 'image/png',
+              base64: a.base64 || '',
+              bytes: Number(a.bytes ?? 0),
+            }))
+        : undefined;
+
     turns.push({
       id: msg.id,
       role: msg.role,
       text: msg.content,
       thinking: msg.thinking,
       timestamp: timeLabel,
+      pinned: Boolean(msg.pinned),
+      attachments: mappedAttachments,
       toolCalls: (msg.tool_calls || []).map((tc) => ({
         callId: tc.id,
         tool: tc.name,
@@ -261,6 +283,12 @@ export function hydrateSessionTurns(
     });
   }
   return turns;
+}
+
+export function extractPinnedTurnIds(
+  turns: Array<{ id: string; pinned?: boolean }>,
+): string[] {
+  return turns.filter((t) => Boolean(t.pinned)).map((t) => t.id);
 }
 
 /**
@@ -323,8 +351,16 @@ export function parseComposerSpecialInput(text: string): {
   return { type: 'none', token: '' };
 }
 
+const VIRTUAL_MENTION_TARGETS: WorkspaceFileEntry[] = [
+  { path: 'diff', bytes: 0 },
+  { path: 'staged', bytes: 0 },
+  { path: 'errors', bytes: 0 },
+  { path: 'repo', bytes: 0 },
+];
+
 /**
- * Filters workspace files for the @file mention autocomplete dropdown.
+ * Filters virtual context targets (@diff, @staged, @errors, @repo) and workspace files
+ * for the @ mention autocomplete dropdown.
  */
 export function filterFileMentions(
   query: string,
@@ -332,10 +368,13 @@ export function filterFileMentions(
   maxResults = 7,
 ): WorkspaceFileEntry[] {
   const q = query.trim().toLowerCase();
-  if (!q) return files.slice(0, maxResults);
-  return files
-    .filter((f) => f.path.toLowerCase().includes(q))
-    .slice(0, maxResults);
+  const virtualHits = q
+    ? VIRTUAL_MENTION_TARGETS.filter((v) => v.path.includes(q))
+    : VIRTUAL_MENTION_TARGETS;
+  const fileHits = q
+    ? files.filter((f) => f.path.toLowerCase().includes(q))
+    : files;
+  return [...virtualHits, ...fileHits].slice(0, maxResults);
 }
 
 /**

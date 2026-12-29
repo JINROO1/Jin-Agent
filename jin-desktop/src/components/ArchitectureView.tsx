@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Monitor, TerminalSquare, X } from 'lucide-react';
+import type { Language } from '../utils/i18n';
 
 interface MockupItem {
   id: string;
@@ -40,7 +41,12 @@ const MOCKUPS: MockupItem[] = [
   },
 ];
 
-export function ArchitectureView() {
+interface ArchitectureViewProps {
+  language?: Language;
+}
+
+export function ArchitectureView({ language = 'en' }: ArchitectureViewProps) {
+  const es = language === 'es';
   const [zoomed, setZoomed] = useState<MockupItem | null>(null);
 
   const desktopMockups = MOCKUPS.filter((m) => m.group === 'desktop');
@@ -57,10 +63,14 @@ export function ArchitectureView() {
       >
         <div className="min-w-0">
           <h1 className="truncate text-[14px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-            Dual-Host Architecture &amp; Visual Mockups
+            {es
+              ? 'Arquitectura dual y maquetas visuales'
+              : 'Dual-Host Architecture & Visual Mockups'}
           </h1>
           <p className="truncate text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-            One shared Rust core · Separate Desktop (Pure Rust) and Terminal (ratatui) UI layers
+            {es
+              ? 'Un núcleo Rust compartido · Capas UI separadas para Escritorio (Rust puro) y Terminal (ratatui)'
+              : 'One shared Rust core · Separate Desktop (Pure Rust) and Terminal (ratatui) UI layers'}
           </p>
         </div>
       </div>
@@ -76,13 +86,15 @@ export function ArchitectureView() {
               }}
             >
               <div className="text-[12px] font-mono" style={{ color: 'var(--jin-accent)' }}>
-                Shared core
+                {es ? 'Núcleo compartido' : 'Shared core'}
               </div>
               <h2 className="mt-1.5 text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-                Rust Engine Crates
+                {es ? 'Crates del motor Rust' : 'Rust Engine Crates'}
               </h2>
               <p className="mt-2 text-[13px] leading-relaxed" style={{ color: 'var(--jin-muted)' }}>
-                jin-core, jin-security, jin-subagent, jin-rpc, jin-sdk, and functional jin-ext tools/providers stay identical across platforms.
+                {es
+                  ? 'jin-core, jin-security, jin-subagent, jin-rpc, jin-sdk y las herramientas/proveedores de jin-ext son idénticos en ambas plataformas.'
+                  : 'jin-core, jin-security, jin-subagent, jin-rpc, jin-sdk, and functional jin-ext tools/providers stay identical across platforms.'}
               </p>
             </div>
 
@@ -97,10 +109,12 @@ export function ArchitectureView() {
                 target = &quot;desktop&quot;
               </div>
               <h2 className="mt-1.5 text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-                Jin Desktop (Pure Rust)
+                {es ? 'Jin Desktop (Rust puro)' : 'Jin Desktop (Pure Rust)'}
               </h2>
               <p className="mt-2 text-[13px] leading-relaxed" style={{ color: 'var(--jin-muted)' }}>
-                Installable Windows, macOS, and Linux pure-Rust binary embedding the workbench UI, expandable Live Preview, and extensions in ~/.jin/agent/desktop-extensions.
+                {es
+                  ? 'Binario instalable para Windows, macOS y Linux con banco de trabajo, vista previa expandible y extensiones en ~/.jin/agent/desktop-extensions.'
+                  : 'Installable Windows, macOS, and Linux pure-Rust binary embedding the workbench UI, expandable Live Preview, and extensions in ~/.jin/agent/desktop-extensions.'}
               </p>
             </div>
 
@@ -118,7 +132,9 @@ export function ArchitectureView() {
                 Jin Terminal (jin-tui)
               </h2>
               <p className="mt-2 text-[13px] leading-relaxed" style={{ color: 'var(--jin-muted)' }}>
-                Portable single binary for desktop shells and Termux (Android) with 29+ themes and extensions in ~/.jin/agent/extensions.
+                {es
+                  ? 'Binario portable único para terminales de escritorio y Termux (Android) con 29+ temas y extensiones en ~/.jin/agent/extensions.'
+                  : 'Portable single binary for desktop shells and Termux (Android) with 29+ themes and extensions in ~/.jin/agent/extensions.'}
               </p>
             </div>
           </div>
@@ -127,7 +143,9 @@ export function ArchitectureView() {
             <div className="flex items-center gap-2 border-b pb-2.5" style={{ borderColor: 'var(--jin-border)' }}>
               <Monitor className="h-4 w-4" style={{ color: 'var(--jin-accent)' }} />
               <h2 className="text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-                Desktop Version Mockups (Pure Rust)
+                {es
+                  ? 'Maquetas de la versión de escritorio (Rust puro)'
+                  : 'Desktop Version Mockups (Pure Rust)'}
               </h2>
             </div>
 
@@ -168,7 +186,9 @@ export function ArchitectureView() {
             <div className="flex items-center gap-2 border-b pb-2.5" style={{ borderColor: 'var(--jin-border)' }}>
               <TerminalSquare className="h-4 w-4" style={{ color: 'var(--jin-accent)' }} />
               <h2 className="text-[15px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-                Terminal Version Mockup (Neo-Terminal TUI)
+                {es
+                  ? 'Maquetas de la versión de terminal (Neo-Terminal TUI)'
+                  : 'Terminal Version Mockup (Neo-Terminal TUI)'}
               </h2>
             </div>
 
@@ -238,7 +258,7 @@ export function ArchitectureView() {
               <button
                 type="button"
                 onClick={() => setZoomed(null)}
-                aria-label="Close mockup preview"
+                aria-label={es ? 'Cerrar vista de maqueta' : 'Close mockup preview'}
                 className="rounded-md p-1.5"
                 style={{ color: 'var(--jin-muted)' }}
               >

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { FileCode2, Search } from 'lucide-react';
 import type { FileContentResponse, WorkspaceSummary } from '../types';
 import { fetchWorkspaceFile } from '../utils/bridge';
+import type { Language } from '../utils/i18n';
 import {
   detectFileLanguage,
   filterWorkspaceFiles,
@@ -13,9 +14,11 @@ interface FilesViewProps {
   workspace: WorkspaceSummary | null;
   loading: boolean;
   error: string | null;
+  language?: Language;
 }
 
-export function FilesView({ workspace, loading, error }: FilesViewProps) {
+export function FilesView({ workspace, loading, error, language = 'en' }: FilesViewProps) {
+  const es = language === 'es';
   const [crateFilter, setCrateFilter] = useState('');
   const [query, setQuery] = useState('');
   const [activePath, setActivePath] = useState('');
@@ -66,12 +69,16 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
       >
         <div className="min-w-0">
           <h1 className="truncate text-[14px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-            Workspace Files
+            {es ? 'Archivos del espacio de trabajo' : 'Workspace Files'}
           </h1>
           <p className="truncate text-[12px] font-mono" style={{ color: 'var(--jin-muted)' }}>
             {workspace
-              ? `${workspace.crates.length} crates · ${workspace.rustFiles} Rust files · ${workspace.totalFiles} indexed`
-              : 'Loading repository index...'}
+              ? es
+                ? `${workspace.crates.length} crates · ${workspace.rustFiles} archivos Rust · ${workspace.totalFiles} indexados`
+                : `${workspace.crates.length} crates · ${workspace.rustFiles} Rust files · ${workspace.totalFiles} indexed`
+              : es
+                ? 'Cargando índice del repositorio...'
+                : 'Loading repository index...'}
           </p>
         </div>
       </div>
@@ -82,7 +89,7 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
         </div>
       ) : loading && !workspace ? (
         <div className="p-6 text-[13px]" style={{ color: 'var(--jin-muted)' }}>
-          Reading repository structure...
+          {es ? 'Leyendo estructura del repositorio...' : 'Reading repository structure...'}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -104,8 +111,8 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  aria-label="Filter workspace files"
-                  placeholder="Filter files..."
+                  aria-label={es ? 'Filtrar archivos' : 'Filter workspace files'}
+                  placeholder={es ? 'Filtrar archivos...' : 'Filter files...'}
                   className="w-full rounded-md border py-1.5 pr-2.5 pl-8 text-[12px] focus:outline-none"
                   style={{
                     backgroundColor: 'var(--jin-bg)',
@@ -116,7 +123,7 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
               </div>
 
               <select
-                aria-label="Filter by crate"
+                aria-label={es ? 'Filtrar por crate' : 'Filter by crate'}
                 value={crateFilter}
                 onChange={(e) => setCrateFilter(e.target.value)}
                 className="w-full rounded-md border px-2.5 py-1.5 text-[12px] focus:outline-none"
@@ -126,7 +133,11 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
                   color: 'var(--jin-fg)',
                 }}
               >
-                <option value="">All crates ({workspace?.totalFiles ?? 0})</option>
+                <option value="">
+                  {es
+                    ? `Todos los crates (${workspace?.totalFiles ?? 0})`
+                    : `All crates (${workspace?.totalFiles ?? 0})`}
+                </option>
                 {workspace?.crates.map((c) => (
                   <option key={c.name} value={c.name}>
                     {c.name} ({c.rsFiles} .rs)
@@ -138,7 +149,7 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
             <div className="min-h-0 flex-1 overflow-y-auto p-2 jin-scroll">
               {filtered.length === 0 ? (
                 <p className="px-2 py-4 text-[12px]" style={{ color: 'var(--jin-subtle)' }}>
-                  No files match that filter.
+                  {es ? 'Ningún archivo coincide con el filtro.' : 'No files match that filter.'}
                 </p>
               ) : (
                 filtered.map((f) => {
@@ -175,7 +186,7 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
               <div className="flex min-w-0 items-center gap-2">
                 <FileCode2 className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate" style={{ color: 'var(--jin-fg)' }}>
-                  {activePath || 'Select a file'}
+                  {activePath || (es ? 'Selecciona un archivo' : 'Select a file')}
                 </span>
               </div>
               {fileData && (
@@ -188,7 +199,7 @@ export function FilesView({ workspace, loading, error }: FilesViewProps) {
             <div className="min-h-0 flex-1 overflow-auto p-5 jin-scroll">
               {fileLoading ? (
                 <p className="font-mono text-[12px]" style={{ color: 'var(--jin-subtle)' }}>
-                  Loading file...
+                  {es ? 'Cargando archivo...' : 'Loading file...'}
                 </p>
               ) : fileError ? (
                 <p className="font-mono text-[12px]" style={{ color: 'var(--jin-err)' }}>

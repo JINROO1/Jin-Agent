@@ -37,6 +37,18 @@ pub struct FileContentResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceAttachmentResponse {
+    pub path: String,
+    pub kind: String,
+    pub mime: String,
+    pub bytes: u64,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub base64: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocMeta {
     pub path: String,
     pub alias: String,
@@ -90,6 +102,11 @@ pub struct DesktopConfigView {
     pub thinking_level: ThinkingLevel,
     pub system_prompt: String,
     pub auto_verify: bool,
+    pub theme: String,
+    pub language: String,
+    pub bell_enabled: bool,
+    pub compact_mode: bool,
+    pub active_agent: Option<String>,
     pub workdir: String,
     pub active_session_id: String,
     pub active_session_name: String,
@@ -107,6 +124,11 @@ pub struct DesktopConfigPatch {
     pub thinking_level: Option<ThinkingLevel>,
     pub system_prompt: Option<String>,
     pub auto_verify: Option<bool>,
+    pub theme: Option<String>,
+    pub language: Option<String>,
+    pub bell_enabled: Option<bool>,
+    pub compact_mode: Option<bool>,
+    pub active_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +255,14 @@ pub enum HostEvent {
         id: String,
         decision: ApprovalDecisionDto,
     },
+    AskRequested {
+        id: String,
+        question: String,
+        choices: Vec<String>,
+    },
+    AskResolved {
+        id: String,
+    },
     SessionUpdated {
         session: SessionSummary,
     },
@@ -244,3 +274,400 @@ pub enum HostEvent {
         running: bool,
     },
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitFileDiffDto {
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub status: String,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitStatusResponse {
+    pub available: bool,
+    pub branch: String,
+    pub dirty_count: usize,
+    pub staged_count: usize,
+    pub untracked_count: usize,
+    pub files: Vec<String>,
+}
+
+fn default_stdio_transport() -> String {
+    "stdio".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitDiffResponse {
+    pub available: bool,
+    pub branch: String,
+    pub files: Vec<GitFileDiffDto>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitRevertRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerDto {
+    pub id: String,
+    #[serde(default = "default_stdio_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    pub exposure_mode: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpAddRequest {
+    pub id: String,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    pub exposure_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpTestResultDto {
+    pub id: String,
+    pub transport: String,
+    pub ok: bool,
+    pub tools_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolSummaryDto {
+    pub name: String,
+    pub description: String,
+    pub active: bool,
+    pub essential: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolToggleRequest {
+    pub name: String,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentSummaryDto {
+    pub id: String,
+    pub role: String,
+    pub task: String,
+    pub status: String,
+    pub created_at: String,
+    pub output_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentProfileDto {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub model_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentSpawnRequest {
+    pub role: String,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentSteerRequest {
+    pub id: String,
+    pub instruction: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorCheckDto {
+    pub id: String,
+    pub label: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorReportDto {
+    pub ok: bool,
+    pub checked_at: String,
+    pub checks: Vec<DoctorCheckDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionCreateRequest {
+    pub name: String,
+    pub description: String,
+    pub target: String,
+    pub accent_color: Option<String>,
+    pub panel_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionCreateResponse {
+    pub name: String,
+    pub target: String,
+    pub manifest_path: String,
+    pub report: SeparatedExtensionsReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellRunRequest {
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellRunResponse {
+    pub command: String,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryEntryDto {
+    pub id: String,
+    pub kind: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub importance: u8,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryCreateRequest {
+    pub kind: Option<String>,
+    pub content: String,
+    pub tags: Option<Vec<String>>,
+    pub importance: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitReviewFindingDto {
+    pub severity: String,
+    pub file: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitReviewResponse {
+    pub available: bool,
+    pub branch: String,
+    pub files_reviewed: usize,
+    pub findings: Vec<GitReviewFindingDto>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCommitRequest {
+    pub message: Option<String>,
+    pub stage_all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCommitResponse {
+    pub committed: bool,
+    pub suggested_message: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatsResponseDto {
+    pub session_count: usize,
+    pub total_messages: usize,
+    pub total_tokens: usize,
+    pub active_messages: usize,
+    pub active_tokens: usize,
+    pub estimated_cost_usd: f64,
+    pub compaction_threshold: usize,
+    pub provider: String,
+    pub model: String,
+    pub thinking_level: String,
+    pub max_tool_iterations: usize,
+    pub custom_agents_count: usize,
+    pub memories_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogLineDto {
+    pub timestamp: String,
+    pub level: String,
+    pub source: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LinkedSubagentDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub allowed_tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProfileDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub subagents: Vec<LinkedSubagentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomProviderRequest {
+    pub id: String,
+    pub display_name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub default_model: String,
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentUndoResponse {
+    pub removed_prompt: Option<String>,
+    pub restored_files: usize,
+    pub session: SessionDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateExtensionPromptRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateExtensionPromptResponse {
+    pub full_prompt: String,
+    pub extensions_dir: String,
+    pub started: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BansosRelayItemDto {
+    pub url: String,
+    pub label: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BansosWarpStatusDto {
+    pub installed: bool,
+    pub running: bool,
+    pub enabled: bool,
+    pub proactive: bool,
+    pub proxy_url: String,
+    pub last_ip: Option<String>,
+    pub hops: usize,
+    pub burnt_blocks_today: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BansosStatusDto {
+    pub installed: bool,
+    pub relay_enabled: bool,
+    pub active_relay_url: String,
+    pub status_bar_shown: bool,
+    pub relays: Vec<BansosRelayItemDto>,
+    pub warp: BansosWarpStatusDto,
+    pub models: Vec<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BansosActionRequest {
+    pub action: String,
+    #[serde(default)]
+    pub arg: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BansosActionResponse {
+    pub ok: bool,
+    pub message: String,
+    pub status: BansosStatusDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageAttachmentDto {
+    pub name: String,
+    pub mime: String,
+    pub base64: String,
+    #[serde(default)]
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SendPromptRequest {
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub attachments: Vec<ImageAttachmentDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionPinRequest {
+    #[serde(default)]
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionPinResponse {
+    pub message_id: String,
+    pub pinned: bool,
+    pub pinned_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptTemplateDto {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub prompt: String,
+    pub category: String,
+    #[serde(default)]
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppendHistoryRequest {
+    #[serde(default)]
+    pub entry: String,
+    #[serde(default)]
+    pub clear: bool,
+}
+

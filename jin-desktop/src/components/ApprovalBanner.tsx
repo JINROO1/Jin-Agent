@@ -1,16 +1,21 @@
 import { ShieldAlert } from 'lucide-react';
 import type { ApprovalDecision, ApprovalPrompt } from '../types';
+import type { Language } from '../utils/i18n';
 
 interface ApprovalBannerProps {
   request: ApprovalPrompt;
   onDecide: (id: string, decision: ApprovalDecision) => void;
+  language?: Language;
 }
 
-export function ApprovalBanner({ request, onDecide }: ApprovalBannerProps) {
+export function ApprovalBanner({ request, onDecide, language = 'en' }: ApprovalBannerProps) {
+  const es = language === 'es';
   return (
     <div
       role="alertdialog"
-      aria-label={`Approval required for ${request.tool}`}
+      aria-label={
+        es ? `Aprobación requerida para ${request.tool}` : `Approval required for ${request.tool}`
+      }
       className="mx-5 mt-4 rounded-xl border p-4"
       style={{
         backgroundColor: 'var(--jin-surface)',
@@ -22,7 +27,8 @@ export function ApprovalBanner({ request, onDecide }: ApprovalBannerProps) {
         <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-[13px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-              Permission required: <span className="font-mono">{request.tool}</span>
+              {es ? 'Permiso requerido: ' : 'Permission required: '}
+              <span className="font-mono">{request.tool}</span>
             </h3>
           </div>
           <p className="text-[13px]" style={{ color: 'var(--jin-fg)' }}>
@@ -50,7 +56,7 @@ export function ApprovalBanner({ request, onDecide }: ApprovalBannerProps) {
                 color: 'var(--jin-accent-fg)',
               }}
             >
-              Allow once
+              {es ? 'Permitir una vez' : 'Allow once'}
             </button>
             <button
               type="button"
@@ -62,7 +68,7 @@ export function ApprovalBanner({ request, onDecide }: ApprovalBannerProps) {
                 color: 'var(--jin-fg)',
               }}
             >
-              Allow session
+              {es ? 'Permitir sesión' : 'Allow session'}
             </button>
             <button
               type="button"
@@ -74,7 +80,7 @@ export function ApprovalBanner({ request, onDecide }: ApprovalBannerProps) {
                 color: 'var(--jin-muted)',
               }}
             >
-              Always allow
+              {es ? 'Permitir siempre' : 'Always allow'}
             </button>
             <button
               type="button"
@@ -86,7 +92,7 @@ export function ApprovalBanner({ request, onDecide }: ApprovalBannerProps) {
                 color: 'var(--jin-err)',
               }}
             >
-              Deny
+              {es ? 'Denegar' : 'Deny'}
             </button>
           </div>
         </div>

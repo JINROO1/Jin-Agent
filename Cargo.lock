@@ -84,9 +84,9 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -928,7 +928,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jin-cli"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "jin-core"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -969,39 +969,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "jin-desktop"
-version = "1.0.2"
-dependencies = [
- "clap",
- "jin-desktop-host",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "jin-desktop-host"
-version = "1.0.2"
-dependencies = [
- "async-trait",
- "chrono",
- "jin-core",
- "jin-ext",
- "jin-security",
- "jin-subagent",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml",
- "uuid",
-]
-
-[[package]]
 name = "jin-ext"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1019,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "jin-rpc"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "jin-core",
  "jin-security",
@@ -1033,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "jin-sdk"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "anyhow",
  "jin-core",
@@ -1048,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "jin-security"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1062,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "jin-subagent"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1076,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "jin-tui"
-version = "1.0.2"
+version = "0.91.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1084,7 +1053,6 @@ dependencies = [
  "chrono",
  "crossterm",
  "jin-core",
- "jin-ext",
  "jin-subagent",
  "ratatui",
  "serde",
@@ -1266,9 +1234,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.108"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1963008aae6e8f70ab88410a96388f7c8b11b0e49e6bc8f346fbb2fb4f25985c"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]

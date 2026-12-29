@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, KeyRound, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
+import { Check, KeyRound, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import type { DesktopConfigPatch, DesktopConfigView, ProviderSummary, ThinkingLevel } from '../types';
 import {
+  addCustomProvider,
   deleteProviderApiKey,
   discoverProviderModels,
   fetchConfig,
@@ -9,12 +10,22 @@ import {
   saveProviderApiKey,
   updateConfig,
 } from '../utils/bridge';
+import type { Language } from '../utils/i18n';
 
 interface ProvidersViewProps {
   onConfigUpdated: (cfg: DesktopConfigView) => void;
+  initialProviderId?: string | null;
+  openCustomSignal?: number;
+  language?: Language;
 }
 
-export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
+export function ProvidersView({
+  onConfigUpdated,
+  initialProviderId = null,
+  openCustomSignal = 0,
+  language = 'en',
+}: ProvidersViewProps) {
+  const es = language === 'es';
   const [config, setConfig] = useState<DesktopConfigView | null>(null);
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [search, setSearch] = useState('');
@@ -30,6 +41,13 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
   const [busy, setBusy] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [cpId, setCpId] = useState('');
+  const [cpName, setCpName] = useState('');
+  const [cpProto, setCpProto] = useState<'openai_compat' | 'anthropic' | 'gemini'>('openai_compat');
+  const [cpUrl, setCpUrl] = useState('');
+  const [cpModel, setCpModel] = useState('');
+  const [cpEnv, setCpEnv] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -38,8 +56,22 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
         if (cancelled) return;
         setConfig(cfg);
         setProviders(list);
-        setSelectedId(cfg.defaultProvider);
-        setModelInput(cfg.defaultModel);
+        const query = initialProviderId?.trim().toLowerCase();
+        const match = query
+          ? list.find((p) => p.id.toLowerCase() === query) ??
+            list.find(
+              (p) =>
+                p.id.toLowerCase().includes(query) ||
+                p.displayName.toLowerCase().includes(query),
+            )
+          : null;
+        if (match) {
+          setSelectedId(match.id);
+          setModelInput(match.cachedModels[0] || match.defaultModel);
+        } else {
+          setSelectedId(cfg.defaultProvider);
+          setModelInput(cfg.defaultModel);
+        }
         setTemperature(String(Number(cfg.temperature.toFixed(2))));
         setMaxIter(String(cfg.maxToolIterations));
         setThinking(cfg.thinkingLevel);
@@ -52,7 +84,29 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialProviderId]);
+
+  useEffect(() => {
+    if (!initialProviderId || providers.length === 0) return;
+    const query = initialProviderId.trim().toLowerCase();
+    const match =
+      providers.find((p) => p.id.toLowerCase() === query) ??
+      providers.find(
+        (p) =>
+          p.id.toLowerCase().includes(query) ||
+          p.displayName.toLowerCase().includes(query),
+      );
+    if (match) {
+      setSelectedId(match.id);
+      setModelInput(match.cachedModels[0] || match.defaultModel);
+    }
+  }, [initialProviderId, providers]);
+
+  useEffect(() => {
+    if (openCustomSignal > 0) {
+      setAddOpen(true);
+    }
+  }, [openCustomSignal]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -166,12 +220,14 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
       >
         <div className="min-w-0">
           <h1 className="truncate text-[14px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
-            Providers &amp; Settings
+            {es ? 'Proveedores y ajustes' : 'Providers & Settings'}
           </h1>
           <p className="truncate font-mono text-[12px]" style={{ color: 'var(--jin-muted)' }}>
             {config
               ? `${config.defaultProvider} · ${config.defaultModel}`
-              : 'Loading ~/.jin/agent/config.toml'}
+              : es
+                ? 'Cargando ~/.jin/agent/config.toml'
+                : 'Loading ~/.jin/agent/config.toml'}
           </p>
         </div>
 
@@ -186,7 +242,7 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
           }}
         >
           <Save className="h-3.5 w-3.5" />
-          <span>Save &amp; apply</span>
+          <span>{es ? 'Guardar y aplicar' : 'Save & apply'}</span>
         </button>
       </div>
 
@@ -199,7 +255,7 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
             borderColor: 'var(--jin-border)',
           }}
         >
-          <div className="border-b p-3" style={{ borderColor: 'var(--jin-border)' }}>
+          <div className="space-y-2 border-b p-3" style={{ borderColor: 'var(--jin-border)' }}>
             <div
               className="flex items-center gap-2 rounded-md border px-2.5 py-1.5"
               style={{
@@ -212,12 +268,121 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                aria-label="Filter providers"
-                placeholder="Filter 40+ providers..."
+                aria-label={es ? 'Filtrar proveedores' : 'Filter providers'}
+                placeholder={es ? 'Filtrar 40+ proveedores...' : 'Filter 40+ providers...'}
                 className="w-full bg-transparent text-[12px] focus:outline-none"
                 style={{ color: 'var(--jin-fg)' }}
               />
             </div>
+            <button
+              type="button"
+              onClick={() => setAddOpen((v) => !v)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium"
+              style={{
+                borderColor: 'var(--jin-border)',
+                color: 'var(--jin-accent)',
+                backgroundColor: 'var(--jin-bg)',
+              }}
+            >
+              {addOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              <span>
+                {addOpen
+                  ? es
+                    ? 'Cancelar'
+                    : 'Cancel'
+                  : es
+                    ? 'Añadir proveedor personalizado'
+                    : 'Add custom provider'}
+              </span>
+            </button>
+            {addOpen && (
+              <div
+                className="space-y-1.5 rounded-md border p-2.5 text-[11px]"
+                style={{ borderColor: 'var(--jin-border)', backgroundColor: 'var(--jin-bg)' }}
+              >
+                <input
+                  value={cpId}
+                  onChange={(e) => setCpId(e.target.value)}
+                  placeholder="id (e.g. local-vllm)"
+                  className="w-full rounded border border-[var(--jin-border)] bg-transparent px-2 py-1 font-mono"
+                  style={{ color: 'var(--jin-fg)' }}
+                />
+                <input
+                  value={cpName}
+                  onChange={(e) => setCpName(e.target.value)}
+                  placeholder="Display name"
+                  className="w-full rounded border border-[var(--jin-border)] bg-transparent px-2 py-1"
+                  style={{ color: 'var(--jin-fg)' }}
+                />
+                <select
+                  value={cpProto}
+                  onChange={(e) => setCpProto(e.target.value as 'openai_compat' | 'anthropic' | 'gemini')}
+                  className="w-full rounded border border-[var(--jin-border)] bg-[var(--jin-surface)] px-2 py-1"
+                  style={{ color: 'var(--jin-fg)' }}
+                >
+                  <option value="openai_compat">OpenAI-compatible</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="gemini">Gemini</option>
+                </select>
+                <input
+                  value={cpUrl}
+                  onChange={(e) => setCpUrl(e.target.value)}
+                  placeholder="https://.../v1"
+                  className="w-full rounded border border-[var(--jin-border)] bg-transparent px-2 py-1 font-mono"
+                  style={{ color: 'var(--jin-fg)' }}
+                />
+                <input
+                  value={cpModel}
+                  onChange={(e) => setCpModel(e.target.value)}
+                  placeholder="Default model ID"
+                  className="w-full rounded border border-[var(--jin-border)] bg-transparent px-2 py-1 font-mono"
+                  style={{ color: 'var(--jin-fg)' }}
+                />
+                <input
+                  value={cpEnv}
+                  onChange={(e) => setCpEnv(e.target.value)}
+                  placeholder="API key env (optional)"
+                  className="w-full rounded border border-[var(--jin-border)] bg-transparent px-2 py-1 font-mono"
+                  style={{ color: 'var(--jin-fg)' }}
+                />
+                <button
+                  type="button"
+                  disabled={!cpId.trim() || !cpUrl.trim() || !cpModel.trim() || busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setNotice(null);
+                    try {
+                      const next = await addCustomProvider({
+                        id: cpId.trim(),
+                        displayName: cpName.trim() || cpId.trim(),
+                        protocol: cpProto,
+                        baseUrl: cpUrl.trim(),
+                        defaultModel: cpModel.trim(),
+                        apiKeyEnv: cpEnv.trim() || undefined,
+                      });
+                      setProviders(next);
+                      setSelectedId(cpId.trim().toLowerCase());
+                      setModelInput(cpModel.trim());
+                      setCpId('');
+                      setCpName('');
+                      setCpUrl('');
+                      setCpModel('');
+                      setCpEnv('');
+                      setAddOpen(false);
+                      setNotice({ kind: 'ok', text: 'Custom provider saved to config.toml.' });
+                    } catch (err) {
+                      setNotice({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="w-full rounded px-2 py-1.5 font-semibold disabled:opacity-40"
+                  style={{ backgroundColor: 'var(--jin-accent)', color: 'var(--jin-accent-fg)' }}
+                >
+                  Save provider
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2 jin-scroll">
@@ -299,10 +464,16 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--jin-fg)' }}>
                         <KeyRound className="h-4 w-4" style={{ color: 'var(--jin-accent)' }} />
-                        <span>API Key</span>
+                        <span>{es ? 'Clave API' : 'API Key'}</span>
                       </div>
                       <span className="font-mono text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-                        {selected.hasKey ? `stored (${selected.keySource})` : 'not configured'}
+                        {selected.hasKey
+                          ? es
+                            ? `guardada (${selected.keySource})`
+                            : `stored (${selected.keySource})`
+                          : es
+                            ? 'sin configurar'
+                            : 'not configured'}
                       </span>
                     </div>
 
@@ -312,7 +483,15 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                         value={apiKeyInput}
                         onChange={(e) => setApiKeyInput(e.target.value)}
                         aria-label={`API key for ${selected.displayName}`}
-                        placeholder={selected.hasKey ? 'Enter new key to replace...' : `Paste ${selected.apiKeyEnv || 'API key'}...`}
+                        placeholder={
+                          selected.hasKey
+                            ? es
+                              ? 'Introduce una nueva clave para reemplazar...'
+                              : 'Enter new key to replace...'
+                            : es
+                              ? `Pega ${selected.apiKeyEnv || 'la clave API'}...`
+                              : `Paste ${selected.apiKeyEnv || 'API key'}...`
+                        }
                         className="min-w-0 flex-1 rounded-md border px-3 py-1.5 font-mono text-[12px] focus:outline-none"
                         style={{
                           backgroundColor: 'var(--jin-bg)',
@@ -331,7 +510,7 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                           color: 'var(--jin-fg)',
                         }}
                       >
-                        Save key
+                        {es ? 'Guardar clave' : 'Save key'}
                       </button>
                       {selected.hasKey && selected.keySource !== 'env' && (
                         <button
@@ -366,7 +545,7 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                       className="text-[13px] font-semibold"
                       style={{ color: 'var(--jin-fg)' }}
                     >
-                      Active model
+                      {es ? 'Modelo activo' : 'Active model'}
                     </label>
                     <button
                       type="button"
@@ -380,7 +559,15 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                       }}
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
-                      <span>{discovering ? 'Fetching...' : 'Fetch models'}</span>
+                      <span>
+                        {discovering
+                          ? es
+                            ? 'Obteniendo...'
+                            : 'Fetching...'
+                          : es
+                            ? 'Obtener modelos'
+                            : 'Fetch models'}
+                      </span>
                     </button>
                   </div>
 
@@ -429,7 +616,9 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                   }}
                 >
                   <label className="space-y-1.5 text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>Temperature</span>
+                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>
+                      {es ? 'Temperatura' : 'Temperature'}
+                    </span>
                     <input
                       type="number"
                       step="0.1"
@@ -447,7 +636,9 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                   </label>
 
                   <label className="space-y-1.5 text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>Thinking level</span>
+                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>
+                      {es ? 'Nivel de razonamiento' : 'Thinking level'}
+                    </span>
                     <select
                       value={thinking}
                       onChange={(e) => setThinking(e.target.value as ThinkingLevel)}
@@ -466,7 +657,9 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                   </label>
 
                   <label className="space-y-1.5 text-[12px]" style={{ color: 'var(--jin-muted)' }}>
-                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>Max iterations (0 = unlimited)</span>
+                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>
+                      {es ? 'Iteraciones máx. (0 = ilimitado)' : 'Max iterations (0 = unlimited)'}
+                    </span>
                     <input
                       type="number"
                       min="0"
@@ -489,11 +682,13 @@ export function ProvidersView({ onConfigUpdated }: ProvidersViewProps) {
                       onChange={(e) => setAutoVerify(e.target.checked)}
                       className="h-4 w-4 accent-teal-500"
                     />
-                    <span>Auto-verify after edits</span>
+                    <span>{es ? 'Autoverificar tras editar' : 'Auto-verify after edits'}</span>
                   </label>
 
                   <label className="space-y-1.5 text-[12px] sm:col-span-2" style={{ color: 'var(--jin-muted)' }}>
-                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>System prompt</span>
+                    <span className="font-medium" style={{ color: 'var(--jin-fg)' }}>
+                      {es ? 'Prompt de sistema' : 'System prompt'}
+                    </span>
                     <textarea
                       rows={3}
                       value={systemPrompt}
